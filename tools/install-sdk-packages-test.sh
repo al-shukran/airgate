@@ -47,4 +47,26 @@ expect 1 "package without a pin" env FAKE_CONTENT=genuine "$script" "platforms;a
 expect 3 "failed install" env FAKE_FAIL=1 FAKE_CONTENT=genuine "$script" "platforms;android-1"
 expect 1 "check of a missing package" "$script" --check "platforms;android-3"
 
+message="$(FAKE_CONTENT=genuine "$script" "platforms;android-2" || true)"
+[[ "$message" == *"no checksum pinned"* ]] || { echo "FAIL: unpinned package not named: $message"; exit 1; }
+
+# A preinstalled copy is removed, so its files (extra.jar above) cannot survive the install.
+expect 0 "preinstalled copy replaced" env FAKE_CONTENT=genuine "$script" "platforms;android-1"
+
+ln -s android.jar "$ANDROID_HOME/platforms/android-1/link"
+expect 1 "added symlink" "$script" --check "platforms;android-1"
+rm "$ANDROID_HOME/platforms/android-1/link"
+
+expect 1 "second package is checked too" "$script" --check "platforms;android-1" "platforms;android-3"
+
+# The fourth lock column is passed to sdkmanager as the channel.
+cat >"$work/record" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$work/args"
+exec "$work/sdkmanager" "\$@"
+EOF
+chmod +x "$work/record"
+FAKE_CONTENT=genuine SDKMANAGER="$work/record" "$script" "platforms;android-1" >/dev/null
+grep -q -- '--channel=3 --install' "$work/args" || { echo "FAIL: channel not passed to sdkmanager"; exit 1; }
+
 echo "install-sdk-packages tests passed"

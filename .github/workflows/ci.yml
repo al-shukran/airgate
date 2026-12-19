@@ -57,6 +57,7 @@ jobs:
           tools/check-supply-chain-test.sh
           tools/check-supply-chain.sh
           tools/install-sdk-packages-test.sh
+          tools/verify-release-tools-test.sh
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -145,6 +146,10 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: false
+          # The action runs sdkmanager itself, then boots the emulator. Check the pinned packages in between and drop the
+          # unpinned ones the action adds. A failed script alone does not stop the action, so kill it.
+          pre-emulator-launch-script: >-
+            rm -rf "$ANDROID_HOME/build-tools/37.0.0" "$ANDROID_HOME/platforms/android-35" && tools/install-sdk-packages.sh --check "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator "system-images;android-35;default;x86_64" || kill -9 "$PPID"
           script: echo "Generated AVD snapshot for caching."
 
       - name: Instrumented tests
@@ -158,7 +163,9 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          # The action runs sdkmanager itself; check that it left the pinned packages in place.
+          # The action runs sdkmanager itself, then boots the emulator. Check the pinned packages in between and drop the
+          # unpinned ones the action adds. A failed script alone does not stop the action, so kill it.
+          pre-emulator-launch-script: >-
+            rm -rf "$ANDROID_HOME/build-tools/37.0.0" "$ANDROID_HOME/platforms/android-35" && tools/install-sdk-packages.sh --check "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator "system-images;android-35;default;x86_64" || kill -9 "$PPID"
           script: >-
-            tools/install-sdk-packages.sh --check platform-tools emulator "system-images;android-35;default;x86_64" &&
             ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.notClass=com.airgate.ui.ScreenshotCaptureTest

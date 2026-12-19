@@ -9,7 +9,9 @@ apk="$1"
 build_config="$2"
 expected="${3:-${EXPECTED_CERT_SHA256:-}}"
 sdk="${SDK:-${ANDROID_HOME:-}}"
-build_tools="$(ls -d "$sdk"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
+# The build-tools version pinned by checksum, not whatever newer copy is installed.
+pinned_version="$(sed -n 's/^build-tools;\([^ ]*\) .*/\1/p' "$(dirname "$0")/sdk-packages.lock" | head -1)"
+build_tools="$sdk/build-tools/$pinned_version"
 aapt="${AAPT:-$build_tools/aapt}"
 apksigner="${APKSIGNER:-$build_tools/apksigner}"
 lower() { tr '[:upper:]' '[:lower:]'; }

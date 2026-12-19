@@ -12,7 +12,8 @@ check="$here/check-supply-chain.sh"
 copy() {
   local dir
   dir="$(mktemp -d)"
-  mkdir -p "$dir/.github/workflows" "$dir/gradle/wrapper" "$dir/buildSrc"
+  mkdir -p "$dir/.github/workflows" "$dir/gradle/wrapper" "$dir/buildSrc" "$dir/app"
+  cp "$root/app/build.gradle.kts" "$dir/app/"
   cp "$root"/.github/workflows/*.yml "$dir/.github/workflows/"
   cp "$root/gradle/wrapper/gradle-wrapper.properties" "$dir/gradle/wrapper/"
   cp "$root/gradle/verification-metadata.xml" "$dir/gradle/"
@@ -35,5 +36,13 @@ d="$(copy)"; sed -i.bak 's#tools/install-sdk-packages.sh "platforms#sdkmanager -
 d="$(copy)"; sed -i.bak '/distributionSha256Sum/d' "$d/gradle/wrapper/gradle-wrapper.properties"; expect_fail "missing wrapper checksum" "$d"
 d="$(copy)"; rm "$d/gradle/verification-metadata.xml"; expect_fail "missing verification metadata" "$d"
 d="$(copy)"; rm "$d/buildSrc/gradle.lockfile"; expect_fail "missing buildSrc lock" "$d"
+
+d="$(copy)"; printf 'jobs:\n  a:\n    steps:\n      - run: sdkmanager --install x\n' >"$d/.github/workflows/sdk.yaml"; expect_fail "sdkmanager in a .yaml workflow" "$d"
+d="$(copy)"; printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v6\n' >"$d/.github/workflows/sdk.yaml"; expect_fail "tag-pinned action in a .yaml workflow" "$d"
+d="$(copy)"; sed -i.bak 's#script: echo .*#script: sdkmanager --install x#' "$d/.github/workflows/ci.yml"; expect_fail "sdkmanager in an action input" "$d"
+d="$(copy)"; sed -i.bak '/pre-emulator-launch-script:/,+1d' "$d/.github/workflows/ci.yml"; expect_fail "emulator boot without a package check" "$d"
+d="$(copy)"; sed -i.bak 's# || kill -9 "$PPID"##' "$d/.github/workflows/ci.yml"; expect_fail "package check that does not stop the boot" "$d"
+d="$(copy)"; sed -i.bak '/inputs.files(robolectricRuntime)/d' "$d/app/build.gradle.kts"; expect_fail "Robolectric jars not test inputs" "$d"
+d="$(copy)"; awk '/<component /{c++} c==1{b=b $0 ORS} {print} c==1 && /<\/component>/{printf "%s", b; c++}' "$root/gradle/verification-metadata.xml" >"$d/gradle/verification-metadata.xml"; expect_fail "component listed twice" "$d"
 
 echo "check-supply-chain tests passed"

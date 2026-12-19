@@ -31,6 +31,8 @@ val syncRobolectricJars by tasks.registering(Sync::class) {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricJars)
+    // Without this a changed jar leaves the tests up to date.
+    inputs.files(robolectricRuntime).withPropertyName("robolectricRuntime").withPathSensitivity(PathSensitivity.NAME_ONLY)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJars.get().asFile.absolutePath)
 }
