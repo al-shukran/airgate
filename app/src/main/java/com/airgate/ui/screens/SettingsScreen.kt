@@ -105,6 +105,7 @@ fun SettingsScreen(
     var config by remember { mutableStateOf(repository.getConfig()) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var weakeningConfirm by remember { mutableStateOf<AppConfig?>(null) }
     var unblockDebuggingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showDryRunDisableDialog by remember { mutableStateOf(false) }
     var showPinRequiredDialog by remember { mutableStateOf(false) }
@@ -137,6 +138,12 @@ fun SettingsScreen(
     val saveJobHolder = remember { arrayOfNulls<Job>(1) }
     val dirtyHolder = remember { arrayOf(false) }
     fun saveConfig(newConfig: AppConfig) {
+        // While armed, a change that weakens enforcement waits for the Armed
+        // PIN; the config stays untouched until it is verified.
+        if (config.isWeakenedBy(newConfig)) {
+            weakeningConfirm = newConfig
+            return
+        }
         // The watchdog must never be enabled without a usable Armed PIN.
         // Coerce here so the local UI state also snaps back, mirroring the
         // central guard in SecurityStateRepository.saveConfig().
@@ -160,6 +167,12 @@ fun SettingsScreen(
     fun flushConfigNow() {
         saveJobHolder[0]?.cancel()
         repository.saveConfig(config)
+        dirtyHolder[0] = false
+    }
+    // Applies and persists at once a change whose Armed PIN was just verified.
+    fun saveVerifiedConfig(newConfig: AppConfig) {
+        saveJobHolder[0]?.cancel()
+        config = repository.saveConfig(newConfig, armedPinVerified = true)
         dirtyHolder[0] = false
     }
     DisposableEffect(Unit) {
@@ -209,7 +222,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         val reset = {
-                            saveConfig(AppConfig())
+                            saveVerifiedConfig(AppConfig())
                             // Factory defaults disable the watchdog; cancel the periodic
                             // audit alarm so it stops waking the device, and lift
                             // Airgate's own blocks. The service itself keeps running
@@ -240,6 +253,18 @@ fun SettingsScreen(
             onVerified = {
                 pauseConfirm = null
                 confirm()
+            }
+        )
+    }
+
+    weakeningConfirm?.let { pending ->
+        PausePinDialog(
+            repository = repository,
+            pauses = !pending.isEnabled,
+            onDismiss = { weakeningConfirm = null },
+            onVerified = {
+                weakeningConfirm = null
+                saveVerifiedConfig(pending)
             }
         )
     }
@@ -455,6 +480,7 @@ fun SettingsScreen(
                 config = config,
                 onConfigChange = ::saveConfig,
                 onConfigFlush = ::flushConfigNow,
+                onVerifiedConfigChange = ::saveVerifiedConfig,
                 context = context,
                 blockEnforcer = blockEnforcer,
                 dhizukuGranted = dhizukuGranted,

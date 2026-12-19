@@ -331,11 +331,17 @@ class SecurityStateRepository(
      * not fire on time. An already-armed device stays armed if the access is
      * later revoked; the countdown reconciliation fails closed when that happens.
      *
-     * Disabling is always allowed. Returns the effective config (which may differ
-     * from the requested one).
+     * While armed, a change that weakens enforcement ([AppConfig.isWeakenedBy]),
+     * pausing included, is refused unless [armedPinVerified] says the Armed PIN
+     * was verified for it: the stored config stays and is returned. Changes that
+     * only strengthen enforcement need no PIN.
+     *
+     * Returns the effective config (which may differ from the requested one).
      */
-    fun saveConfig(config: AppConfig): AppConfig {
-        val enablingNow = config.isEnabled && !configStore.getConfig().isEnabled
+    fun saveConfig(config: AppConfig, armedPinVerified: Boolean = false): AppConfig {
+        val stored = configStore.getConfig()
+        if (!armedPinVerified && stored.isWeakenedBy(config)) return stored
+        val enablingNow = config.isEnabled && !stored.isEnabled
         val effective = when {
             config.isEnabled && !isPinUsable() -> config.copy(isEnabled = false)
             enablingNow && !notificationsAllowedProvider() -> config.copy(isEnabled = false)

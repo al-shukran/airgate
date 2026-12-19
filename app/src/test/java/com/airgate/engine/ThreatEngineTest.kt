@@ -166,7 +166,7 @@ class ThreatEngineTest {
         repository = SecurityStateRepository(prefs, JvmPrefsCrypto()) { fakeElapsed }
         // The watchdog may only be armed after a PIN is configured.
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0), armedPinVerified = true)
         repository.resetStreak()
 
         repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
@@ -354,7 +354,8 @@ class ThreatEngineTest {
         // Turning OFF the debugging block authorizes ADB/developer-options flips, but
         // USB data transfer is a separate feature and must still alarm + consume a point.
         repository.saveConfig(
-            AppConfig(isEnabled = true, dryRunMode = true, blockDebuggingFeatures = false)
+            AppConfig(isEnabled = true, dryRunMode = true, blockDebuggingFeatures = false),
+            armedPinVerified = true
         )
         val usbFunction = BreachEvent(
             id = UUID.randomUUID().toString(),
@@ -373,7 +374,8 @@ class ThreatEngineTest {
     @Test
     fun `USB host link is enforced even when blockDebuggingFeatures is off`() {
         repository.saveConfig(
-            AppConfig(isEnabled = true, dryRunMode = true, blockDebuggingFeatures = false)
+            AppConfig(isEnabled = true, dryRunMode = true, blockDebuggingFeatures = false),
+            armedPinVerified = true
         )
         val usbHost = BreachEvent(
             id = UUID.randomUUID().toString(),
@@ -392,7 +394,8 @@ class ThreatEngineTest {
     @Test
     fun `ADB and dev-options flips stay suppressed when blockDebuggingFeatures is off`() {
         repository.saveConfig(
-            AppConfig(isEnabled = true, dryRunMode = true, blockDebuggingFeatures = false)
+            AppConfig(isEnabled = true, dryRunMode = true, blockDebuggingFeatures = false),
+            armedPinVerified = true
         )
         threatEngine.processBreach(
             BreachEvent(
@@ -420,7 +423,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState enters WIPING only when the live wipe is accepted`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(context, repository, manager, customWindowMs = 0L, alarmNotifier = notifier)
@@ -435,7 +438,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState reverts to ALARM_ACTIVE and raises the alarm when the live wipe is refused`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(context, repository, manager, customWindowMs = 0L, alarmNotifier = notifier)
@@ -451,7 +454,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState shows the simulation screen in dry-run without calling the wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(context, repository, manager, customWindowMs = 0L, alarmNotifier = notifier)
@@ -466,7 +469,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState with a grace window schedules a countdown instead of wiping`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(
@@ -485,7 +488,7 @@ class ThreatEngineTest {
 
     @Test
     fun `an ALARM breach during a countdown keeps the countdown's pending alarm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val engine = ThreatEngine(
             context, repository, DhizukuManager(context, MockDhizukuBinder()),
             customWindowMs = 0L, alarmNotifier = notifier,
@@ -513,7 +516,7 @@ class ThreatEngineTest {
 
     @Test
     fun `INSTANT_WIPE breach with an accepted wipe ends in WIPING`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(context, repository, manager, customWindowMs = 0L, alarmNotifier = notifier)
@@ -538,7 +541,7 @@ class ThreatEngineTest {
 
     @Test
     fun `INSTANT_WIPE breach with a refused wipe reverts to ALARM_ACTIVE and raises the alarm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(context, repository, manager, customWindowMs = 0L, alarmNotifier = notifier)
@@ -562,7 +565,7 @@ class ThreatEngineTest {
 
     @Test
     fun `ALARM_STREAK breach reaching the wipe threshold shows the dry-run simulation`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val manager = DhizukuManager(context, mockBinder)
         val engine = ThreatEngine(context, repository, manager, customWindowMs = 0L, alarmNotifier = notifier)
@@ -653,7 +656,7 @@ class ThreatEngineTest {
 
     @Test
     fun `LOG_ONLY event cannot block an ALARM_STREAK wipe under the aggressive preset`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 0), armedPinVerified = true)
         val engine = dayWindowEngine()
 
         engine.processBreach(breach(ViolationType.WIFI_TRANSCEIVER_ENABLED, ResponseTier.LOG_ONLY))
@@ -668,7 +671,7 @@ class ThreatEngineTest {
 
     @Test
     fun `repeated ALARM_STREAK events in one group and day cannot farm the streak`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 3))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 3), armedPinVerified = true)
         val engine = dayWindowEngine()
 
         engine.processBreach(breach(ViolationType.VALIDATED_NETWORK, ResponseTier.ALARM_STREAK))
@@ -710,7 +713,7 @@ class ThreatEngineTest {
 
     @Test
     fun `ALARM_STREAK below the wipe threshold records a persistent pending alarm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 3))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 3), armedPinVerified = true)
         threatEngine.processBreach(
             breach(ViolationType.VALIDATED_NETWORK, ResponseTier.ALARM_STREAK)
         )
@@ -726,7 +729,8 @@ class ThreatEngineTest {
     @Test
     fun `ALARM_STREAK reaching the threshold with a grace window records a countdown pending alarm`() {
         repository.saveConfig(
-            AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60)
+            AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60),
+            armedPinVerified = true
         )
         threatEngine.processBreach(
             breach(ViolationType.AIRPLANE_MODE_OFF, ResponseTier.ALARM_STREAK)
@@ -742,7 +746,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState with a grace window records a countdown pending alarm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
 
         threatEngine.executeWipeState()
 
@@ -755,7 +759,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState accepted wipe records a pending alarm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
 
@@ -770,7 +774,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState refused wipe records a WIPE FAILED pending alarm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
 
@@ -814,7 +818,8 @@ class ThreatEngineTest {
                 dryRunMode = true,
                 graceWindowSeconds = 0,
                 deviceProtectionAlarmEnabled = false
-            )
+            ),
+            armedPinVerified = true
         )
         threatEngine.processSelfDefenseBreach("restriction missing")
 
@@ -832,7 +837,8 @@ class ThreatEngineTest {
                 deviceProtectionAlarmEnabled = false,
                 wipeThreshold = 3,
                 selfTamperTier = ResponseTier.ALARM_STREAK
-            )
+            ),
+            armedPinVerified = true
         )
 
         threatEngine.processSelfDefenseBreach("signature tamper")
@@ -845,7 +851,8 @@ class ThreatEngineTest {
     @Test
     fun `ordinary device-protection breach remains suppressed when alarm is disabled`() {
         repository.saveConfig(
-            AppConfig(isEnabled = true, dryRunMode = true, deviceProtectionAlarmEnabled = false)
+            AppConfig(isEnabled = true, dryRunMode = true, deviceProtectionAlarmEnabled = false),
+            armedPinVerified = true
         )
         threatEngine.processBreach(
             breach(ViolationType.DO_RESTRICTION_MISSING, ResponseTier.ALARM_STREAK)
@@ -889,7 +896,8 @@ class ThreatEngineTest {
                 dryRunMode = true,
                 notificationsPerBreach = 1,
                 notificationTailMinutes = 720
-            )
+            ),
+            armedPinVerified = true
         )
         val engine = dayWindowEngine()
 
@@ -911,7 +919,8 @@ class ThreatEngineTest {
         // A tampered protected value can flip config.isEnabled to its decrypt
         // default (false); the tamper response must not be silenced by that gate.
         repository.saveConfig(
-            AppConfig(isEnabled = false, dryRunMode = true, graceWindowSeconds = 0, deviceProtectionAlarmEnabled = true)
+            AppConfig(isEnabled = false, dryRunMode = true, graceWindowSeconds = 0, deviceProtectionAlarmEnabled = true),
+            armedPinVerified = true
         )
 
         threatEngine.processStateTamperBreach("Protected state failed to decrypt (tamper)")
@@ -937,7 +946,8 @@ class ThreatEngineTest {
                 dryRunMode = true,
                 graceWindowSeconds = 0,
                 deviceProtectionAlarmEnabled = false
-            )
+            ),
+            armedPinVerified = true
         )
 
         threatEngine.processStateTamperBreach("Protected state failed to decrypt (tamper)")
@@ -953,7 +963,8 @@ class ThreatEngineTest {
         // The tamper bypass is deliberately narrow: ordinary monitoring events
         // remain inert on a disabled watchdog.
         repository.saveConfig(
-            AppConfig(isEnabled = false, dryRunMode = true, deviceProtectionAlarmEnabled = true)
+            AppConfig(isEnabled = false, dryRunMode = true, deviceProtectionAlarmEnabled = true),
+            armedPinVerified = true
         )
 
         threatEngine.processBreach(breach(ViolationType.AIRPLANE_MODE_OFF, ResponseTier.ALARM_STREAK))
@@ -973,7 +984,8 @@ class ThreatEngineTest {
                 deviceProtectionAlarmEnabled = false,
                 wipeThreshold = 3,
                 selfTamperTier = ResponseTier.ALARM_STREAK
-            )
+            ),
+            armedPinVerified = true
         )
 
         threatEngine.processStateTamperBreach("Protected state failed to decrypt (tamper)")
@@ -988,7 +1000,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState with a grace window persists the wipe deadline`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1004,7 +1016,7 @@ class ThreatEngineTest {
 
     @Test
     fun `re-invoking executeWipeState while in the countdown does not re-arm the wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1025,7 +1037,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a second breach reaching the threshold while in the countdown does not re-arm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1044,7 +1056,7 @@ class ThreatEngineTest {
 
     @Test
     fun `an INSTANT_WIPE breach while in the countdown does not re-arm`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1064,7 +1076,7 @@ class ThreatEngineTest {
         // The receiver drives the wipe with graceElapsed=true; the latch must only
         // prevent re-arming an active countdown, never stop the wipe that fires on
         // its deadline. The wipe must still execute and leave the countdown.
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
         val scheduler = RecordingGraceWipeScheduler()
@@ -1081,7 +1093,7 @@ class ThreatEngineTest {
         // When graceWindowSeconds is zero there is no countdown to latch: an
         // escalation executes the wipe immediately even if a stale countdown state
         // was recorded.
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
 
@@ -1092,7 +1104,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executing the wipe clears the persisted deadline`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
         assertTrue(repository.getWipeDeadline() > 0L)
@@ -1105,7 +1117,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a refused wipe also clears the persisted deadline`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
         val refusedBinder = MockDhizukuBinder().apply { wipeAccepted = false }
@@ -1133,7 +1145,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a stale grace completion after disarm does not execute the wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
 
@@ -1146,7 +1158,7 @@ class ThreatEngineTest {
 
     @Test
     fun `reconciliation after disarm does not re-arm the cancelled wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
         val scheduler = RecordingGraceWipeScheduler()
@@ -1169,7 +1181,7 @@ class ThreatEngineTest {
 
     @Test
     fun `concurrent countdown starts across engine instances schedule only once`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler()
         val engines = List(16) {
             ThreatEngine(
@@ -1207,7 +1219,7 @@ class ThreatEngineTest {
 
     @Test
     fun `reconcilePendingWipe re-arms the remaining delay while the countdown is active`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
@@ -1223,7 +1235,7 @@ class ThreatEngineTest {
 
     @Test
     fun `reconcilePendingWipe executes the wipe once the deadline has elapsed`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         fakeElapsed = 0L
         repository.setWipeDeadline(repository.getMonotonicNow() + 5_000L)
@@ -1237,7 +1249,7 @@ class ThreatEngineTest {
 
     @Test
     fun `reconcilePendingWipe keeps a running countdown while the watchdog is paused`() {
-        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 5_000L)
@@ -1252,7 +1264,7 @@ class ThreatEngineTest {
 
     @Test
     fun `log-only events do not use up the alert budget`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0, notificationsPerBreach = 1, wipeThreshold = 10))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0, notificationsPerBreach = 1, wipeThreshold = 10), armedPinVerified = true)
         repeat(3) {
             threatEngine.processBreach(breach(ViolationType.BLUETOOTH_ACTIVITY, ResponseTier.LOG_ONLY))
         }
@@ -1264,7 +1276,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a refused wipe is retried once the device owner answers again`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
 
@@ -1287,7 +1299,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a PIN-verified disarm drops a refused wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
         engine.executeWipeState()
@@ -1319,7 +1331,7 @@ class ThreatEngineTest {
     fun `reconcilePendingWipe is a no-op when no wipe deadline was recorded`() {
         // A legacy countdown (pre-persistence) has no recorded deadline; its own
         // pending alarm governs, and reconciling must not invent a new one.
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         assertEquals(0L, repository.getWipeDeadline())
         val scheduler = RecordingGraceWipeScheduler()
@@ -1335,7 +1347,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState with a grace window but no exact-alarm capability fails closed to the wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler().apply { exactAlarmCapability = false }
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1356,7 +1368,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState fails closed to the wipe when the exact schedule is rejected`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler().apply {
             scheduleResult = GraceWipeScheduler.WipeScheduleResult.SCHEDULING_FAILED
         }
@@ -1377,7 +1389,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a fail-closed wipe that is refused records the exact-alarm-loss failure category`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler().apply { exactAlarmCapability = false }
         val refusedBinder = MockDhizukuBinder().apply { wipeAccepted = false }
         val engine = ThreatEngine(context, repository, DhizukuManager(context, refusedBinder), customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
@@ -1397,7 +1409,7 @@ class ThreatEngineTest {
     fun `a normal accepted wipe records the ordinary wipe category not the exact-loss one`() {
         // Contrast guard: only a fail-closed (exact-alarm-loss) wipe may use the
         // distinct audit category; a normal escalation must keep the ordinary one.
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
 
@@ -1416,7 +1428,7 @@ class ThreatEngineTest {
 
     @Test
     fun `an INSTANT_WIPE breach with no exact-alarm capability still wipes immediately`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 1, graceWindowSeconds = 60), armedPinVerified = true)
         val scheduler = RecordingGraceWipeScheduler().apply { exactAlarmCapability = false }
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1430,7 +1442,7 @@ class ThreatEngineTest {
 
     @Test
     fun `reconcilePendingWipe fails closed to the wipe when exact-alarm capability is lost`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         fakeElapsed = 10_000L
         repository.setWipeDeadline(repository.getMonotonicNow() + 30_000L)
@@ -1453,7 +1465,7 @@ class ThreatEngineTest {
 
     @Test
     fun `reconcilePendingWipe fails closed to the wipe when the re-arm cannot be scheduled exactly`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         fakeElapsed = 10_000L
         repository.setWipeDeadline(repository.getMonotonicNow() + 30_000L)
@@ -1476,7 +1488,7 @@ class ThreatEngineTest {
 
     @Test
     fun `executeWipeState does not run the wipe again once it executed`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
         engine.executeWipeState()
@@ -1491,7 +1503,7 @@ class ThreatEngineTest {
 
     @Test
     fun `a breach after the wipe executed does not start a new countdown`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.WIPING)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(
@@ -1508,7 +1520,7 @@ class ThreatEngineTest {
 
     @Test
     fun `device owner loss raises an alarm without a streak point or wipe`() {
-        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0, wipeThreshold = 1))
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0, wipeThreshold = 1), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()
         val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
 

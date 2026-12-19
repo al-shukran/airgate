@@ -79,7 +79,8 @@ fun SliderSettingRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    testTag: String? = null
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
@@ -107,7 +108,7 @@ fun SliderSettingRow(
             valueRange = valueRange,
             steps = steps,
             onValueChange = onValueChange,
-            modifier = Modifier.fillMaxWidth().height(36.dp)
+            modifier = Modifier.fillMaxWidth().height(36.dp).let { if (testTag != null) it.testTag(testTag) else it }
         )
     }
 }

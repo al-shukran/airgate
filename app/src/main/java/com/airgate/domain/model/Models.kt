@@ -119,6 +119,30 @@ data class AppConfig(
     val blockDebuggingFeatures: Boolean = true,
     val dryRunMode: Boolean = true
 ) {
+    /**
+     * True when this config is armed and [next] weakens its enforcement, so the
+     * change needs the Armed PIN: pausing, Dry-Run on, the Paranoid preset off,
+     * a higher Threat Limit, Pre-Wipe Grace Window, Safety Net Check Cadence or
+     * Clock Skew Tolerance, Device Protection Bypassed alarms off, FRP reset data
+     * off, a milder self-tamper response, or Block Debugging Features off. A
+     * change that only strengthens enforcement, or any change while paused,
+     * needs none. Alarms Per Breach and Notification Tail Gap only pace repeated
+     * alerts and are not gated.
+     */
+    fun isWeakenedBy(next: AppConfig): Boolean = isEnabled && (
+        !next.isEnabled ||
+            (next.dryRunMode && !dryRunMode) ||
+            (aggressiveMode && !next.aggressiveMode) ||
+            next.wipeThreshold > wipeThreshold ||
+            next.graceWindowSeconds > graceWindowSeconds ||
+            next.safetyNetIntervalMinutes > safetyNetIntervalMinutes ||
+            next.clockSkewToleranceMinutes > clockSkewToleranceMinutes ||
+            (deviceProtectionAlarmEnabled && !next.deviceProtectionAlarmEnabled) ||
+            (includeFRPData && !next.includeFRPData) ||
+            next.selfTamperTier.ordinal < selfTamperTier.ordinal ||
+            (blockDebuggingFeatures && !next.blockDebuggingFeatures)
+        )
+
     companion object {
         // The preset only enforces strict limits. It deliberately leaves
         // dryRunMode and deviceProtectionAlarmEnabled untouched: those are owner

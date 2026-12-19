@@ -24,6 +24,7 @@ Why you'd want this: the Armed PIN is the single key to the app. It guards:
 - app entry on every launch,
 - disarming an alarm and cancelling a pending wipe,
 - clearing the threat streak,
+- pausing the watchdog and every other change that weakens it while armed (see "Changes that need the Armed PIN" in step 6),
 - changing the PIN itself.
 
 How it is stored: the PIN is never kept in plaintext. It is run through PBKDF2-HMAC-SHA256 (120,000 rounds) with a random per-install salt, and only that scrambled value is stored. If the phone ever falls into someone else's hands, they cannot read the PIN back out of the stored data.
@@ -144,6 +145,21 @@ These sliders tune how trigger-happy the app is. Defaults are shown in parenthes
 - **Simulation Harness** (visible only while Dry-Run is on) — three one-tap buttons (Wi-Fi, Bluetooth, USB) that inject a synthetic breach (+1 point) so you can watch the full alarm path end-to-end. This is how you test the app safely without touching real radios or cables.
 
 **Done** saves and returns you to the dashboard. **Reset to factory defaults** restores every threshold, timer, and posture choice to factory values (and pauses the watchdog) — useful before handing the phone to someone else or starting over.
+
+### Changes that need the Armed PIN
+
+While the watchdog is armed, every change that weakens it asks for your Armed PIN first, in the same dialog as pausing. Until the PIN is verified, nothing changes; cancel the dialog and the setting snaps back. These are:
+
+- **Enable Watchdog** or the dashboard's Protection switch turned off (pausing), and **Reset to factory defaults**.
+- **Dry-Run Simulation Mode** turned on.
+- **Paranoid Mode Preset** turned off.
+- **Threat Limit**, **Pre-Wipe Grace Window**, **Safety Net Check Cadence** or **Clock Skew Tolerance** raised.
+- **Device Protection Bypassed** alarms turned off.
+- **Include FRP Reset Data** turned off.
+- **Self-Tamper Response** changed from Instant Wipe to Alarm + Streak.
+- **Block Debugging Features** turned off.
+
+A change that makes the watchdog stricter (a lower threshold, Dry-Run off, the preset on) needs no PIN, and neither does any change while the watchdog is paused. **Alarms Per Breach** and **Notification Tail Gap** only pace repeated alerts, so they need no PIN either.
 
 <img src="art/screens/mockups/settings-light.png" alt="Settings — required permissions" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
 

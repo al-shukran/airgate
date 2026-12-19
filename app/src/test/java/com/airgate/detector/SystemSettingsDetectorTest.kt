@@ -39,7 +39,7 @@ class SystemSettingsDetectorTest {
     private fun detector() = SystemSettingsDetector(context, listener, repository) { clockOffsetMs }
 
     private fun arm(armed: Boolean = true) {
-        repository.saveConfig(AppConfig(isEnabled = armed, dryRunMode = true, clockSkewToleranceMinutes = 5))
+        repository.saveConfig(AppConfig(isEnabled = armed, dryRunMode = true, clockSkewToleranceMinutes = 5), armedPinVerified = true)
     }
 
     @Before

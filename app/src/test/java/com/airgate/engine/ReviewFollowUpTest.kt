@@ -102,7 +102,7 @@ class ReviewFollowUpTest {
     }
 
     private fun arm(config: AppConfig = AppConfig(isEnabled = true, dryRunMode = true, clockSkewToleranceMinutes = 5)) {
-        repository.saveConfig(config)
+        repository.saveConfig(config, armedPinVerified = true)
     }
 
     private fun engine() = ThreatEngine(
