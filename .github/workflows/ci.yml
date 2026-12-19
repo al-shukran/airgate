@@ -17,6 +17,7 @@ on:
       - 'app/src/**'
       - 'Makefile'
       - 'tools/*.sh'
+      - 'tools/sdk-packages.lock'
       - '.github/workflows/**'
   pull_request:
     paths:
@@ -33,6 +34,7 @@ on:
       - 'app/src/**'
       - 'Makefile'
       - 'tools/*.sh'
+      - 'tools/sdk-packages.lock'
       - '.github/workflows/**'
 
 concurrency:
@@ -54,18 +56,15 @@ jobs:
         run: |
           tools/check-supply-chain-test.sh
           tools/check-supply-chain.sh
+          tools/install-sdk-packages-test.sh
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Android SDK components
-        run: |
-          SDKMAN="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMAN" --licenses >/dev/null 2>&1 || true
-          "$SDKMAN" --install "platform-tools" >/dev/null
-          "$SDKMAN" --channel=3 --install "platforms;android-37.0" >/dev/null
+      - name: Install Android SDK components (pinned checksums)
+        run: tools/install-sdk-packages.sh "platforms;android-37.0" "build-tools;36.0.0"
 
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
 
@@ -87,7 +86,7 @@ jobs:
           export ORG_GRADLE_PROJECT_AG_RELEASE_STORE_PASSWORD=changeit
           export ORG_GRADLE_PROJECT_AG_RELEASE_KEY_ALIAS=ci
           export ORG_GRADLE_PROJECT_AG_RELEASE_KEY_PASSWORD=changeit
-          make verify-release SDK="$ANDROID_HOME"
+          make verify-release SDK="$ANDROID_HOME" BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           tools/verify-release-test.sh app/build/outputs/apk/release/app-release.apk \
             app/build/generated/source/buildConfig/release/com/airgate/BuildConfig.java
 
@@ -103,17 +102,15 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Android SDK components
+      - name: Install Android SDK components (pinned checksums)
         run: |
-          SDKMAN="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMAN" --licenses >/dev/null 2>&1 || true
-          "$SDKMAN" --install "platform-tools" >/dev/null
-          "$SDKMAN" --channel=3 --install "platforms;android-37.0" >/dev/null
           for i in 1 2 3; do
-            if "$SDKMAN" --install "emulator" "system-images;android-35;default;x86_64" >/dev/null 2>&1; then
+            if tools/install-sdk-packages.sh "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator \
+              "system-images;android-35;default;x86_64"; then
               break
             fi
-            echo "system image install failed (attempt $i/3); clearing sdkmanager temp and retrying..."
+            [ "$i" -lt 3 ] || exit 1
+            echo "SDK install failed (attempt $i/3); clearing the SDK download cache and retrying..."
             rm -rf "$ANDROID_HOME/.temp"
             sleep 10
           done
@@ -160,4 +157,7 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.notClass=com.airgate.ui.ScreenshotCaptureTest
+          # The action runs sdkmanager itself; check that it left the pinned packages in place.
+          script: >-
+            tools/install-sdk-packages.sh --check platform-tools emulator "system-images;android-35;default;x86_64" &&
+            ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.notClass=com.airgate.ui.ScreenshotCaptureTest

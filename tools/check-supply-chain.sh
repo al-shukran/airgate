@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Supply-chain guard for the build: fails when a CI action is not pinned to a
 # full commit SHA, when the Gradle wrapper has no distribution checksum, or when
-# dependency verification metadata or the buildSrc dependency lock is missing.
+# dependency verification metadata or the buildSrc dependency lock is missing, or
+# when a workflow runs sdkmanager itself instead of tools/install-sdk-packages.sh.
 # Usage: tools/check-supply-chain.sh [repo-root]
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -17,6 +18,16 @@ for wf in "$root"/.github/workflows/*.yml; do
       fail=1
     fi
   done < <(yq '.. | select(tag == "!!map" and has("uses")) | .uses' "$wf")
+done
+
+for wf in "$root"/.github/workflows/*.yml; do
+  if ! runs="$(yq '.. | select(tag == "!!map" and has("run")) | .run' "$wf")"; then
+    echo "cannot parse ${wf##*/}"
+    fail=1
+  elif grep -q sdkmanager <<<"$runs"; then
+    echo "${wf##*/} runs sdkmanager directly; use tools/install-sdk-packages.sh"
+    fail=1
+  fi
 done
 
 props="$root/gradle/wrapper/gradle-wrapper.properties"

@@ -31,6 +31,7 @@ expect_fail() {
 
 d="$(copy)"; sed -i.bak 's#actions/checkout@[0-9a-f]\{40\}#actions/checkout@v6#' "$d/.github/workflows/ci.yml"; expect_fail "tag-pinned action" "$d"
 d="$(copy)"; sed -i.bak "s#actions/checkout@[0-9a-f]\{40\}.*#'actions/checkout@v6' \# $(printf '0%.0s' {1..40})#" "$d/.github/workflows/ci.yml"; expect_fail "tag-pinned action behind a SHA-looking comment" "$d"
+d="$(copy)"; sed -i.bak 's#tools/install-sdk-packages.sh "platforms#sdkmanager --install "platforms#' "$d/.github/workflows/ci.yml"; expect_fail "sdkmanager run directly" "$d"
 d="$(copy)"; sed -i.bak '/distributionSha256Sum/d' "$d/gradle/wrapper/gradle-wrapper.properties"; expect_fail "missing wrapper checksum" "$d"
 d="$(copy)"; rm "$d/gradle/verification-metadata.xml"; expect_fail "missing verification metadata" "$d"
 d="$(copy)"; rm "$d/buildSrc/gradle.lockfile"; expect_fail "missing buildSrc lock" "$d"

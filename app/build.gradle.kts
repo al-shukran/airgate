@@ -11,6 +11,22 @@ dependencyLocking {
     lockAllConfigurations()
 }
 
+// Robolectric would download its Android runtime jar itself, outside Gradle's dependency verification. Resolve it
+// through Gradle instead (so gradle/verification-metadata.xml checks it) and run Robolectric offline from that copy.
+val robolectricRuntime: Configuration by configurations.creating {
+    isTransitive = false
+}
+val robolectricJars = layout.buildDirectory.dir("robolectric-jars")
+val syncRobolectricJars by tasks.registering(Sync::class) {
+    from(robolectricRuntime)
+    into(robolectricJars)
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricJars)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricJars.get().asFile.absolutePath)
+}
+
 val amApplicationId = providers.gradleProperty("AG_APPLICATION_ID")
 val amVersionCode = providers.gradleProperty("AG_VERSION_CODE")
 val amVersionName = providers.gradleProperty("AG_VERSION_NAME")
@@ -132,6 +148,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
+    robolectricRuntime(libs.robolectric.android.all)
     testImplementation(libs.androidx.junit)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.asm)
