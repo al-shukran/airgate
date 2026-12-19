@@ -33,6 +33,7 @@ class DhizukuAndPolicyTest {
     private class MockDhizukuBinder : DhizukuBinderWrapper {
         val globalSettings = mutableMapOf<String, String>()
         val userRestrictions = mutableSetOf<String>()
+        val uninstallBlocked = mutableSetOf<String>()
         var wipeCalled = false
         var wipeFlags = 0
         var wipeAccepted = true
@@ -53,6 +54,11 @@ class DhizukuAndPolicyTest {
 
         override fun clearUserRestriction(admin: ComponentName, key: String): Boolean {
             userRestrictions.remove(key)
+            return true
+        }
+
+        override fun setUninstallBlocked(admin: ComponentName, packageName: String, blocked: Boolean): Boolean {
+            if (blocked) uninstallBlocked.add(packageName) else uninstallBlocked.remove(packageName)
             return true
         }
 
@@ -81,6 +87,18 @@ class DhizukuAndPolicyTest {
         override fun getPackageName(): String = "com.airgate"
 
         override fun getSystemService(name: String): Any? = null
+    }
+
+    @Test
+    fun `enforcement blocks app control in Settings and uninstalling the watchdog`() {
+        val results = policyEnforcer.enforceAllPolicies(AppConfig())
+
+        assertTrue(
+            "force stop, clear data and uninstall from Settings must be blocked",
+            mockBinder.userRestrictions.contains(android.os.UserManager.DISALLOW_APPS_CONTROL)
+        )
+        assertEquals(setOf("com.airgate"), mockBinder.uninstallBlocked)
+        assertEquals(true, results[DevicePolicyEnforcer.UNINSTALL_BLOCKED])
     }
 
     @Test

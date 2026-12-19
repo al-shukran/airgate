@@ -27,6 +27,9 @@ class DevicePolicyEnforcer(
     private val dhizukuManager: DhizukuManager
 ) {
     companion object {
+        /** Result key of the uninstall block on Airgate itself in [enforceAllPolicies]. */
+        const val UNINSTALL_BLOCKED = "uninstall_blocked"
+
         // Restriction keys are inlined string/int constants, so referencing the
         // newer keys is safe on older devices: the system simply ignores a key it
         // does not know. The newer restrictions (e.g. DISALLOW_WIFI_TETHERING on
@@ -49,7 +52,10 @@ class DevicePolicyEnforcer(
             UserManager.DISALLOW_ADD_USER,
             UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
             UserManager.DISALLOW_CONFIG_DATE_TIME,
-            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+            // Settings and launchers cannot force-stop, clear, disable or
+            // uninstall apps, so the watchdog cannot be silenced from there.
+            UserManager.DISALLOW_APPS_CONTROL
         )
     }
 
@@ -85,6 +91,9 @@ class DevicePolicyEnforcer(
                 results[restriction] = dhizukuManager.addUserRestriction(restriction, config)
             }
         }
+
+        // The package manager refuses to uninstall Airgate itself, from any caller.
+        results[UNINSTALL_BLOCKED] = dhizukuManager.setUninstallBlocked(context.packageName, true)
 
         return results
     }

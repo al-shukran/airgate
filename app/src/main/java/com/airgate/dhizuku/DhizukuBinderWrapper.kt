@@ -29,5 +29,8 @@ interface DhizukuBinderWrapper {
     fun setGlobalSetting(admin: ComponentName, key: String, value: String): Boolean
     fun addUserRestriction(admin: ComponentName, key: String): Boolean
     fun clearUserRestriction(admin: ComponentName, key: String): Boolean
+
+    /** Blocks or unblocks uninstalling [packageName]. Backends without the call report false. */
+    fun setUninstallBlocked(admin: ComponentName, packageName: String, blocked: Boolean): Boolean = false
     fun wipeDevice(flags: Int): Boolean
 }

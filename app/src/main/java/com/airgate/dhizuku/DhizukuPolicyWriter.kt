@@ -78,6 +78,27 @@ internal class DhizukuPolicyWriter(
         }
     }
 
+    fun setUninstallBlocked(packageName: String, blocked: Boolean, isInvalidated: () -> Boolean): Boolean {
+        if (isInvalidated()) return false
+        val admin = bridge.getAdminComponent() ?: return false
+        if (isInvalidated()) return false
+        if (bridge.wrapper != null) {
+            return try {
+                bridge.wrapper.setUninstallBlocked(admin, packageName, blocked)
+            } catch (e: Exception) {
+                false
+            }
+        }
+        val dpm = bridge.wrappedDpm() ?: return false
+        if (isInvalidated()) return false
+        return try {
+            dpm.setUninstallBlocked(admin, packageName, blocked)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     fun clearUserRestriction(restrictionKey: String, config: AppConfig, isInvalidated: () -> Boolean): Boolean {
         if (isInvalidated()) return false
         val admin = bridge.getAdminComponent() ?: return false

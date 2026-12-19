@@ -84,7 +84,7 @@ The other Guide tab explains the *defence* side of the shield, as opposed to the
 - **Network & Connectivity** — monitors real-time path attempts (Wi-Fi, mobile data, VPN, ethernet) so nothing can exfiltrate. If the monitor's own connectivity listener cannot be registered, it retries automatically with backoff and raises a "Network monitor registration failed" violation instead of failing silently — detection never quietly goes dark.
 - **Wireless Transceiver Blockade** — enforces airplane mode plus Wi-Fi, Bluetooth, Bluetooth-sharing, tethering, mobile-network, and NFC-beam restrictions. FM radio is not represented by this status row.
 - **USB & ADB Prevention** — blocks USB data transfers and ADB debugging so nothing can be pulled off by cable.
-- **Self-Defense Audit** — verifies Device Owner authority and pins the app's own signature.
+- **Self-Defense Audit** — verifies Device Owner authority and pins the app's own signature. Once the watchdog has enforced its policies, Android also blocks uninstalling Airgate and blocks force stop, clear storage, disable and uninstall for every app in Settings and launchers (`DISALLOW_APPS_CONTROL`), so the watchdog cannot be silenced from there. Like the other restrictions, these stay in place while the watchdog is paused.
 
 When you'd use it: before arming, to confirm you understand what the app is enforcing, and afterwards as a quick "are all four layers up?" check. The layer list is the conceptual companion to the three-row Shield Status card on the dashboard.
 

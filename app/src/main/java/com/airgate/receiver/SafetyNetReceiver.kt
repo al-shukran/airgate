@@ -39,7 +39,9 @@ class SafetyNetReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         Thread {
             try {
-                SafetyNetScheduler.schedule(appContext)
+                // The fired alarm's PendingIntent is still registered, so the
+                // plain schedule() would see it as pending and never re-arm.
+                SafetyNetScheduler.schedule(appContext, rearm = true)
                 PostureAudit(appContext).executeCheck()
             } catch (e: Exception) {
                 // Never let an audit failure kill the alarm loop

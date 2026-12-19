@@ -254,6 +254,35 @@ class SafetyNetSchedulerTest {
     // --- integration: receiver fires then re-arms ---
 
     @Test
+    fun rearm_setsTheNextAlarmWhileTheFiredPendingIntentIsStillRegistered() {
+        val repo = SecurityStateRepository(prefs)
+        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
+
+        // After an alarm fires, AlarmManager no longer holds it, but its
+        // PendingIntent stays registered, so FLAG_NO_CREATE still finds it.
+        SafetyNetScheduler.isScheduled = { true }
+
+        SafetyNetScheduler.schedule(context, rearm = true)
+
+        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+        assertEquals("the receiver's re-arm must set the next alarm", 1, shadow.scheduledAlarms.size)
+    }
+
+    @Test
+    fun rearm_isStillGatedOnTheEnabledFlag() {
+        val repo = SecurityStateRepository(prefs)
+        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        repo.saveConfig(AppConfig(isEnabled = false, safetyNetIntervalMinutes = 5))
+        SafetyNetScheduler.isScheduled = { true }
+
+        SafetyNetScheduler.schedule(context, rearm = true)
+
+        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+        assertEquals(0, shadow.scheduledAlarms.size)
+    }
+
+    @Test
     fun schedule_afterReceiverFires_reArmsAlarm() {
         val repo = SecurityStateRepository(prefs)
         repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)

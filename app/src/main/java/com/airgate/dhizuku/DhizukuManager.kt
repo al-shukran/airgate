@@ -158,6 +158,11 @@ class DhizukuManager(
             policyWriter.addUserRestriction(restrictionKey, config, isInvalidated)
         }
 
+    fun setUninstallBlocked(packageName: String, blocked: Boolean): Boolean =
+        runTransaction(defaultOnFailure = false) { isInvalidated ->
+            policyWriter.setUninstallBlocked(packageName, blocked, isInvalidated)
+        }
+
     fun clearUserRestriction(restrictionKey: String, config: AppConfig): Boolean =
         runTransaction(defaultOnFailure = false) { isInvalidated ->
             policyWriter.clearUserRestriction(restrictionKey, config, isInvalidated)

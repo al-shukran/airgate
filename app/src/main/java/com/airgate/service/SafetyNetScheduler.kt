@@ -30,6 +30,12 @@ import kotlin.math.max
  * (interval, enabled state) take effect on the next cycle. The scheduler
  * does not re-arm on a service restart — the existing alarm persists
  * across service lifecycle events.
+ *
+ * A fired alarm's PendingIntent stays registered until it is cancelled, so
+ * the "already scheduled" check cannot tell a pending alarm from one that
+ * just fired. The receiver therefore re-arms with `rearm = true`, which skips
+ * that check; setting an alarm for the same PendingIntent replaces any
+ * existing one.
  */
 object SafetyNetScheduler {
 
@@ -39,13 +45,13 @@ object SafetyNetScheduler {
     /** Injectable seam for testing — returns whether the alarm is already pending. */
     internal var isScheduled: (Context) -> Boolean = { ctx -> checkIsScheduled(ctx) }
 
-    fun schedule(context: Context) {
+    fun schedule(context: Context, rearm: Boolean = false) {
         val repository = SecurityStateRepository(context.applicationContext)
         val config = repository.getConfig()
         if (!config.isEnabled) return
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        if (isScheduled(context)) return
+        if (!rearm && isScheduled(context)) return
 
         val intervalMs = max(config.safetyNetIntervalMinutes * 60_000L, MIN_INTERVAL_MS)
         val triggerAt = System.currentTimeMillis() + intervalMs
