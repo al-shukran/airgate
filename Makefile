@@ -3,7 +3,7 @@
 # --- Defaults ---
 GRADLE      ?= ./gradlew
 JAVA_HOME   ?= $(shell test -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" && echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home")
-SDK         ?= $(shell cat local.properties 2>/dev/null | sed -n 's/^sdk\.dir=//p' || echo "$$ANDROID_HOME")
+SDK         ?= $(or $(shell sed -n 's/^sdk\.dir=//p' local.properties 2>/dev/null),$(ANDROID_HOME))
 ADB         ?= $(SDK)/platform-tools/adb
 EMULATOR    ?= $(SDK)/emulator/emulator
 BUILD_TOOLS ?= $(shell ls -d "$(SDK)"/build-tools/* 2>/dev/null | sort -V | tail -1)
@@ -59,15 +59,11 @@ release:
 	@echo "Release APK: $(APK_RELEASE)"
 	@shasum -a 256 $(APK_RELEASE)
 
+# Fails on an INTERNET permission, or when the APK signer is not the certificate
+# pinned in BuildConfig (and, when EXPECTED_CERT_SHA256 is set, not that one).
 verify-release: release
-	@echo "== permissions =="
-	@$(AAPT) dump permissions app/build/outputs/apk/release/*.apk
-	@echo "== permissions audit =="
-	@if $(AAPT) dump permissions app/build/outputs/apk/release/*.apk | grep -i "android.permission.INTERNET"; then \
-		echo "ERROR: INTERNET permission found in release APK!"; exit 1; \
-	else \
-		echo "SUCCESS: Absolute zero network purity verified (no INTERNET permission)."; \
-	fi
+	AAPT="$(AAPT)" APKSIGNER="$(APKSIGNER)" tools/verify-release.sh app/build/outputs/apk/release/app-release.apk \
+		app/build/generated/source/buildConfig/release/com/airgate/BuildConfig.java "$(EXPECTED_CERT_SHA256)"
 
 unit:
 	$(GRADLE) :buildSrc:test :app:testDebugUnitTest
