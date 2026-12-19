@@ -23,7 +23,7 @@ import android.os.UserManager
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 
-class DevicePolicyEnforcer(
+open class DevicePolicyEnforcer(
     private val context: Context,
     private val dhizukuManager: DhizukuManager,
     private val sdkInt: Int = Build.VERSION.SDK_INT
@@ -61,7 +61,7 @@ class DevicePolicyEnforcer(
         )
     }
 
-    fun enforceAllPolicies(config: AppConfig): Map<String, Boolean> {
+    open fun enforceAllPolicies(config: AppConfig): Map<String, Boolean> {
         val results = mutableMapOf<String, Boolean>()
 
         // Enforce global settings. ADB is pinned to 0 while the owner wants the
@@ -109,7 +109,7 @@ class DevicePolicyEnforcer(
      * entry is added or removed.
      */
     @SuppressLint("NewApi") // gated by the injectable sdkInt, which lint cannot follow
-    fun applySelfProtection(blocked: Boolean): Map<String, Boolean> {
+    open fun applySelfProtection(blocked: Boolean): Map<String, Boolean> {
         val packageName = context.packageName
         val results = mutableMapOf(
             UNINSTALL_BLOCKED to dhizukuManager.setUninstallBlocked(packageName, blocked)
@@ -161,7 +161,7 @@ class DevicePolicyEnforcer(
      * app cannot read `adb_enabled` back (it always reads 0), so the device-owner restriction
      * set via [UserManager] is the reliable in-app source of truth.
      */
-    fun isDebuggingBlockEffective(config: AppConfig): Boolean {
+    open fun isDebuggingBlockEffective(config: AppConfig): Boolean {
         val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager ?: return false
         val actuallyBlocked = userManager.userRestrictions.getBoolean(UserManager.DISALLOW_DEBUGGING_FEATURES, false)
         return actuallyBlocked == config.blockDebuggingFeatures

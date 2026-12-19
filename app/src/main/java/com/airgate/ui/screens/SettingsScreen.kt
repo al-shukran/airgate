@@ -69,6 +69,7 @@ import com.airgate.ui.components.HardeningWipeScopeCard
 import com.airgate.ui.components.MasterControlsCard
 import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.PinSecurityCard
+import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PostureTamperAlarmsCard
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.RequiredPermissionsCard
@@ -104,6 +105,7 @@ fun SettingsScreen(
     var config by remember { mutableStateOf(repository.getConfig()) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var unblockDebuggingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showDryRunDisableDialog by remember { mutableStateOf(false) }
     var showPinRequiredDialog by remember { mutableStateOf(false) }
     var showNotificationsRequiredDialog by remember { mutableStateOf(false) }
@@ -237,6 +239,20 @@ fun SettingsScreen(
             onDismiss = { pauseConfirm = null },
             onVerified = {
                 pauseConfirm = null
+                confirm()
+            }
+        )
+    }
+
+    unblockDebuggingConfirm?.let { confirm ->
+        PinVerifyDialog(
+            repository = repository,
+            title = "Allow Debugging",
+            description = "Turning off Block Debugging Features while the watchdog is armed requires your Armed PIN.",
+            confirmLabel = "Allow",
+            onDismiss = { unblockDebuggingConfirm = null },
+            onVerified = {
+                unblockDebuggingConfirm = null
                 confirm()
             }
         )
@@ -454,6 +470,7 @@ fun SettingsScreen(
                 exactAlarmGranted = exactAlarmGranted,
                 onEnableBlocked = { showPinRequiredDialog = true },
                 onPauseRequested = { confirm -> pauseConfirm = confirm },
+                onUnblockDebuggingRequested = { confirm -> unblockDebuggingConfirm = confirm },
                 onNotificationsBlocked = { showNotificationsRequiredDialog = true },
                 onBluetoothBlocked = { showBluetoothRequiredDialog = true },
                 onExactAlarmBlocked = { showExactAlarmRequiredDialog = true }

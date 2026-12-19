@@ -16,6 +16,7 @@
 
 package com.airgate.ui.components
 
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -207,6 +208,7 @@ class ArmingGateUiTest {
                 exactAlarmGranted = exactAlarmGranted,
                 onEnableBlocked = {},
                 onPauseRequested = {},
+                onUnblockDebuggingRequested = {},
                 onNotificationsBlocked = onNotificationsBlocked,
                 onBluetoothBlocked = onBluetoothBlocked,
                 onExactAlarmBlocked = onExactAlarmBlocked
@@ -407,6 +409,7 @@ class ArmingGateUiTest {
                 exactAlarmGranted = true,
                 onEnableBlocked = {},
                 onPauseRequested = { confirmPause = it },
+                onUnblockDebuggingRequested = {},
                 onNotificationsBlocked = {},
                 onBluetoothBlocked = {},
                 onExactAlarmBlocked = {}
@@ -421,5 +424,101 @@ class ArmingGateUiTest {
 
         confirmPause!!.invoke()
         assertFalse(configChanged!!.isEnabled)
+    }
+
+    private fun setBlockDebuggingCard(
+        config: AppConfig,
+        onConfigChange: (AppConfig) -> Unit,
+        onUnblockDebuggingRequested: (() -> Unit) -> Unit,
+        onBlockStatusChange: (String, Boolean) -> Unit
+    ) {
+        composeRule.setContent {
+            MasterControlsCard(
+                config = config,
+                onConfigChange = onConfigChange,
+                onConfigFlush = {},
+                context = context,
+                blockEnforcer = DevicePolicyEnforcer(context, DhizukuManager(context)),
+                dhizukuGranted = false,
+                blockStatus = "",
+                blockIsError = false,
+                onBlockStatusChange = onBlockStatusChange,
+                pinUsable = true,
+                notificationsGranted = true,
+                bluetoothConnectGranted = true,
+                exactAlarmGranted = true,
+                onEnableBlocked = {},
+                onPauseRequested = {},
+                onUnblockDebuggingRequested = onUnblockDebuggingRequested,
+                onNotificationsBlocked = {},
+                onBluetoothBlocked = {},
+                onExactAlarmBlocked = {}
+            )
+        }
+    }
+
+    @Test
+    fun blockDebuggingSwitch_turningOffWhileArmed_waitsForThePin() {
+        var configChanged: AppConfig? = null
+        var confirmUnblock: (() -> Unit)? = null
+        var enforcementRan = false
+
+        setBlockDebuggingCard(
+            config = AppConfig(isEnabled = true, blockDebuggingFeatures = true),
+            onConfigChange = { configChanged = it },
+            onUnblockDebuggingRequested = { confirmUnblock = it },
+            onBlockStatusChange = { _, _ -> enforcementRan = true }
+        )
+
+        composeRule.onNodeWithTag("block_debugging_switch").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue("lifting the block while armed must ask for the PIN", confirmUnblock != null)
+        assertFalse("no enforcement may run before the PIN is verified", enforcementRan)
+        assertTrue("nothing may change before the PIN is verified", configChanged == null)
+        // A cancelled PIN dialog never calls confirm: the switch stays on.
+        composeRule.onNodeWithTag("block_debugging_switch").assertIsOn()
+
+        // Verified: the enforce-and-verify path runs. Without a Device Owner it
+        // cannot be verified, so the config still stays unchanged.
+        composeRule.runOnIdle { confirmUnblock!!.invoke() }
+        composeRule.waitUntil(5_000) { enforcementRan }
+        assertTrue(configChanged == null)
+    }
+
+    @Test
+    fun blockDebuggingSwitch_turningOffWhilePaused_needsNoPin() {
+        var pinRequested = false
+        var enforcementRan = false
+
+        setBlockDebuggingCard(
+            config = AppConfig(isEnabled = false, blockDebuggingFeatures = true),
+            onConfigChange = {},
+            onUnblockDebuggingRequested = { pinRequested = true },
+            onBlockStatusChange = { _, _ -> enforcementRan = true }
+        )
+
+        composeRule.onNodeWithTag("block_debugging_switch").performClick()
+        composeRule.waitUntil(5_000) { enforcementRan }
+
+        assertFalse("a paused watchdog asks for no PIN", pinRequested)
+    }
+
+    @Test
+    fun blockDebuggingSwitch_turningOnWhileArmed_needsNoPin() {
+        var pinRequested = false
+        var enforcementRan = false
+
+        setBlockDebuggingCard(
+            config = AppConfig(isEnabled = true, blockDebuggingFeatures = false),
+            onConfigChange = {},
+            onUnblockDebuggingRequested = { pinRequested = true },
+            onBlockStatusChange = { _, _ -> enforcementRan = true }
+        )
+
+        composeRule.onNodeWithTag("block_debugging_switch").performClick()
+        composeRule.waitUntil(5_000) { enforcementRan }
+
+        assertFalse("turning the block on asks for no PIN", pinRequested)
     }
 }
