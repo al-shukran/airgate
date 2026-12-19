@@ -49,4 +49,14 @@ interface PrefsCrypto {
 
     /** Records, outside the preferences file, that protected state has been written. */
     fun anchorState() {}
+
+    /**
+     * The write generation recorded outside the preferences file, or null when
+     * none is recorded. Each protected write raises it after the file commit, so
+     * a preferences file that carries a lower generation is an older copy.
+     */
+    fun stateGeneration(): Long? = null
+
+    /** Raises the generation recorded outside the preferences file to [generation]. */
+    fun recordStateGeneration(generation: Long) {}
 }

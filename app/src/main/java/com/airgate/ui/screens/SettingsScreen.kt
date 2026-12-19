@@ -67,7 +67,9 @@ import com.airgate.ui.components.BackNavigationTopAppBar
 import com.airgate.ui.components.DeveloperTestingCard
 import com.airgate.ui.components.HardeningWipeScopeCard
 import com.airgate.ui.components.MasterControlsCard
+import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.PinSecurityCard
+import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PostureTamperAlarmsCard
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.RequiredPermissionsCard
@@ -94,6 +96,7 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val dhizukuManager = remember { DhizukuManager(context) }
+    DisposableEffect(dhizukuManager) { onDispose { dhizukuManager.close() } }
     val blockEnforcer = remember { DevicePolicyEnforcer(context, dhizukuManager) }
     val powerManager = remember {
         context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -101,6 +104,8 @@ fun SettingsScreen(
 
     var config by remember { mutableStateOf(repository.getConfig()) }
     var showResetDialog by remember { mutableStateOf(false) }
+    var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var unblockDebuggingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showDryRunDisableDialog by remember { mutableStateOf(false) }
     var showPinRequiredDialog by remember { mutableStateOf(false) }
     var showNotificationsRequiredDialog by remember { mutableStateOf(false) }
@@ -203,13 +208,17 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        saveConfig(AppConfig())
-                        // Factory defaults disable the watchdog; cancel the periodic
-                        // audit alarm so it stops waking the device, and lift
-                        // Airgate's own blocks. The service itself keeps running
-                        // (detectors remain registered).
-                        WatchdogDisarm.disarm(context)
+                        val reset = {
+                            saveConfig(AppConfig())
+                            // Factory defaults disable the watchdog; cancel the periodic
+                            // audit alarm so it stops waking the device, and lift
+                            // Airgate's own blocks. The service itself keeps running
+                            // (detectors remain registered).
+                            WatchdogDisarm.disarm(context)
+                        }
                         showResetDialog = false
+                        // Resetting pauses an armed watchdog, so it needs the PIN too.
+                        if (config.isEnabled) pauseConfirm = reset else reset()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -220,6 +229,31 @@ fun SettingsScreen(
                 TextButton(onClick = { showResetDialog = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    pauseConfirm?.let { confirm ->
+        PausePinDialog(
+            repository = repository,
+            onDismiss = { pauseConfirm = null },
+            onVerified = {
+                pauseConfirm = null
+                confirm()
+            }
+        )
+    }
+
+    unblockDebuggingConfirm?.let { confirm ->
+        PinVerifyDialog(
+            repository = repository,
+            title = "Allow Debugging",
+            description = "Turning off Block Debugging Features while the watchdog is armed requires your Armed PIN.",
+            confirmLabel = "Allow",
+            onDismiss = { unblockDebuggingConfirm = null },
+            onVerified = {
+                unblockDebuggingConfirm = null
+                confirm()
             }
         )
     }
@@ -435,6 +469,8 @@ fun SettingsScreen(
                 bluetoothConnectGranted = bluetoothConnectGranted,
                 exactAlarmGranted = exactAlarmGranted,
                 onEnableBlocked = { showPinRequiredDialog = true },
+                onPauseRequested = { confirm -> pauseConfirm = confirm },
+                onUnblockDebuggingRequested = { confirm -> unblockDebuggingConfirm = confirm },
                 onNotificationsBlocked = { showNotificationsRequiredDialog = true },
                 onBluetoothBlocked = { showBluetoothRequiredDialog = true },
                 onExactAlarmBlocked = { showExactAlarmRequiredDialog = true }

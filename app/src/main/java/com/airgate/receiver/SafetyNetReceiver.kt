@@ -19,6 +19,7 @@ package com.airgate.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.airgate.dhizuku.DhizukuManager
 import com.airgate.service.PostureAudit
 import com.airgate.service.SafetyNetScheduler
 
@@ -31,6 +32,20 @@ class SafetyNetReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION = "com.airgate.action.SAFETY_NET_CHECK"
+
+        /** Builds the manager each tick uses; replaced by tests. */
+        internal var managerFactory: (Context) -> DhizukuManager = { DhizukuManager(it) }
+
+        /**
+         * Runs one posture audit and closes the Device Owner manager it used, so
+         * each tick's transaction thread ends with the tick.
+         */
+        internal fun runAudit(
+            context: Context,
+            dhizukuManager: DhizukuManager = managerFactory(context)
+        ): Boolean = dhizukuManager.use {
+            PostureAudit(context, dhizukuManager = it).executeCheck()
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -42,7 +57,7 @@ class SafetyNetReceiver : BroadcastReceiver() {
                 // The fired alarm's PendingIntent is still registered, so the
                 // plain schedule() would see it as pending and never re-arm.
                 SafetyNetScheduler.schedule(appContext, rearm = true)
-                PostureAudit(appContext).executeCheck()
+                runAudit(appContext)
             } catch (e: Exception) {
                 // Never let an audit failure kill the alarm loop
             } finally {

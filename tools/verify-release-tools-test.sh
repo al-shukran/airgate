@@ -10,6 +10,7 @@ cert="$(printf 'a%.0s' {1..64})"
 for v in "$version" 999.0.0; do
   mkdir -p "$work/build-tools/$v"
   printf '#!/bin/sh\necho "%s $*" >>"%s/used"\n' "$v" "$work" >"$work/build-tools/$v/aapt"
+  echo 'echo "package: com.airgate"' >>"$work/build-tools/$v/aapt"
   { cat "$work/build-tools/$v/aapt"; echo "echo 'Signer #1 certificate SHA-256 digest: $cert'"; } >"$work/build-tools/$v/apksigner"
   chmod +x "$work/build-tools/$v/aapt" "$work/build-tools/$v/apksigner"
 done

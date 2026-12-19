@@ -69,6 +69,7 @@ class PinManagementScreenTest {
         composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
         composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
         composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        verifyCurrentPin()
 
         composeRule.waitUntil(timeoutMillis = 15_000) {
             composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
@@ -109,6 +110,7 @@ class PinManagementScreenTest {
         composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
         composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
         composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        verifyCurrentPin()
 
         composeRule.waitUntil(timeoutMillis = 15_000) {
             composeRule.onAllNodesWithText("Could not save PIN", substring = true)
@@ -138,6 +140,45 @@ class PinManagementScreenTest {
             .performScrollTo().assertIsDisplayed()
     }
 
+    @Test
+    fun changePin_asksForTheCurrentPinBeforeReplacingIt() {
+        val repository = freshRepository()
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(
+            pinManager.hashPin(OLD_PIN, salt),
+            salt,
+            PinManager.DEFAULT_ITERATIONS,
+            PinManager.DEFAULT_ALGORITHM
+        )
+        val oldHash = repository.getPinData()!!.hash
+        composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
+
+        composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
+        composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
+        composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNode(hasText("Armed PIN")).performTextReplacement("000000")
+        composeRule.onNodeWithText("Replace").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("Incorrect PIN", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue(
+            "the credential must survive without the current PIN",
+            repository.getPinData()!!.hash.contentEquals(oldHash)
+        )
+    }
+
+    private fun verifyCurrentPin() {
+        composeRule.onNode(hasText("Armed PIN")).performTextReplacement(OLD_PIN)
+        composeRule.onNodeWithText("Replace").performClick()
+    }
+
     private fun prefsForTest(): SharedPreferences {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences(
@@ -152,16 +193,14 @@ class PinManagementScreenTest {
         SecurityStateRepository(prefsForTest(), JvmPrefsCrypto())
 
     /**
-     * A [PrefsCrypto] whose every operation throws, standing in for a keystore
+     * A [PrefsCrypto] that reads but cannot encrypt, standing in for a keystore
      * that is present but cannot write — every protected save is refused.
      */
-    private class FailingPrefsCrypto : PrefsCrypto {
+    private class FailingPrefsCrypto(
+        private val working: PrefsCrypto = JvmPrefsCrypto()
+    ) : PrefsCrypto by working {
         override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> =
             throw IllegalStateException("encrypt failed")
-        override fun decrypt(ciphertext: ByteArray, iv: ByteArray, aad: ByteArray): ByteArray =
-            throw IllegalStateException("decrypt failed")
-        override fun hmac(data: ByteArray): ByteArray =
-            throw IllegalStateException("hmac failed")
     }
 
     private companion object {

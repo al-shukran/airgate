@@ -19,6 +19,7 @@ on:
       - 'tools/*.sh'
       - 'tools/sdk-packages.lock'
       - '.github/workflows/**'
+      - '.github/actions/**'
   pull_request:
     paths:
       - 'gradlew'
@@ -36,6 +37,7 @@ on:
       - 'tools/*.sh'
       - 'tools/sdk-packages.lock'
       - '.github/workflows/**'
+      - '.github/actions/**'
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

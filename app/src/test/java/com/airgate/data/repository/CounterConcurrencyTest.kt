@@ -347,7 +347,7 @@ class CounterConcurrencyTest {
         runConcurrently(4, 10) { repository.incrementDhizukuFailures() }
         assertEquals(40, repository.getDhizukuConsecutiveFailures())
 
-        repository.resetDhizukuFailures()
+        repeat(3) { repository.recordDhizukuSuccess() }
         assertEquals(0, repository.getDhizukuConsecutiveFailures())
 
         assertEquals(1, repository.incrementDhizukuFailures())
@@ -359,7 +359,7 @@ class CounterConcurrencyTest {
         runConcurrently(8, 20) { repository.incrementDhizukuFailures() }
         assertEquals(160, repository.getDhizukuConsecutiveFailures())
 
-        runConcurrently(4, 5) { repository.resetDhizukuFailures() }
+        runConcurrently(4, 5) { repeat(3) { repository.recordDhizukuSuccess() } }
         assertEquals(0, repository.getDhizukuConsecutiveFailures())
     }
 
@@ -367,7 +367,7 @@ class CounterConcurrencyTest {
     fun `concurrent increments and resets never corrupt the failure counter`() {
         val gate = CountDownLatch(1)
         val incrementer = Thread { gate.await(); repeat(200) { repository.incrementDhizukuFailures() } }
-        val reseter = Thread { gate.await(); repeat(20) { repository.resetDhizukuFailures() } }
+        val reseter = Thread { gate.await(); repeat(20) { repeat(3) { repository.recordDhizukuSuccess() } } }
         incrementer.start(); reseter.start(); gate.countDown(); incrementer.join(); reseter.join()
 
         val finalValue = repository.getDhizukuConsecutiveFailures()

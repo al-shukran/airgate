@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -42,7 +43,8 @@ import kotlinx.coroutines.withContext
 /**
  * Master Controls card: watchdog master switch, paranoid preset, and the verified
  * ADB debugging block. The block toggle enforces against the device, verifies the
- * result, and only commits the config when the enforcement is confirmed.
+ * result, and only commits the config when the enforcement is confirmed. While
+ * armed, pausing and lifting the debugging block wait for the Armed PIN.
  */
 @Composable
 fun MasterControlsCard(
@@ -60,6 +62,8 @@ fun MasterControlsCard(
     bluetoothConnectGranted: Boolean,
     exactAlarmGranted: Boolean,
     onEnableBlocked: () -> Unit,
+    onPauseRequested: (confirm: () -> Unit) -> Unit,
+    onUnblockDebuggingRequested: (confirm: () -> Unit) -> Unit,
     onNotificationsBlocked: () -> Unit,
     onBluetoothBlocked: () -> Unit,
     onExactAlarmBlocked: () -> Unit
@@ -70,6 +74,9 @@ fun MasterControlsCard(
     // second toggle from re-entering while an enforcement is in flight.
     val enforceScope = rememberCoroutineScope()
     var enforceBusy by remember { mutableStateOf(false) }
+    // The config can change while an enforcement is in flight (e.g. a pause), so
+    // the result is merged into the config as it is at commit time.
+    val latestConfig by rememberUpdatedState(config)
 
     SettingsCard(title = "MASTER PREFERENCES") {
         SettingToggleRow(
@@ -78,6 +85,15 @@ fun MasterControlsCard(
             checked = config.isEnabled,
             testTag = "enable_watchdog_switch",
             onCheckedChange = { enabled ->
+                // Pausing needs the Armed PIN; [confirm] runs once it is verified.
+                if (!enabled) {
+                    onPauseRequested {
+                        onConfigChange(config.copy(isEnabled = false))
+                        onConfigFlush()
+                        WatchdogDisarm.disarm(context)
+                    }
+                    return@SettingToggleRow
+                }
                 // Refuse to arm until an Armed PIN is configured and readable.
                 if (enabled && !pinUsable) {
                     onEnableBlocked()
@@ -102,16 +118,11 @@ fun MasterControlsCard(
                     onExactAlarmBlocked()
                     return@SettingToggleRow
                 }
-                onConfigChange(config.copy(isEnabled = enabled))
+                onConfigChange(config.copy(isEnabled = true))
                 // The service always runs; this toggle only changes whether
-                // detections are enforced. Re-arm the safety net on enable,
-                // cancel it on disable — identical to the dashboard switch.
+                // detections are enforced. Re-arm the safety net on enable.
                 onConfigFlush()
-                if (enabled) {
-                    WatchdogService.startService(context)
-                } else {
-                    WatchdogDisarm.disarm(context)
-                }
+                WatchdogService.startService(context)
             }
         )
 
@@ -170,44 +181,65 @@ fun MasterControlsCard(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
 
+        // Enforce, verify against the device, then commit or revert. Runs off the
+        // main thread: each policy write is a Dhizuku binder transaction, and a
+        // slow or wedged server must never stall the UI.
+        fun applyDebuggingBlock(enabled: Boolean) {
+            if (enforceBusy) return
+            enforceBusy = true
+            enforceScope.launch {
+                val target = latestConfig.copy(blockDebuggingFeatures = enabled)
+                val ok = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val results = blockEnforcer.enforceAllPolicies(target)
+                        val verified = blockEnforcer.isDebuggingBlockEffective(target)
+                        val writesOk = results[UserManager.DISALLOW_DEBUGGING_FEATURES] == true &&
+                            results["adb_enabled"] == true &&
+                            results["development_settings_enabled"] == true
+                        verified && writesOk
+                    }.getOrDefault(false)
+                }
+                // A pause during the enforcement lifted Airgate's own blocks, which
+                // the enforcement may have set again from its older config.
+                if (target.isEnabled && !latestConfig.isEnabled) {
+                    withContext(Dispatchers.Default) {
+                        runCatching { blockEnforcer.applySelfProtection(blocked = false) }
+                    }
+                }
+                if (ok) {
+                    onConfigChange(latestConfig.copy(blockDebuggingFeatures = enabled))
+                    onBlockStatusChange(
+                        if (enabled) "ADB blocked and verified." else "ADB enabled — recovery available.",
+                        false
+                    )
+                } else {
+                    // Leave config untouched so the switch snaps back; surface
+                    // the failure instead of pretending the device is blocked.
+                    onBlockStatusChange(
+                        if (!dhizukuGranted) "Requires Dhizuku grant — cannot block ADB."
+                        else "Enforcement failed — ADB state not verified.",
+                        true
+                    )
+                }
+                enforceBusy = false
+            }
+        }
+
         SettingToggleRow(
             title = "Block Debugging Features",
             hint = "Enforces DISALLOW_DEBUGGING_FEATURES (hides developer options & USB debugging). Turning this OFF clears the restriction immediately so the device can be recovered via ADB without a factory reset.",
             checked = config.blockDebuggingFeatures,
+            testTag = "block_debugging_switch",
             onCheckedChange = { enabled ->
+                // Ignore taps during an enforcement: no PIN is asked for an
+                // action that could not run.
                 if (enforceBusy) return@SettingToggleRow
-                enforceBusy = true
-                // Enforce, verify against the device, then commit or revert. Runs
-                // off the main thread: each policy write is a Dhizuku binder
-                // transaction, and a slow or wedged server must never stall the UI.
-                enforceScope.launch {
-                    val target = config.copy(blockDebuggingFeatures = enabled)
-                    val ok = withContext(Dispatchers.Default) {
-                        runCatching {
-                            val results = blockEnforcer.enforceAllPolicies(target)
-                            val verified = blockEnforcer.isDebuggingBlockEffective(target)
-                            val writesOk = results[UserManager.DISALLOW_DEBUGGING_FEATURES] == true &&
-                                results["adb_enabled"] == true &&
-                                results["development_settings_enabled"] == true
-                            verified && writesOk
-                        }.getOrDefault(false)
-                    }
-                    if (ok) {
-                        onConfigChange(target)
-                        onBlockStatusChange(
-                            if (enabled) "ADB blocked and verified." else "ADB enabled — recovery available.",
-                            false
-                        )
-                    } else {
-                        // Leave config untouched so the switch snaps back; surface
-                        // the failure instead of pretending the device is blocked.
-                        onBlockStatusChange(
-                            if (!dhizukuGranted) "Requires Dhizuku grant — cannot block ADB."
-                            else "Enforcement failed — ADB state not verified.",
-                            true
-                        )
-                    }
-                    enforceBusy = false
+                // Lifting the block weakens an armed watchdog, so it needs the
+                // Armed PIN, like pausing; the config is untouched until then.
+                if (!enabled && config.isEnabled) {
+                    onUnblockDebuggingRequested { applyDebuggingBlock(false) }
+                } else {
+                    applyDebuggingBlock(enabled)
                 }
             }
         )

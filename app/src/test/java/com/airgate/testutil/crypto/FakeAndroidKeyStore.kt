@@ -54,8 +54,12 @@ import javax.crypto.SecretKey
  *    use the default provider), so the protected-store tamper tests exercise
  *    genuine cipher integrity checks, not a mock.
  *
- * The provider is registered once per JVM (java.security.Security is shared
- * across Robolectric sandboxes); it is harmless to call [install] repeatedly.
+ * java.security.Security is shared by every Robolectric sandbox in the JVM,
+ * but each sandbox loads its own copy of these classes and of [Registry]. A
+ * provider left by another sandbox would serve that sandbox's registry (state
+ * from earlier test classes, never cleared by [AndroidKeyStoreRule]) and its
+ * classes (a ClassCastException on the key spec), so [install] replaces it.
+ * Calling [install] repeatedly is harmless.
  */
 object FakeAndroidKeyStore {
 
@@ -69,7 +73,9 @@ object FakeAndroidKeyStore {
      * usable on the JVM.
      */
     fun install() {
-        if (Security.getProvider(PROVIDER_NAME) != null) return
+        val current = Security.getProvider(PROVIDER_NAME)
+        if (current?.javaClass?.classLoader == FakeAndroidKeyStore::class.java.classLoader) return
+        if (current != null) Security.removeProvider(PROVIDER_NAME)
         Security.insertProviderAt(
             object : Provider(PROVIDER_NAME, 1.0, "Robolectric fake AndroidKeyStore backed by real JCE crypto") {
                 init {

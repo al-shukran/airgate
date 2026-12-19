@@ -9,39 +9,69 @@ set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 fail=0
 
+# Workflows plus every local composite action they reach.
 shopt -s nullglob
-workflows=("$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml
-  "$root"/.github/actions/*/action.yml "$root"/.github/actions/*/action.yaml)
+files=("$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml)
 # The emulator action installs packages with sdkmanager and then boots; this must run in between.
 emulator_check='rm -rf "$ANDROID_HOME/build-tools/37.0.0" "$ANDROID_HOME/platforms/android-35" && tools/install-sdk-packages.sh --check "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator "system-images;android-35;default;x86_64" || kill -9 "$PPID"'
-
-for wf in "${workflows[@]}"; do
+seen=" "
+i=0
+while ((i < ${#files[@]})); do
+  wf="${files[i]}"
+  i=$((i + 1))
+  name="${wf#"$root"/}"
   # Parse the YAML so comments, quoting and flow style cannot hide a ref.
+  # A missing or failing yq must fail the check, not list no refs.
+  if ! refs="$(yq '.. | select(tag == "!!map" and has("uses")) | .uses' "$wf")"; then
+    echo "cannot parse $name with yq"
+    fail=1
+    continue
+  fi
   while IFS= read -r ref; do
     [[ -z "$ref" || "$ref" == "null" ]] && continue
-    [[ "$ref" == ./* ]] && continue
+    if [[ "$ref" == ./* ]]; then
+      local_path="$root/${ref#./}"
+      # A reusable workflow is scanned above; an action is its action file.
+      [[ "$ref" == ./.github/workflows/* && -f "$local_path" ]] && continue
+      action=""
+      for candidate in "$local_path/action.yml" "$local_path/action.yaml"; do
+        [[ -f "$candidate" ]] && action="$candidate"
+      done
+      if [[ -z "$action" ]]; then
+        echo "no action file for $ref in $name"
+        fail=1
+      elif [[ "$seen" != *" $action "* ]]; then
+        seen="$seen$action "
+        files+=("$action")
+      fi
+      continue
+    fi
     if ! [[ "$ref" =~ ^[^@[:space:]]+@[0-9a-f]{40}$ ]]; then
-      echo "unpinned action in ${wf##*/}: $ref"
+      echo "unpinned action in $name: $ref"
       fail=1
     fi
-  done < <(yq '.. | select(tag == "!!map" and has("uses")) | .uses' "$wf")
+  done <<<"$refs"
 
   # Every string value, not only run: action inputs, env and matrix values reach a shell too.
   if ! values="$(yq '.. | select(tag == "!!str")' "$wf")"; then
-    echo "cannot parse ${wf##*/}"
+    echo "cannot parse $name with yq"
     fail=1
   elif grep -v '^[[:space:]]*#' <<<"$values" | grep -q sdkmanager; then
-    echo "${wf##*/} runs sdkmanager directly; use tools/install-sdk-packages.sh"
+    echo "$name runs sdkmanager directly; use tools/install-sdk-packages.sh"
     fail=1
   fi
 
+  if ! scripts="$(yq '.. | select(tag == "!!map" and has("uses")) | select(.uses == "*android-emulator-runner@*") |
+    .with."pre-emulator-launch-script" // "missing"' "$wf")"; then
+    echo "cannot parse $name with yq"
+    fail=1
+  fi
   while IFS= read -r script; do
     if [[ -n "$script" && "$script" != "$emulator_check" ]]; then
-      echo "${wf##*/}: emulator action does not verify the SDK packages before boot"
+      echo "$name: emulator action does not verify the SDK packages before boot"
       fail=1
     fi
-  done < <(yq '.. | select(tag == "!!map" and has("uses")) | select(.uses == "*android-emulator-runner@*") |
-    .with."pre-emulator-launch-script" // "missing"' "$wf")
+  done <<<"$scripts"
 done
 
 build="$root/app/build.gradle.kts"

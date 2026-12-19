@@ -119,8 +119,12 @@ class AppConfigStoreTest {
             "config_block_debugging_features"
         )
 
-        // The store's manifest of written keys is the only other entry.
-        assertEquals("only the active config keys may be persisted", activeKeys, prefs.all.keys.toSet() - "protected_key_manifest")
+        // The store's manifest of written keys and its write generation are the only other entries.
+        assertEquals(
+            "only the active config keys may be persisted",
+            activeKeys,
+            prefs.all.keys.toSet() - "protected_key_manifest" - "protected_state_generation"
+        )
     }
 
     @Test

@@ -57,7 +57,8 @@ class NetworkDetector(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val logWarning: (String, Throwable) -> Unit =
         { message, throwable -> Log.w(TAG, message, throwable) },
-    private val registrationAction: (() -> Unit)? = null
+    private val registrationAction: (() -> Unit)? = null,
+    private val isArmed: () -> Boolean = { true }
 ) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -68,6 +69,10 @@ class NetworkDetector(
             networkCapabilities: NetworkCapabilities
         ) {
             super.onCapabilitiesChanged(network, networkCapabilities)
+            if (!isArmed()) {
+                resetLatch()
+                return
+            }
             val breaches = resolveBreaches(networkCapabilities)
             val hasWifiTransport =
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
@@ -231,6 +236,10 @@ class NetworkDetector(
      * Runs on the audit loop's background thread.
      */
     fun checkWifiRadioState() {
+        if (!isArmed()) {
+            resetLatch()
+            return
+        }
         val wifiState = readWifiState()
         var emit = false
         synchronized(radioLatchLock) {
@@ -241,6 +250,10 @@ class NetworkDetector(
         if (emit) {
             listener.onBreachDetected(radioPollBreach(wifiState))
         }
+    }
+
+    private fun resetLatch() {
+        synchronized(radioLatchLock) { wifiRadioReported = false }
     }
 
     private fun readWifiState(): Int {

@@ -49,15 +49,18 @@ open class SelfDefenseManager(
         if (!isAvailable) {
             val consecutiveFailures = repository.incrementDhizukuFailures()
             // An unreachable Device Owner is an outage, not tampering: alarm once
-            // when the threshold is crossed, and never wipe.
-            if (consecutiveFailures == DHIzuku_FAILURE_THRESHOLD) {
+            // when the threshold is crossed, and never wipe. The count stays up
+            // after a short recovery, so a new outage that lasts alarms again.
+            val newOutage = consecutiveFailures > DHIzuku_FAILURE_THRESHOLD &&
+                repository.getDhizukuOutageLength() == DHIzuku_FAILURE_THRESHOLD
+            if (consecutiveFailures == DHIzuku_FAILURE_THRESHOLD || newOutage) {
                 threatEngine.processDeviceOwnerLoss(
                     "Dhizuku DO status lost or revoked"
                 )
             }
             return false
         }
-        repository.resetDhizukuFailures()
+        repository.recordDhizukuSuccess()
         return true
     }
 
@@ -71,7 +74,12 @@ open class SelfDefenseManager(
             return false
         }
 
-        val currentHash = getPackageSignatureHash() ?: return false
+        // An unreadable signature cannot be told apart from a tampered one, so it
+        // fails closed exactly like a missing pin.
+        val currentHash = getPackageSignatureHash() ?: run {
+            threatEngine.processSelfDefenseBreach("App signature cannot be read")
+            return false
+        }
         if (!currentHash.equals(expectedSignatureHash, ignoreCase = true)) {
             threatEngine.processSelfDefenseBreach(
                 "App signature tamper detected",

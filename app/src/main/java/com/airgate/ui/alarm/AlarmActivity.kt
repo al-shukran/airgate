@@ -61,6 +61,7 @@ class AlarmActivity : ComponentActivity() {
     private var vibrator: Vibrator? = null
     private lateinit var repository: SecurityStateRepository
     private lateinit var threatEngine: ThreatEngine
+    private lateinit var dhizukuManager: DhizukuManager
     private var showPinDialog by mutableStateOf(false)
     private var breachCategory by mutableStateOf("SECURITY BREACH")
     private var breachDescription by mutableStateOf("Unauthorized activity detected")
@@ -80,11 +81,8 @@ class AlarmActivity : ComponentActivity() {
         }
 
         repository = SecurityStateRepository(applicationContext)
-        threatEngine = ThreatEngine(
-            applicationContext,
-            repository,
-            DhizukuManager(applicationContext)
-        )
+        dhizukuManager = DhizukuManager(applicationContext)
+        threatEngine = ThreatEngine(applicationContext, repository, dhizukuManager)
 
         if (repository.getSecurityState() == SecurityState.WIPING) {
             // Once phone is wiped, immediately dismiss AlarmActivity so SimulatedWipeScreen takes priority
@@ -111,16 +109,18 @@ class AlarmActivity : ComponentActivity() {
             }
             AirgateTheme {
                 if (showPinDialog) {
+                    // A refused wipe waiting to run again is a pending wipe too.
+                    val cancelsWipe = isCountdown || repository.isWipeRetryPending()
                     PinVerifyDialog(
                         repository = repository,
                         // Only a countdown alarm has a scheduled wipe; a plain alarm's
                         // dialog must not promise to cancel one (issue #1).
-                        title = if (isCountdown) "Cancel Pending Wipe" else "Disarm & Dismiss Alarm",
-                        description = if (isCountdown)
+                        title = if (cancelsWipe) "Cancel Pending Wipe" else "Disarm & Dismiss Alarm",
+                        description = if (cancelsWipe)
                             "Enter your Armed PIN to cancel the pending wipe and dismiss this alarm."
                         else
                             "Enter your Armed PIN to disarm and dismiss this alarm.",
-                        confirmLabel = if (isCountdown) "Cancel Wipe" else "Disarm",
+                        confirmLabel = if (cancelsWipe) "Cancel Wipe" else "Disarm",
                         onDismiss = { showPinDialog = false },
                         onVerified = {
                             showPinDialog = false
@@ -171,6 +171,7 @@ class AlarmActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        dhizukuManager.close()
         stopAlarmAudioAndVibration()
     }
 
