@@ -484,6 +484,34 @@ class ThreatEngineTest {
     }
 
     @Test
+    fun `an ALARM breach during a countdown keeps the countdown's pending alarm`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        val engine = ThreatEngine(
+            context, repository, DhizukuManager(context, MockDhizukuBinder()),
+            customWindowMs = 0L, alarmNotifier = notifier,
+            graceWipeScheduler = RecordingGraceWipeScheduler()
+        )
+        engine.executeWipeState()
+
+        engine.processBreach(
+            BreachEvent(
+                id = UUID.randomUUID().toString(),
+                timestamp = System.currentTimeMillis(),
+                violationType = ViolationType.WIFI_TRANSCEIVER_ENABLED,
+                tier = ResponseTier.ALARM,
+                weight = 1
+            )
+        )
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(1, notifier.alarmLaunches)
+        val pending = repository.getPendingAlarm()
+        assertNotNull(pending)
+        assertTrue(pending!!.isCountdown)
+        assertEquals(ThreatEngine.COUNTDOWN_ALARM_CATEGORY, pending.category)
+    }
+
+    @Test
     fun `INSTANT_WIPE breach with an accepted wipe ends in WIPING`() {
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
         val mockBinder = MockDhizukuBinder()
