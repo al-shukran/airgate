@@ -121,7 +121,9 @@ internal class AppConfigStore(
             clockSkewToleranceMinutes = store.protectedGetInt(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes),
             includeFRPData = store.protectedGetBoolean(KEY_INCLUDE_FRP, defaultConfig.includeFRPData),
             aggressiveMode = store.protectedGetBoolean(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode),
-            dryRunMode = store.protectedGetBoolean(KEY_DRY_RUN_MODE, defaultConfig.dryRunMode),
+            // Missing, deleted or unreadable reads as dry: an unreadable setting never
+            // leads to a real wipe. The failed read latches the tamper flag instead.
+            dryRunMode = store.protectedGetBoolean(KEY_DRY_RUN_MODE, true),
             selfTamperTier = selfTamperTier,
             deviceProtectionAlarmEnabled = store.protectedGetBoolean(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled),
             blockDebuggingFeatures = store.protectedGetBoolean(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures)

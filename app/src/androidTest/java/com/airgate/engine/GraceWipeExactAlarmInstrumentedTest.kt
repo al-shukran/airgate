@@ -27,10 +27,12 @@ import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
 import com.airgate.receiver.GraceWipeReceiver
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.FileInputStream
@@ -52,6 +54,9 @@ import java.io.InputStreamReader
  */
 @RunWith(AndroidJUnit4::class)
 class GraceWipeExactAlarmInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     private val context: Context
         get() = InstrumentationRegistry.getInstrumentation().targetContext

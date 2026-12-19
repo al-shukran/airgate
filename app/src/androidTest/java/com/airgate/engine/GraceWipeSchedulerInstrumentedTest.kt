@@ -30,8 +30,10 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
 import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.testutil.ExactAlarmTestAccess
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -55,6 +57,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class GraceWipeSchedulerInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     private val context: Context
         get() = InstrumentationRegistry.getInstrumentation().targetContext
