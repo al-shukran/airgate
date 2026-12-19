@@ -144,18 +144,22 @@ class KeystoreManager(
      * The generation is carried in an alias name, so it lives in the keystore
      * and survives a restore of the app's files. Only the highest alias counts.
      */
+    // Stores using other keys (tests) keep their own records.
+    private val generationPrefix =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) STATE_GENERATION_PREFIX else "$STATE_GENERATION_PREFIX$hmacKeyAlias."
+
     override fun stateGeneration(): Long? = generationAliases().maxOfOrNull { it.second }
 
     override fun recordStateGeneration(generation: Long) {
         val existing = generationAliases()
         if (existing.any { it.second >= generation }) return
-        generateMasterKey(STATE_GENERATION_PREFIX + generation)
+        generateMasterKey(generationPrefix + generation)
         existing.forEach { runCatching { keyStore.deleteEntry(it.first) } }
     }
 
     private fun generationAliases(): List<Pair<String, Long>> =
         keyStore.aliases().toList().mapNotNull { alias ->
-            alias.removePrefix(STATE_GENERATION_PREFIX).takeIf { alias.startsWith(STATE_GENERATION_PREFIX) }
+            alias.removePrefix(generationPrefix).takeIf { alias.startsWith(generationPrefix) }
                 ?.toLongOrNull()?.let { alias to it }
         }
 

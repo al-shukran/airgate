@@ -85,6 +85,7 @@ class GraceWipeReceiverTest {
         // PIN-verified disarm leaves COUNTDOWN_WIPE.
         val repository = countdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
 
         receiver().executeIfDeadlineReached(context, repository, deadline = 0L, now = 100_000L)
@@ -193,6 +194,7 @@ class GraceWipeReceiverTest {
     fun pausedWatchdog_stillRearmsAnEarlyFire() {
         val repository = countdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         val scheduler = RecordingGraceWipeScheduler()
         val logger = RecordingRearmLogger()

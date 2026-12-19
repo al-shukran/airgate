@@ -256,9 +256,11 @@ internal class EnforcementStateStore(
     }
 
     fun clearPendingAlarm() {
-        store.removeProtected(KEY_PENDING_ALARM_CATEGORY)
-        store.removeProtected(KEY_PENDING_ALARM_DESCRIPTION)
-        store.removeProtected(KEY_PENDING_ALARM_TIMESTAMP)
-        store.removeProtected(KEY_PENDING_ALARM_IS_COUNTDOWN)
+        store.removeProtected(
+            KEY_PENDING_ALARM_CATEGORY,
+            KEY_PENDING_ALARM_DESCRIPTION,
+            KEY_PENDING_ALARM_TIMESTAMP,
+            KEY_PENDING_ALARM_IS_COUNTDOWN
+        )
     }
 }

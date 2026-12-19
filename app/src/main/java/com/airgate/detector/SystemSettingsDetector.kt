@@ -38,11 +38,12 @@ class SystemSettingsDetector(
     private val clockOffsetProvider: () -> Long = { System.currentTimeMillis() - SystemClock.elapsedRealtime() }
 ) : BroadcastReceiver() {
 
-    // The offset when the clock was last judged: at start, then at each alarm.
-    // Measuring every change against this baseline (not against the previous
-    // change) adds up a series of small steps, so a clock moved a few minutes at
-    // a time still alarms once the total passes the tolerance.
-    private var clockBaselineMs = clockOffsetProvider()
+    // The offset when the clock was last judged: at first start, then at each
+    // alarm. Measuring every change against this baseline (not against the
+    // previous change) adds up a series of small steps, so a clock moved a few
+    // minutes at a time still alarms once the total passes the tolerance. It is
+    // stored, so a restart or reboot does not start the sum again.
+    private var clockBaselineMs = restoreClockBaseline()
 
     // Last state seen by the settings poll; null when unknown. A breach fires
     // only on a change to "on", so a state that stays on does not re-run the
@@ -52,6 +53,7 @@ class SystemSettingsDetector(
     private var lastAdbEnabled: Boolean? = null
     private var lastDevOptionsEnabled: Boolean? = null
     private var lastSimPresent: Boolean? = null
+    private var lastBlockDebugging: Boolean? = null
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -66,6 +68,7 @@ class SystemSettingsDetector(
 
                 if (skewMs > toleranceMs) {
                     clockBaselineMs = currentOffsetMs
+                    saveClockBaseline(0L)
                     listener.onBreachDetected(
                         breachOf(
                             ViolationType.SYSTEM_CLOCK_CHANGED,
@@ -76,6 +79,8 @@ class SystemSettingsDetector(
                             )
                         )
                     )
+                } else {
+                    saveClockBaseline(currentOffsetMs - clockBaselineMs)
                 }
             }
             "android.intent.action.SIM_STATE_CHANGED" -> {
@@ -93,6 +98,29 @@ class SystemSettingsDetector(
                 }
             }
         }
+    }
+
+    /**
+     * The stored baseline when it was saved in this boot. The offset changes with
+     * every boot, so after a reboot only the shift already counted carries over.
+     */
+    private fun restoreClockBaseline(): Long {
+        val offset = clockOffsetProvider()
+        val parts = repository.getClockBaseline()?.split(':')
+        val boot = repository.currentBootCount()
+        val baseline = parts?.getOrNull(1)?.toLongOrNull()
+        val drift = parts?.getOrNull(2)?.toLongOrNull() ?: 0L
+        val restored = if (boot != null && baseline != null && parts[0] == boot.toString()) {
+            baseline
+        } else {
+            offset - drift
+        }
+        repository.setClockBaseline("$boot:$restored:${offset - restored}")
+        return restored
+    }
+
+    private fun saveClockBaseline(driftMs: Long) {
+        repository.setClockBaseline("${repository.currentBootCount()}:$clockBaselineMs:$driftMs")
     }
 
     fun getIntentFilter(): IntentFilter {
@@ -113,12 +141,21 @@ class SystemSettingsDetector(
      * debugging policy itself is verified by PostureAudit.
      */
     fun checkSettingsState() {
-        if (!repository.getConfig().isEnabled) {
+        val config = repository.getConfig()
+        if (!config.isEnabled) {
             lastAdbEnabled = null
             lastDevOptionsEnabled = null
             lastSimPresent = null
+            lastBlockDebugging = null
             return
         }
+        // Reports are ignored while debugging is allowed, so turning the block on
+        // reports a setting that was left on.
+        if (config.blockDebuggingFeatures && lastBlockDebugging == false) {
+            lastAdbEnabled = null
+            lastDevOptionsEnabled = null
+        }
+        lastBlockDebugging = config.blockDebuggingFeatures
 
         val adbEnabled = readGlobalFlag(Settings.Global.ADB_ENABLED)
         if (adbEnabled == true && lastAdbEnabled != true) {

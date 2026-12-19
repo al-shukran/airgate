@@ -42,6 +42,8 @@ internal class SelfDefenseStateStore(
     companion object {
         private const val KEY_DHIZUKU_FAILURES = "dhizuku_failures"
         private const val KEY_DHIZUKU_SUCCESSES = "dhizuku_successes"
+        private const val KEY_DHIZUKU_OUTAGE = "dhizuku_outage"
+        private const val KEY_CLOCK_BASELINE = "clock_baseline"
 
         /** The plain-preferences counter used before the value was protected. */
         private const val LEGACY_KEY_DHIZUKU_FAILURES = "dhizuku_consecutive_failures"
@@ -65,14 +67,28 @@ internal class SelfDefenseStateStore(
      */
     fun getDhizukuConsecutiveFailures(): Int = store.protectedGetInt(KEY_DHIZUKU_FAILURES, 0)
 
+    /** Failures since the last successful check: the length of the current outage. */
+    fun getDhizukuOutageLength(): Int = store.protectedGetInt(KEY_DHIZUKU_OUTAGE, 0)
+
     fun incrementDhizukuFailures(): Int {
         synchronized(counterLock) {
             val count = getDhizukuConsecutiveFailures() + 1
             store.protectedPutAll(
-                listOf(KEY_DHIZUKU_FAILURES to count.toString(), KEY_DHIZUKU_SUCCESSES to "0")
+                listOf(
+                    KEY_DHIZUKU_FAILURES to count.toString(),
+                    KEY_DHIZUKU_SUCCESSES to "0",
+                    KEY_DHIZUKU_OUTAGE to (getDhizukuOutageLength() + 1).toString()
+                )
             )
             return count
         }
+    }
+
+    /** The stored clock baseline record, or null when none has been saved. */
+    fun getClockBaseline(): String? = store.protectedGetString(KEY_CLOCK_BASELINE, "").ifEmpty { null }
+
+    fun setClockBaseline(record: String) {
+        store.protectedPutString(KEY_CLOCK_BASELINE, record)
     }
 
     /**
@@ -86,7 +102,9 @@ internal class SelfDefenseStateStore(
             if (successes >= SUCCESSES_TO_CLEAR) {
                 clear()
             } else {
-                store.protectedPutInt(KEY_DHIZUKU_SUCCESSES, successes)
+                store.protectedPutAll(
+                    listOf(KEY_DHIZUKU_SUCCESSES to successes.toString(), KEY_DHIZUKU_OUTAGE to "0")
+                )
             }
         }
     }
@@ -97,7 +115,6 @@ internal class SelfDefenseStateStore(
     }
 
     private fun clear() {
-        store.removeProtected(KEY_DHIZUKU_FAILURES)
-        store.removeProtected(KEY_DHIZUKU_SUCCESSES)
+        store.removeProtected(KEY_DHIZUKU_FAILURES, KEY_DHIZUKU_SUCCESSES, KEY_DHIZUKU_OUTAGE)
     }
 }

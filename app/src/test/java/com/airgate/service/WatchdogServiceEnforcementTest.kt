@@ -20,6 +20,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
@@ -91,6 +92,8 @@ class WatchdogServiceEnforcementTest {
         // expected escalation of the breach under test.
         val prefs = context.getSharedPreferences("airgate_secure_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
+        // A tamper latch left by an earlier test class would wipe here.
+        ProtectedPrefsStore.consumeProcessTamperFlag()
         val repo = SecurityStateRepository(prefs)
         repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         val config = repo.saveConfig(

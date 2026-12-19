@@ -1238,6 +1238,7 @@ class ThreatEngineTest {
     @Test
     fun `reconcilePendingWipe keeps a running countdown while the watchdog is paused`() {
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true, graceWindowSeconds = 60))
+        repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 5_000L)
         val scheduler = RecordingGraceWipeScheduler()

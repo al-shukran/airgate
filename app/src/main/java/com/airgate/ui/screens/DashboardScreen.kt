@@ -103,9 +103,9 @@ fun DashboardScreen(
     // cancels a pending wipe) with the Armed PIN.
     var pendingAlarm by remember { mutableStateOf(repository.getPendingAlarm()) }
     var showAcknowledgeAlarmPinDialog by remember { mutableStateOf(false) }
-    val threatEngine = remember {
-        ThreatEngine(context, repository, DhizukuManager(context.applicationContext))
-    }
+    val dhizukuManager = remember { DhizukuManager(context.applicationContext) }
+    DisposableEffect(dhizukuManager) { onDispose { dhizukuManager.close() } }
+    val threatEngine = remember { ThreatEngine(context, repository, dhizukuManager) }
 
     // Live shield layer status (Dhizuku, Wireless Blockade, USB & ADB Guard).
     // The check performs several system binder reads (user restrictions, global
@@ -283,18 +283,20 @@ fun DashboardScreen(
             if (showAcknowledgeAlarmPinDialog) {
                 val alarm = pendingAlarm
                 if (alarm != null) {
+                    // A refused wipe waiting to run again is a pending wipe too.
+                    val cancelsWipe = alarm.isCountdown || repository.isWipeRetryPending()
                     PinVerifyDialog(
                         repository = repository,
-                        title = if (alarm.isCountdown) "Cancel Pending Wipe" else "Acknowledge Security Alarm",
-                        description = if (alarm.isCountdown)
+                        title = if (cancelsWipe) "Cancel Pending Wipe" else "Acknowledge Security Alarm",
+                        description = if (cancelsWipe)
                             "Enter your Armed PIN to cancel the pending wipe and dismiss this alarm."
                         else
                             "Enter your Armed PIN to acknowledge this alarm and dismiss the banner.",
-                        confirmLabel = if (alarm.isCountdown) "Cancel Wipe" else "Acknowledge",
+                        confirmLabel = if (cancelsWipe) "Cancel Wipe" else "Acknowledge",
                         onDismiss = { showAcknowledgeAlarmPinDialog = false },
                         onVerified = {
                             showAcknowledgeAlarmPinDialog = false
-                            if (alarm.isCountdown) {
+                            if (cancelsWipe) {
                                 // Cancelling a pending wipe requires the owner's PIN;
                                 // merely acknowledging never stops a scheduled wipe.
                                 threatEngine.cancelPendingWipe()
@@ -305,7 +307,7 @@ fun DashboardScreen(
                             pendingAlarm = null
                             coroutineScope.launch {
                                 snackbarHostState.showSnackbar(
-                                    message = if (alarm.isCountdown)
+                                    message = if (cancelsWipe)
                                         "Pending wipe cancelled and alarm acknowledged."
                                     else
                                         "Alarm acknowledged.",

@@ -58,6 +58,10 @@ class RadioStateDetector(
     private var airplaneReported = false
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (!isArmed()) {
+            resetLatches()
+            return
+        }
         val action = intent.action
         // The airplane-mode setting is authoritative only for the airplane
         // broadcast (which fires on a real toggle). The raw (nullable) read is
@@ -104,6 +108,12 @@ class RadioStateDetector(
      * thread, guarded against the main-thread receiver via [radioLatchLock].
      */
     fun checkRadioState() {
+        // Nothing is reported while paused, so a radio already on must not count
+        // as reported once the watchdog is armed.
+        if (!isArmed()) {
+            resetLatches()
+            return
+        }
         val bluetoothState = readBluetoothState()
         val bluetoothResult = synchronized(radioLatchLock) {
             val r = resolveBluetoothState(bluetoothReported, bluetoothState)
@@ -122,6 +132,13 @@ class RadioStateDetector(
         }
         if (airplaneResult.shouldEmit) {
             listener.onBreachDetected(airplanePollBreach())
+        }
+    }
+
+    private fun resetLatches() {
+        synchronized(radioLatchLock) {
+            bluetoothReported = false
+            airplaneReported = false
         }
     }
 

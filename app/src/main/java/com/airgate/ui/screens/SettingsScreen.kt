@@ -95,6 +95,7 @@ fun SettingsScreen(
 
     val context = LocalContext.current
     val dhizukuManager = remember { DhizukuManager(context) }
+    DisposableEffect(dhizukuManager) { onDispose { dhizukuManager.close() } }
     val blockEnforcer = remember { DevicePolicyEnforcer(context, dhizukuManager) }
     val powerManager = remember {
         context.getSystemService(Context.POWER_SERVICE) as PowerManager
