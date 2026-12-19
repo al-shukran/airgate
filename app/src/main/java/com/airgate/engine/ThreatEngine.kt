@@ -261,7 +261,8 @@ class ThreatEngine(
                 repository.setWipeRetryPending(false)
                 return
             }
-            runWipe(repository.getConfig(), lostExactAlarm = false, retry = true)
+            // Only a real wipe can be refused, so the retry is a real one.
+            runWipe(repository.getConfig().copy(dryRunMode = false), lostExactAlarm = false, retry = true)
         }
     }
 
@@ -287,6 +288,7 @@ class ThreatEngine(
             // does not stop it. Only a PIN-verified disarm (cancelPendingWipe)
             // moves the state out of COUNTDOWN_WIPE.
             if (repository.getSecurityState() != SecurityState.COUNTDOWN_WIPE) return
+            if (dropEarlierVersionPausedCountdown()) return
             val deadline = repository.getWipeDeadline()
             if (deadline <= 0L) return
             if (!graceWipeScheduler.canScheduleExactAlarms()) {
@@ -325,6 +327,9 @@ class ThreatEngine(
                 // breaches cannot postpone the wipe indefinitely. Only the deadline
                 // reaching or the owner disarming moves the state.
                 if (repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE) return
+                // The countdown runs in the mode in force now: a later settings
+                // change or reset to defaults does not turn it into a simulation.
+                repository.setCountdownLive(!config.dryRunMode)
                 repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
                 repository.setWipeDeadline(
                     repository.getMonotonicNow() + config.graceWindowSeconds * 1000L
@@ -351,9 +356,31 @@ class ThreatEngine(
                 val lostExactAlarm = exactAlarmLost ||
                     (countdownWanted && !graceWipeScheduler.canScheduleExactAlarms())
                 if (graceElapsed && repository.getSecurityState() != SecurityState.COUNTDOWN_WIPE) return
-                runWipe(config, lostExactAlarm, retry = false)
+                val countdown = repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE
+                if (countdown && graceElapsed && dropEarlierVersionPausedCountdown()) return
+                val decidedLive = if (countdown) repository.getCountdownLive() else null
+                val effective = decidedLive?.let { config.copy(dryRunMode = !it) } ?: config
+                runWipe(effective, lostExactAlarm, retry = false)
             }
         }
+    }
+
+    /**
+     * Earlier versions skipped a countdown while the watchdog was paused and left
+     * it stored. Such a countdown (no recorded mode, watchdog paused) is
+     * cancelled with an alarm instead of wiping the device after an update.
+     * Returns true when it was cancelled.
+     */
+    private fun dropEarlierVersionPausedCountdown(): Boolean {
+        if (repository.getCountdownLive() != null || repository.getConfig().isEnabled) return false
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repository.setWipeDeadline(0L)
+        graceWipeScheduler.cancel()
+        raisePendingAlarm(
+            category = COUNTDOWN_CANCELLED_CATEGORY,
+            description = "A wipe countdown left from before the update, paused at the time, was cancelled. No data was erased."
+        )
+        return true
     }
 
     /** Executes the wipe and records its outcome; the caller holds [wipeTransitionLock]. */
@@ -424,6 +451,7 @@ class ThreatEngine(
     companion object {
         private val wipeTransitionLock = Any()
         const val COUNTDOWN_ALARM_CATEGORY = "WIPE COUNTDOWN"
+        const val COUNTDOWN_CANCELLED_CATEGORY = "WIPE COUNTDOWN CANCELLED"
         const val WIPE_ALARM_CATEGORY = "WIPE EXECUTED"
         const val WIPE_FAILED_ALARM_CATEGORY = "WIPE FAILED"
         const val WIPE_EXECUTED_EXACT_LOST_CATEGORY = "WIPE EXECUTED — EXACT ALARM LOST"

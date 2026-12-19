@@ -45,6 +45,9 @@ open class GraceWipeReceiver(
     companion object {
         private const val TAG = "GraceWipeReceiver"
 
+        /** Builds the manager a wipe uses; replaced by tests. */
+        internal var managerFactory: (Context) -> DhizukuManager = { DhizukuManager(it) }
+
         const val ACTION = "com.airgate.action.GRACE_WIPE"
         const val EXTRA_DEADLINE = "com.airgate.extra.WIPE_DEADLINE"
 
@@ -140,7 +143,7 @@ open class GraceWipeReceiver(
         repository: SecurityStateRepository,
         exactAlarmLost: Boolean = false
     ) {
-        DhizukuManager(context.applicationContext).use { dhizukuManager ->
+        managerFactory(context.applicationContext).use { dhizukuManager ->
             val threatEngine = ThreatEngine(context.applicationContext, repository, dhizukuManager)
             threatEngine.executeWipeState(graceElapsed = true, exactAlarmLost = exactAlarmLost)
         }

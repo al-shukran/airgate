@@ -204,6 +204,7 @@ class GraceWipeReceiverStorageTest {
         // Pausing does not stop a running countdown; only a PIN-verified disarm does.
         val repository = armCountdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         val scheduler = RecordingGraceWipeScheduler()
 
@@ -254,6 +255,7 @@ class GraceWipeReceiverStorageTest {
     fun pausedWatchdog_stillExecutesAnElapsedCountdown() {
         val repository = armCountdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
 
         receive(repository, deadline = SystemClock.elapsedRealtime() - 1_000L)

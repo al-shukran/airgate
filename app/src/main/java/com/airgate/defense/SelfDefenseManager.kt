@@ -49,8 +49,11 @@ open class SelfDefenseManager(
         if (!isAvailable) {
             val consecutiveFailures = repository.incrementDhizukuFailures()
             // An unreachable Device Owner is an outage, not tampering: alarm once
-            // when the threshold is crossed, and never wipe.
-            if (consecutiveFailures == DHIzuku_FAILURE_THRESHOLD) {
+            // when the threshold is crossed, and never wipe. The count stays up
+            // after a short recovery, so a new outage that lasts alarms again.
+            val newOutage = consecutiveFailures > DHIzuku_FAILURE_THRESHOLD &&
+                repository.getDhizukuOutageLength() == DHIzuku_FAILURE_THRESHOLD
+            if (consecutiveFailures == DHIzuku_FAILURE_THRESHOLD || newOutage) {
                 threatEngine.processDeviceOwnerLoss(
                     "Dhizuku DO status lost or revoked"
                 )
