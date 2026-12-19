@@ -301,6 +301,7 @@ class StoredStateIntegrityTest {
         ProtectedPrefsStore.consumeProcessTamperFlag()
         // The file is one write ahead of the outside record, as after a crash
         // between the file commit and the keystore update.
+        ProtectedPrefsStore.awaitGenerationRecords()
         crypto.generation = crypto.generation!! - 1
 
         repository()
@@ -313,6 +314,7 @@ class StoredStateIntegrityTest {
         val repository = repository()
         savePin(repository)
         prefs.edit().remove("protected_state_generation").commit()
+        ProtectedPrefsStore.awaitGenerationRecords()
         crypto.generation = null
         ProtectedPrefsStore.consumeProcessTamperFlag()
 

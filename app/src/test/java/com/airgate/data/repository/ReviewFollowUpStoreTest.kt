@@ -95,8 +95,10 @@ class ReviewFollowUpStoreTest {
         val repository = repository()
         repository.setStreak(1)
         val old = snapshot()
+        ProtectedPrefsStore.awaitGenerationRecords()
         val recorded = crypto.generation
         repository.setStreak(2)
+        ProtectedPrefsStore.awaitGenerationRecords()
         crypto.generation = recorded // the process died before the keystore moved
 
         repository()
@@ -133,9 +135,11 @@ class ReviewFollowUpStoreTest {
     fun `clearing an absent alarm writes nothing`() {
         val repository = repository()
         repository.setStreak(1)
+        ProtectedPrefsStore.awaitGenerationRecords()
         val before = crypto.records
 
         repository.clearPendingAlarm()
+        ProtectedPrefsStore.awaitGenerationRecords()
 
         assertEquals(before, crypto.records)
     }

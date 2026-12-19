@@ -60,7 +60,11 @@ import java.util.Base64
  * digest of all protected values, and then raises a generation held outside it
  * ([PrefsCrypto.recordStateGeneration]). When a store is opened, a file whose
  * generation is lower than the outside one, or whose values do not match the
- * digest, latches the tamper flag.
+ * digest, latches the tamper flag. On the Android Keystore raising the outside
+ * generation generates a key, so it runs on one background thread after the
+ * commit instead of on the writing thread (settings saves and alarm handling
+ * write from the main thread); a store being opened first waits for the
+ * records already queued.
  */
 internal class ProtectedPrefsStore(
     private val prefs: SharedPreferences,
@@ -83,6 +87,24 @@ internal class ProtectedPrefsStore(
          * and raise a false tamper on its next read.
          */
         private val manifestLock = Any()
+
+        /** Runs the outside generation records in order, off the writing thread. */
+        private val generationRecorder = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "airgate-state-generation").apply { isDaemon = true }
+        }
+
+        /** Longest wait for queued generation records when a store is opened. */
+        private const val RECORD_WAIT_MS = 5_000L
+
+        /**
+         * Waits, at most [RECORD_WAIT_MS], until every generation record queued
+         * so far has run.
+         */
+        fun awaitGenerationRecords() {
+            runCatching {
+                generationRecorder.submit {}.get(RECORD_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+        }
 
 
         /**
@@ -483,6 +505,7 @@ internal class ProtectedPrefsStore(
      */
     private fun checkGeneration() {
         val ks = keystore ?: return
+        awaitGenerationRecords()
         val outside = runCatching { ks.stateGeneration() }.getOrElse { return }
         if (outside != null) outsideGenerationAtOpen = outside
         if (readStoredString(KEY_GENERATION) == null) {
@@ -541,9 +564,26 @@ internal class ProtectedPrefsStore(
         return next
     }
 
+    /** The highest generation queued for recording by this store. */
+    private val queuedGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * Raises the outside generation to [generation] on [generationRecorder].
+     * The file is already on disk, so until the record runs the file is ahead
+     * of the outside generation, which [checkGeneration] accepts (as after a
+     * crash between the two). A record overtaken by a higher one queued later
+     * is skipped: only the highest counts.
+     */
     private fun recordGeneration(generation: Long) {
-        runCatching { keystore?.recordStateGeneration(generation) }
-            .onSuccess { outsideGenerationAtOpen = maxOf(outsideGenerationAtOpen, generation) }
+        val ks = keystore ?: return
+        queuedGeneration.accumulateAndGet(generation, ::maxOf)
+        runCatching {
+            generationRecorder.execute {
+                if (generation < queuedGeneration.get()) return@execute
+                runCatching { ks.recordStateGeneration(generation) }
+                    .onSuccess { outsideGenerationAtOpen = maxOf(outsideGenerationAtOpen, generation) }
+            }
+        }
     }
 
     private fun isAnchored(): Boolean {
