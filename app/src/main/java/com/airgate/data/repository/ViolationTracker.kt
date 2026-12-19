@@ -39,8 +39,9 @@ import com.airgate.domain.model.ViolationType
  * device clock (itself a monitored breach) must neither re-open a group's daily
  * point nor freeze it. A claim persists the clock anchor so its window survives
  * a reboot. Timestamps written by earlier builds are wall-clock values, far
- * above any monotonic reading; their age is taken once from the wall clock,
- * and one that lies in the future counts as expired.
+ * above any monotonic reading; their age is taken from the wall clock on
+ * every read until a new write replaces them (so a wall-clock change still
+ * moves them until then), and one that lies in the future counts as expired.
  */
 internal class ViolationTracker(
     private val prefs: SharedPreferences,
@@ -173,7 +174,8 @@ internal class ViolationTracker(
     /**
      * Milliseconds since [stored] on the monotonic timeline; [Long.MAX_VALUE]
      * (expired) when nothing is stored. A wall-clock timestamp from an earlier
-     * build is aged on the wall clock once; a future one counts as expired.
+     * build is aged on the wall clock until a new write replaces it; a future
+     * one counts as expired.
      */
     private fun ageMs(stored: Long, now: Long): Long = when {
         stored == NONE -> Long.MAX_VALUE

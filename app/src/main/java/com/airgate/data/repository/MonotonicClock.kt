@@ -32,8 +32,10 @@ import androidx.core.content.edit
  * [SystemClock.elapsedRealtime] is guaranteed monotonic and cannot be adjusted
  * by the user, but it resets at every boot. This clock persists an anchor so a
  * post-reboot instance continues the previous timeline instead of restarting
- * at zero. The invariant is that monotonic time never goes backward, even
- * across a power cycle or a backwards tick of the source.
+ * at zero. Within one boot readings never go backward. After a reboot the
+ * timeline resumes from the last persisted anchor plus the time since boot,
+ * so readings taken between that anchor and the power-off are lost and can
+ * repeat; [checkpoint] bounds that loss.
  *
  * Three values are persisted together:
  *  - the [KEY_ANCHOR] monotonic reading at the last [persistNow],
@@ -61,6 +63,13 @@ internal class MonotonicClock(
         const val KEY_ANCHOR_ELAPSED = "monotonic_clock_anchor_elapsed"
         const val KEY_ANCHOR_BOOT = "monotonic_clock_anchor_boot"
         const val NO_BOOT = -1
+
+        /**
+         * Serializes every reading and write across all instances in the
+         * process, so in-memory state and the persisted anchor are never read
+         * half-updated by another thread.
+         */
+        val lock = Any()
     }
 
     // In-memory view of the last-persisted state, refreshed (and self-healed to
@@ -70,14 +79,8 @@ internal class MonotonicClock(
     private var anchorElapsed = 0L
     private var lastPersistElapsed: Long? = null
 
-    /** The current monotonic reading, in milliseconds. Never goes backward. */
-    fun now(): Long {
-        val elapsed = elapsedRealtimeProvider()
-        val (a, e) = effectiveBase(elapsed)
-        anchor = a
-        anchorElapsed = e
-        return a + (elapsed - e)
-    }
+    /** The current monotonic reading, in milliseconds. Never goes backward within a boot. */
+    fun now(): Long = reading().first
 
     /**
      * Persists the current reading as the anchor for a future boot. Called when
@@ -85,9 +88,10 @@ internal class MonotonicClock(
      * move that deadline backward.
      */
     fun persistNow() {
-        val elapsed = elapsedRealtimeProvider()
-        val (a, e) = effectiveBase(elapsed)
-        write(a + (elapsed - e), elapsed)
+        synchronized(lock) {
+            val (value, elapsed) = reading()
+            write(value, elapsed)
+        }
     }
 
     /**
@@ -96,8 +100,10 @@ internal class MonotonicClock(
      * time.
      */
     fun checkpoint(minIntervalMs: Long) {
-        val last = lastPersistElapsed
-        if (last == null || elapsedRealtimeProvider() - last >= minIntervalMs) persistNow()
+        synchronized(lock) {
+            val last = lastPersistElapsed
+            if (last == null || elapsedRealtimeProvider() - last >= minIntervalMs) persistNow()
+        }
     }
 
     private fun write(reading: Long, elapsed: Long) {
@@ -112,27 +118,36 @@ internal class MonotonicClock(
     }
 
     /**
-     * Resolves the (anchor, anchorElapsed) pair to use for a reading at the
-     * given elapsed time:
+     * The current (reading, elapsed) pair. The base is resolved before the
+     * elapsed clock is sampled: an anchor seen here was written from a sample
+     * taken no later than ours, so within a boot the elapsed reading is never
+     * below the base. (Sampling first let a checkpoint written by another
+     * thread in between look like a reboot and add the whole uptime.)
      *  - a later anchor persisted by a concurrent instance is adopted,
      *  - an adopted anchor from an earlier boot is re-based to elapsed 0 and
      *    persisted that way, so the time since boot is counted once and kept, and
-     *  - an elapsed reading below the base (a backwards tick) re-bases to 0 too.
+     *  - an elapsed reading below the base can then only be a reset of the
+     *    source, and re-bases to 0 too.
      */
-    private fun effectiveBase(elapsed: Long): Pair<Long, Long> {
+    private fun reading(): Pair<Long, Long> = synchronized(lock) {
         var effAnchor = anchor
         var effElapsed = anchorElapsed
+        var adopted = false
         val persistedAnchor = prefs.getLong(KEY_ANCHOR, 0L)
         if (persistedAnchor > effAnchor) {
             effAnchor = persistedAnchor
             effElapsed = prefs.getLong(KEY_ANCHOR_ELAPSED, 0L)
-            if (effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed)) {
-                write(effAnchor, 0L)
-                return effAnchor to 0L
-            }
+            adopted = true
+        }
+        val elapsed = elapsedRealtimeProvider()
+        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed)) {
+            write(effAnchor, 0L)
+            effElapsed = 0L
         }
         if (elapsed < effElapsed) effElapsed = 0L
-        return effAnchor to effElapsed
+        anchor = effAnchor
+        anchorElapsed = effElapsed
+        (effAnchor + (elapsed - effElapsed)) to elapsed
     }
 
     private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long): Boolean {

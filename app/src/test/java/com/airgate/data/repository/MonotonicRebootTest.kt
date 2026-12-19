@@ -37,13 +37,16 @@ class MonotonicRebootTest {
     private fun repository() = SecurityStateRepository(prefs, JvmPrefsCrypto(), bootCountProvider = { boot }) { elapsed }
 
     @Test
-    fun `repeated reboots cannot stretch a countdown when the watchdog checkpoints`() {
+    fun `a reboot loses only the time since the last checkpoint`() {
         var repository = repository()
         repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
         var lastRemaining = repository.getWipeRemainingMs()
+        assertEquals(60_000L, lastRemaining)
 
         repeat(5) {
-            // 15 s of use with audit ticks every 10 s, then a power cycle.
+            // 10 s of use ending in an audit-tick checkpoint, 5 s more that no
+            // checkpoint records, then a power cycle; the service reconciles
+            // 2 s after boot. The 5 s are lost; the 10 s and the 2 s count.
             elapsed += 10_000L
             repository.checkpointClock()
             elapsed += 5_000L
@@ -51,11 +54,36 @@ class MonotonicRebootTest {
             elapsed = 2_000L
             repository = repository()
             val remaining = repository.getWipeRemainingMs()
-            assertTrue("remaining went from $lastRemaining to $remaining", remaining < lastRemaining)
+            assertEquals(lastRemaining - 12_000L, remaining)
             lastRemaining = remaining
             repository.checkpointClock()
         }
         assertEquals(0L, lastRemaining)
+    }
+
+    @Test
+    fun `a checkpoint written by another thread while sampling does not jump the clock`() {
+        val writer = MonotonicClock(prefs, { boot }) { elapsed }
+        var interleave = false
+        val reader = MonotonicClock(prefs, { boot }) {
+            val sampled = elapsed
+            if (interleave) {
+                // Another instance persists between this read of the source
+                // and the use of its value.
+                interleave = false
+                elapsed += 1
+                writer.persistNow()
+            }
+            sampled
+        }
+        elapsed = 1_000_000L
+        writer.persistNow()
+        assertEquals(1_000_000L, reader.now())
+
+        elapsed += 10_000L
+        interleave = true
+        val reading = reader.now()
+        assertTrue("reading $reading must stay near 1_010_000", reading in 1_010_000L..1_010_001L)
     }
 
     @Test
