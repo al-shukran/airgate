@@ -62,7 +62,7 @@ internal sealed class PinGateDecision {
  */
 internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecision {
     if (!repository.isPinSet()) return PinGateDecision.NoPinConfigured
-    val pinData = repository.getPinData() ?: return PinGateDecision.PinUnreadable
+    val pinData = repository.usablePinData() ?: return PinGateDecision.PinUnreadable
     return PinGateDecision.Verify(
         expectedHash = pinData.hash,
         salt = pinData.salt,

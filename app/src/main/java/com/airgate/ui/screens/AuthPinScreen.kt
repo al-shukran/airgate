@@ -226,11 +226,12 @@ fun AuthPinScreen(
                             isSubmitting = true
                             scope.launch {
                                 val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-                                val hash = withContext(Dispatchers.Default) { pinManager.hashNewPin(newPin, salt) }
+                                val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt) }.getOrNull() }
                                 // Re-derive the hash from the typed PIN and confirm it matches
                                 // before anything is persisted: never commit a credential that
                                 // cannot verify the PIN it is meant to represent.
-                                val saved = withContext(Dispatchers.Default) {
+                                // A keystore failure leaves no hash: "Could not save PIN", never a crash.
+                                val saved = hash != null && withContext(Dispatchers.Default) {
                                     pinManager.verifyPin(
                                         newPin,
                                         salt,

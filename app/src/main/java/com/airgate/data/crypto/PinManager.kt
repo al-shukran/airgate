@@ -44,7 +44,8 @@ import javax.crypto.spec.PBEKeySpec
 class PinManager(
     private val iterations: Int = DEFAULT_ITERATIONS,
     private val keyLengthBits: Int = DEFAULT_KEY_LENGTH_BITS,
-    private val keyedMac: (ByteArray) -> ByteArray = ::keystorePinMac
+    private val keyedMac: (ByteArray) -> ByteArray = ::keystorePinMac,
+    private val ensureKey: () -> Unit = ::ensurePinKey
 ) {
     companion object {
         /** Plain PBKDF2, as stored by earlier versions. */
@@ -59,20 +60,30 @@ class PinManager(
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val PIN_KEY_ALIAS = "AirgatePinKey"
 
+        private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+
+        /** Creates the keystore PIN key unless it exists. Only a PIN being set calls this. */
+        fun ensurePinKey() {
+            if (keyStore().containsAlias(PIN_KEY_ALIAS)) return
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {
+                init(KeyGenParameterSpec.Builder(PIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
+                generateKey()
+            }
+        }
+
         /**
-         * HMAC-SHA256 of [data] under the keystore PIN key, created on first
-         * use. The key never leaves the keystore and needs no user
-         * authentication.
+         * True when the keystore PIN key exists. A keyed record without it can
+         * never verify: callers treat it as unreadable, never as a wrong PIN.
+         */
+        fun isPinKeyAvailable(): Boolean = runCatching { keyStore().containsAlias(PIN_KEY_ALIAS) }.getOrDefault(false)
+
+        /**
+         * HMAC-SHA256 of [data] under the keystore PIN key. The key never leaves
+         * the keystore and needs no user authentication. Throws when the key is
+         * missing: a check never creates a replacement key.
          */
         fun keystorePinMac(data: ByteArray): ByteArray {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (!keyStore.containsAlias(PIN_KEY_ALIAS)) {
-                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {
-                    init(KeyGenParameterSpec.Builder(PIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
-                    generateKey()
-                }
-            }
-            val key = (keyStore.getEntry(PIN_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
+            val key = (keyStore().getEntry(PIN_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
             return Mac.getInstance("HmacSHA256").run {
                 init(key)
                 doFinal(data)
@@ -117,7 +128,10 @@ class PinManager(
     }
 
     /** Hashes a PIN being set now with the current parameters ([KEYED_ALGORITHM], [CURRENT_ITERATIONS]). */
-    fun hashNewPin(pin: String, salt: ByteArray): ByteArray = hashPin(pin, salt, CURRENT_ITERATIONS, KEYED_ALGORITHM)
+    fun hashNewPin(pin: String, salt: ByteArray): ByteArray {
+        ensureKey()
+        return hashPin(pin, salt, CURRENT_ITERATIONS, KEYED_ALGORITHM)
+    }
 
     /**
      * True when [pin] matches. A keyed record whose keystore PIN key cannot be

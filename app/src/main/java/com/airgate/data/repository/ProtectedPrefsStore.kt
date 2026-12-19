@@ -546,6 +546,12 @@ internal class ProtectedPrefsStore(
             .onSuccess { outsideGenerationAtOpen = maxOf(outsideGenerationAtOpen, generation) }
     }
 
+    /**
+     * Keyed MAC of [data] under the store's keystore MAC key, or null when no
+     * keystore can be reached or it failed.
+     */
+    fun macOrNull(data: ByteArray): ByteArray? = runCatching { keystore?.hmac(data) }.getOrNull()
+
     private fun isAnchored(): Boolean {
         if (anchorSeen) return true
         val anchored = runCatching { keystore?.isStateAnchored() == true }.getOrDefault(false)

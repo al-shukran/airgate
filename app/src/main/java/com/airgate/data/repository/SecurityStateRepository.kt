@@ -23,6 +23,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
+import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
@@ -47,6 +48,7 @@ class SecurityStateRepository(
     private val bluetoothConnectAllowedProvider: () -> Boolean = { true },
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
     private val bootCountProvider: () -> Int? = { null },
+    private val pinKeyAvailable: () -> Boolean = PinManager::isPinKeyAvailable,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -137,8 +139,17 @@ class SecurityStateRepository(
      */
     fun isPinUsable(): Boolean {
         if (!isPinSet()) return false
-        return getPinData() != null
+        return usablePinData() != null
     }
+
+    /**
+     * The stored PIN record when it can be verified: readable, and for a
+     * keystore-keyed record ([PinManager.KEYED_ALGORITHM]) its keystore key
+     * still exists. A keyed record whose key is gone is unreadable, never a
+     * wrong PIN, so it cannot feed the lockout.
+     */
+    fun usablePinData(): PinData? =
+        getPinData()?.takeIf { it.algorithm != PinManager.KEYED_ALGORITHM || pinKeyAvailable() }
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.

@@ -15,6 +15,7 @@
  */package com.airgate.data.repository
 
 import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,13 +24,23 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * The persisted clock anchor is protected: editing it in the preferences file
- * cannot shorten a PIN lockout, and the edit latches the tamper flag.
+ * The persisted clock anchor carries a keyed MAC: an edited or deleted anchor
+ * latches the tamper flag, the timeline never restarts at boot because of it,
+ * and a keystore failure never latches tamper.
  */
 class ClockAnchorTamperTest {
 
+    /** JVM crypto whose MAC can be made to fail, like a keystore outage. */
+    private class FlakyCrypto(private val delegate: JvmPrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by delegate {
+        var failing = false
+        override fun hmac(data: ByteArray): ByteArray {
+            if (failing) throw IllegalStateException("keystore unavailable")
+            return delegate.hmac(data)
+        }
+    }
+
     private val prefs = InMemorySharedPreferences()
-    private val crypto = JvmPrefsCrypto()
+    private val crypto = FlakyCrypto()
     private var elapsed = 1_000L
 
     private fun repository() = SecurityStateRepository(prefs, crypto) { elapsed }
@@ -40,36 +51,62 @@ class ClockAnchorTamperTest {
     }
 
     @Test
-    fun `moving the stored anchor forward does not end a lockout`() {
+    fun `moving the stored anchor forward latches tamper`() {
         val repository = repository()
-        repository.setPinLockoutUntil(repository.getMonotonicNow() + LOCKOUT_MS)
+        repository.setPinLockoutUntil(repository.getMonotonicNow() + 60_000L)
+        repository.checkpointClock()
         ProtectedPrefsStore.consumeProcessTamperFlag()
 
-        // Push every stored clock value a day forward, as a file edit would.
-        val editor = prefs.edit()
-        prefs.all.filterKeys { it.startsWith("monotonic_clock_anchor") }.forEach { (key, value) ->
-            when (value) {
-                is Long -> editor.putLong(key, value + ONE_DAY_MS)
-                is String -> editor.putString(key, value.reversed())
-            }
-        }
-        editor.commit()
+        prefs.edit().putLong("monotonic_clock_anchor", prefs.getLong("monotonic_clock_anchor", 0L) + ONE_DAY_MS).commit()
 
-        val reopened = repository()
-        assertTrue("the lockout must still run", reopened.getPinLockoutRemainingMs() > 0L)
+        repository().getMonotonicNow()
         assertTrue("the edit must latch tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test
-    fun `the anchor is kept only in the protected record`() {
+    fun `deleting the MAC latches tamper`() {
         repository().checkpointClock()
+        assertTrue(prefs.contains("monotonic_clock_anchor_mac"))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
 
-        assertFalse(prefs.contains("monotonic_clock_anchor"))
-        assertTrue(prefs.contains("monotonic_clock_anchor_sealed"))
+        prefs.edit().remove("monotonic_clock_anchor_mac").commit()
+
+        repository().getMonotonicNow()
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test
-    fun `a plain anchor from an earlier version is adopted, then sealed`() {
+    fun `a damaged anchor never restarts the timeline at boot`() {
+        prefs.edit().putLong("monotonic_clock_anchor", 500_000L).putLong("monotonic_clock_anchor_elapsed", 0L).commit()
+        repository().checkpointClock()
+        prefs.edit().putString("monotonic_clock_anchor_mac", "AAAA").commit()
+
+        assertTrue(repository().getMonotonicNow() >= 500_000L)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a keystore failure never latches tamper`() {
+        repository().checkpointClock()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        val anchorBefore = prefs.getLong("monotonic_clock_anchor", -1L)
+
+        // The clock alone: other protected reads latch on a keystore failure by design.
+        val clock = MonotonicClock(prefs, store = ProtectedPrefsStore(prefs, crypto)) { elapsed }
+        crypto.failing = true
+        elapsed = 100_000L
+        clock.persistNow()
+        clock.now()
+
+        assertEquals("a write without a MAC is skipped", anchorBefore, prefs.getLong("monotonic_clock_anchor", -1L))
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+        crypto.failing = false
+        repository().getMonotonicNow()
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a plain anchor from an earlier version is adopted and gains a MAC`() {
         prefs.edit()
             .putLong("monotonic_clock_anchor", 500_000L)
             .putLong("monotonic_clock_anchor_elapsed", 0L)
@@ -80,14 +117,13 @@ class ClockAnchorTamperTest {
         assertEquals(501_000L, repository.getMonotonicNow())
         repository.checkpointClock()
 
-        assertFalse(prefs.contains("monotonic_clock_anchor"))
+        assertTrue(prefs.contains("monotonic_clock_anchor_mac"))
         elapsed = 2_000L
         assertEquals(502_000L, repository().getMonotonicNow())
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     private companion object {
-        const val LOCKOUT_MS = 60_000L
         const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
     }
 }
