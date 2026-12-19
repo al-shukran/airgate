@@ -334,13 +334,15 @@ class SecurityStateRepository(
      * While armed, a change that weakens enforcement ([AppConfig.isWeakenedBy]),
      * pausing included, is refused unless [armedPinVerified] says the Armed PIN
      * was verified for it: the stored config stays and is returned. Changes that
-     * only strengthen enforcement need no PIN.
+     * only strengthen enforcement need no PIN. With an unusable PIN there is no
+     * PIN to verify, and every save disarms (above), so the refusal is skipped:
+     * it would leave the owner armed-but-unable-to-disarm.
      *
      * Returns the effective config (which may differ from the requested one).
      */
     fun saveConfig(config: AppConfig, armedPinVerified: Boolean = false): AppConfig {
         val stored = configStore.getConfig()
-        if (!armedPinVerified && stored.isWeakenedBy(config)) return stored
+        if (!armedPinVerified && stored.isWeakenedBy(config) && isPinUsable()) return stored
         val enablingNow = config.isEnabled && !stored.isEnabled
         val effective = when {
             config.isEnabled && !isPinUsable() -> config.copy(isEnabled = false)

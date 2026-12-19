@@ -18,6 +18,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.InMemorySharedPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 
@@ -25,12 +26,13 @@ import org.junit.Test
 class ArmedWeakeningSaveConfigTest {
 
     private lateinit var repository: SecurityStateRepository
+    private val prefs = InMemorySharedPreferences()
     private val armed = AppConfig(isEnabled = true, dryRunMode = false, includeFRPData = true)
 
     @Before
     fun setUp() {
         ProtectedPrefsStore.consumeProcessTamperFlag()
-        repository = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto()) { 0L }
+        repository = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), 1, "PBKDF2WithHmacSHA256")
         assertEquals(armed, repository.saveConfig(armed))
     }
@@ -54,6 +56,16 @@ class ArmedWeakeningSaveConfigTest {
         val weaker = armed.copy(dryRunMode = true, wipeThreshold = 9)
         assertEquals(weaker, repository.saveConfig(weaker, armedPinVerified = true))
         assertEquals(weaker, repository.getConfig())
+    }
+
+    @Test
+    fun `with an unreadable PIN a pause is saved, so the owner is never left armed`() {
+        prefs.edit().putString("pin_record", "enc:broken").commit()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        assertFalse(repository.saveConfig(armed.copy(isEnabled = false)).isEnabled)
+        assertFalse(repository.saveConfig(armed.copy(dryRunMode = true)).isEnabled)
+        assertFalse(repository.getConfig().isEnabled)
     }
 
     @Test

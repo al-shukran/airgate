@@ -67,8 +67,8 @@ class ArmedWeakeningSettingsUiTest {
         includeFRPData = true
     )
 
-    private fun showSettings(start: AppConfig): SecurityStateRepository {
-        val repository = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto())
+    private fun showSettings(start: AppConfig, prefs: InMemorySharedPreferences = InMemorySharedPreferences()): SecurityStateRepository {
+        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
         repository.savePin(pinManager.hashPin(PIN, salt), salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
@@ -151,6 +151,21 @@ class ArmedWeakeningSettingsUiTest {
         assertWaitsForPin(armed, { it == armed.copy(selfTamperTier = ResponseTier.ALARM_STREAK) }) {
             click("self_tamper_alarm_streak_chip")
         }
+
+    @Test
+    fun unreadablePin_weakeningChangeDisarmsWithoutAPinPrompt() {
+        val prefs = InMemorySharedPreferences()
+        val repository = showSettings(armed, prefs)
+        prefs.edit().putString("pin_record", "enc:broken").commit()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        click("dry_run_switch")
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.waitUntil(15_000) { !repository.getConfig().isEnabled }
+
+        composeRule.onNodeWithText("Weaken Protection").assertDoesNotExist()
+    }
 
     @Test
     fun cancelledPin_leavesTheConfig() {

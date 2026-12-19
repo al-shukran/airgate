@@ -139,8 +139,9 @@ fun SettingsScreen(
     val dirtyHolder = remember { arrayOf(false) }
     fun saveConfig(newConfig: AppConfig) {
         // While armed, a change that weakens enforcement waits for the Armed
-        // PIN; the config stays untouched until it is verified.
-        if (config.isWeakenedBy(newConfig)) {
+        // PIN; the config stays untouched until it is verified. An unusable PIN
+        // cannot be verified: the change goes on to the disarm below instead.
+        if (config.isWeakenedBy(newConfig) && repository.isPinUsable()) {
             weakeningConfirm = newConfig
             return
         }
