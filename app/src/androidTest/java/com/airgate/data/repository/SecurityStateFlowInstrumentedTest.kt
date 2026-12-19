@@ -20,9 +20,11 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.domain.model.SecurityState
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -40,6 +42,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class SecurityStateFlowInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext<Context>()

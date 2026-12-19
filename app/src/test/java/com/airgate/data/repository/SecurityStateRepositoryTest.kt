@@ -307,8 +307,9 @@ class SecurityStateRepositoryTest {
         // them via getString throws ClassCastException on a real device; the
         // repository must coerce the legacy typed value instead of crashing. But
         // a plaintext value carries no integrity or key binding and is
-        // indistinguishable from tampering, so it must fail closed to the
-        // defaults and latch the tamper flag rather than be trusted.
+        // indistinguishable from tampering, so it must fail closed and latch the
+        // tamper flag rather than be trusted. Fail closed means the defaults;
+        // an unreadable dry-run flag reads as dry, so it never leads to a real wipe.
         prefs.edit()
             .putInt("streak", 1)
             .putInt("config_wipe_threshold", 5)

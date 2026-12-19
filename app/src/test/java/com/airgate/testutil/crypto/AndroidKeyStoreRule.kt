@@ -26,12 +26,18 @@ import org.junit.runners.model.Statement
  * Robolectric does not provide the platform AndroidKeyStore on the JVM, so any
  * test that builds a [com.airgate.data.repository.SecurityStateRepository] with
  * the default AndroidKeyStore-backed crypto must declare this rule.
+ *
+ * Each test starts from fresh (empty) preferences, so the rule also drops the
+ * state-anchor alias: on a device, clearing app data removes both together, and
+ * an anchor left over from an earlier test would read the empty file as deleted
+ * state.
  */
 class AndroidKeyStoreRule : TestRule {
     override fun apply(base: Statement, description: Description): Statement =
         object : Statement() {
             override fun evaluate() {
                 FakeAndroidKeyStore.install()
+                FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
                 base.evaluate()
             }
         }

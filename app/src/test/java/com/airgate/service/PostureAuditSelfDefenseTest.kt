@@ -56,12 +56,16 @@ class PostureAuditSelfDefenseTest {
         var uninstallBlockReadBack: Boolean? = null
         override fun isUninstallBlocked(admin: android.content.ComponentName, packageName: String): Boolean? =
             uninstallBlockReadBack
+        var wipeCalls = 0
         override fun isPermissionGranted(): Boolean = isGranted
         override fun bindUserService(componentName: android.content.ComponentName, connection: Any): Boolean = true
         override fun setGlobalSetting(admin: android.content.ComponentName, key: String, value: String): Boolean = true
         override fun addUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
         override fun clearUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
-        override fun wipeDevice(flags: Int): Boolean = true
+        override fun wipeDevice(flags: Int): Boolean {
+            wipeCalls++
+            return true
+        }
     }
 
     private class MockSharedPreferences : android.content.SharedPreferences {
@@ -418,6 +422,34 @@ class PostureAuditSelfDefenseTest {
         assertFalse(repository.consumeStateTamperFlag())
     }
 
+    @Test
+    fun executeCheck_unreadableDryRunFlag_raisesTamper_withoutRealWipe() {
+        // An unreadable dry-run setting reads as dry: the tamper it latches is
+        // escalated, but it never leads to a real wipe.
+        repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = false))
+        prefs.edit().putString("config_dry_run_mode", "enc:broken").commit()
+
+        defaultAudit().executeCheck()
+
+        val reason = repository.getVtReason(ViolationType.DO_RESTRICTION_MISSING)
+        assertTrue("the tamper must still be raised", reason != null && reason.contains("tamper"))
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("an unreadable dry-run flag must never reach the real wipe", 0, mockBinder.wipeCalls)
+    }
+
+    @Test
+    fun executeCheck_deletedDryRunFlag_raisesTamper_withoutRealWipe() {
+        repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = false))
+        prefs.edit().remove("config_dry_run_mode").commit()
+
+        defaultAudit().executeCheck()
+
+        val reason = repository.getVtReason(ViolationType.DO_RESTRICTION_MISSING)
+        assertTrue("the tamper must still be raised", reason != null && reason.contains("tamper"))
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("a deleted dry-run flag must never reach the real wipe", 0, mockBinder.wipeCalls)
+    }
+
     // --- Always-on tamper-only check (runs whether or not the watchdog is enabled) ---
 
     @Test
@@ -599,9 +631,11 @@ class PostureAuditSelfDefenseTest {
     @Test
     fun checkTamperOnly_doesNothing_whenNoPinConfigured() {
         // A never-configured PIN is the fresh-install path (the owner is setting a
-        // PIN for the first time), not tampering.
+        // PIN for the first time), not tampering. setUp saves a PIN, so start
+        // from fresh storage: removing a saved record is deletion, not a fresh install.
+        prefs = MockSharedPreferences()
+        repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
         repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = true))
-        prefs.edit().remove("pin_record").commit()
         assertFalse(repository.isPinSet())
 
         val result = defaultAudit().checkTamperOnly()
@@ -632,6 +666,18 @@ class PostureAuditSelfDefenseTest {
 
         audit.checkTamperOnly()
         assertEquals(2, repository.getVtCount(ViolationType.DO_RESTRICTION_MISSING))
+    }
+
+    @Test
+    fun checkTamperOnly_deletedPinRecord_escalatesAsTamper() {
+        // Deleting the saved credential is tampering, exactly like corrupting it:
+        // it must not read as a fresh install that skips the tamper leg.
+        repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = true))
+        com.airgate.data.repository.ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs.edit().remove("pin_record").commit()
+
+        assertTrue(defaultAudit().checkTamperOnly())
+        assertEquals(1, repository.getVtCount(ViolationType.DO_RESTRICTION_MISSING))
     }
 
     @Test

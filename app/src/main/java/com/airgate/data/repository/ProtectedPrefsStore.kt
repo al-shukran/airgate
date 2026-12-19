@@ -17,7 +17,6 @@
 package com.airgate.data.repository
 
 import android.content.SharedPreferences
-import androidx.core.content.edit
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PrefsCrypto
 import java.security.MessageDigest
@@ -47,6 +46,14 @@ import java.util.Base64
  * corrupt default. A plaintext value found under a protected key is
  * indistinguishable from an attacker-written value and is treated as tampering
  * too: it is never read through as if it were trusted.
+ *
+ * Deletion is detected as well. Every key written through the store is recorded
+ * in a protected manifest, committed in the same write as the value, and the
+ * first manifest write sets a marker held outside the preferences file
+ * ([PrefsCrypto.anchorState]). A protected key that the manifest records but
+ * that is no longer present, or a missing or unreadable manifest once the
+ * marker exists, latches the same tamper flag: deleting a value (or the whole
+ * file) is never read back as a fresh install.
  */
 internal class ProtectedPrefsStore(
     private val prefs: SharedPreferences,
@@ -56,7 +63,18 @@ internal class ProtectedPrefsStore(
     companion object {
         private const val ENC_PREFIX = "enc:"
         private const val ENCRYPTED_PARTS = 3
+        private const val KEY_MANIFEST = "protected_key_manifest"
+        private const val MANIFEST_SEPARATOR = ","
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * Serializes every manifest read-modify-write together with the value
+         * write it records, across all store instances in the process: a lost
+         * manifest update could otherwise record a removed key as still written
+         * and raise a false tamper on its next read.
+         */
+        private val manifestLock = Any()
+
 
         /**
          * True when any previously integrity-protected value failed to verify/decrypt
@@ -95,6 +113,16 @@ internal class ProtectedPrefsStore(
             return created
         }
     }
+
+    @Volatile
+    private var manifestRawCache: String? = null
+
+    /** Set once the outside-the-file marker is known to exist; it is never removed. */
+    @Volatile
+    private var anchorSeen = false
+
+    @Volatile
+    private var manifestCache: Set<String>? = null
 
     /**
      * True when a previously integrity-protected value failed to verify/decrypt.
@@ -169,7 +197,10 @@ internal class ProtectedPrefsStore(
      * coerced into a "compliant" default.
      */
     fun readProtectedValueOrNull(key: String): String? {
-        val stored = readStoredString(key) ?: return null
+        val stored = readStoredString(key) ?: run {
+            if (wasWritten(key)) markTampered()
+            return null
+        }
         return tryUnprotect(key, stored) ?: run {
             markTampered()
             null
@@ -208,7 +239,21 @@ internal class ProtectedPrefsStore(
 
     fun protectedPutString(key: String, value: String): Boolean {
         return try {
-            prefs.edit { putString(key, protectString(key, value)) }
+            val blob = protectString(key, value)
+            synchronized(manifestLock) {
+                val editor = prefs.edit().putString(key, blob)
+                if (recordWritten(editor, listOf(key))) {
+                    // The first manifest must be on disk before the marker that
+                    // says it exists, or a crash in between reads as deletion.
+                    if (!editor.commit()) {
+                        markTampered()
+                        return false
+                    }
+                    anchor()
+                } else {
+                    editor.apply()
+                }
+            }
             true
         } catch (e: IllegalStateException) {
             // The value cannot be protected, so it is not persisted at all —
@@ -238,15 +283,26 @@ internal class ProtectedPrefsStore(
             // protectString already latched the tamper flag; nothing was written.
             return false
         }
-        val editor = prefs.edit()
-        protected.forEach { (key, blob) -> editor.putString(key, blob) }
-        val committed = editor.commit()
-        if (!committed) markTampered()
-        return committed
+        synchronized(manifestLock) {
+            val editor = prefs.edit()
+            protected.forEach { (key, blob) -> editor.putString(key, blob) }
+            val created = try {
+                recordWritten(editor, protected.map { it.first })
+            } catch (e: IllegalStateException) {
+                return false
+            }
+            val committed = editor.commit()
+            if (!committed) markTampered()
+            if (committed && created) anchor()
+            return committed
+        }
     }
 
     fun protectedGetString(key: String, default: String): String {
-        val stored = readStoredString(key) ?: return default
+        val stored = readStoredString(key) ?: run {
+            if (wasWritten(key)) markTampered()
+            return default
+        }
         return unprotectString(key, stored, default)
     }
 
@@ -263,10 +319,128 @@ internal class ProtectedPrefsStore(
     /**
      * Removes a persisted key entirely. Used to clear optional protected state
      * (e.g. the acknowledged-pending-alarm marker) rather than leaving a value
-     * behind.
+     * behind. The key leaves the manifest in the same write, so its absence is
+     * not read as deletion. When the manifest cannot be rewritten the value is
+     * kept (the failure is already latched as tamper by [protectString]).
      */
     fun removeProtected(key: String) {
-        prefs.edit { remove(key) }
+        synchronized(manifestLock) {
+            val manifest = readManifest()
+            val editor = prefs.edit().remove(key)
+            if (manifest != null && key in manifest) {
+                try {
+                    editor.putString(KEY_MANIFEST, protectString(KEY_MANIFEST, encodeManifest(manifest - key)))
+                } catch (e: IllegalStateException) {
+                    return
+                }
+            }
+            editor.apply()
+        }
+    }
+
+    /**
+     * True when [key] was written through this store and not removed through it
+     * since, so its absence means it was deleted outside the app. Also true for
+     * every key when the manifest itself is missing (after the marker was set)
+     * or unreadable: the store can no longer tell which keys existed, so it
+     * fails closed. Reading a missing or unreadable manifest latches the tamper
+     * flag.
+     */
+    fun wasWritten(key: String): Boolean {
+        val manifest = readManifest() ?: return true
+        return key in manifest
+    }
+
+    /**
+     * The decoded manifest: empty before the first protected write, null when it
+     * should exist but is missing or unreadable (tamper is latched).
+     */
+    private fun readManifest(): Set<String>? {
+        val raw = readStoredString(KEY_MANIFEST)
+        if (raw == null) {
+            if (isAnchored()) {
+                markTampered()
+                return null
+            }
+            return emptySet()
+        }
+        if (raw == manifestRawCache) manifestCache?.let { return it }
+        val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
+            markTampered()
+            return null
+        }
+        val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
+        manifestCache = keys
+        manifestRawCache = raw
+        return keys
+    }
+
+    /**
+     * Adds [keys] to the manifest in [editor]. When no readable manifest exists
+     * it is rebuilt from the protected values present now, so an install that
+     * predates the manifest records its existing state on its first write.
+     * Returns true when this write creates the first manifest (the marker is
+     * not set yet). Throws [IllegalStateException] when the manifest cannot be
+     * protected.
+     */
+    private fun recordWritten(editor: SharedPreferences.Editor, keys: Collection<String>): Boolean {
+        val absent = readStoredString(KEY_MANIFEST) == null
+        val firstManifest = absent && !isAnchored()
+        val current = readManifest()
+        if (!absent && current != null && current.containsAll(keys)) return false
+        val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
+        editor.putString(KEY_MANIFEST, protectString(KEY_MANIFEST, encodeManifest(updated)))
+        return firstManifest
+    }
+
+    private fun presentProtectedKeys(): Set<String> {
+        val all = try {
+            prefs.all
+        } catch (e: Exception) {
+            emptyMap<String, Any?>()
+        }
+        return all.filter { (key, value) ->
+            key != KEY_MANIFEST && value is String && value.startsWith(ENC_PREFIX)
+        }.keys
+    }
+
+    private fun encodeManifest(keys: Set<String>): String = keys.sorted().joinToString(MANIFEST_SEPARATOR)
+
+    /**
+     * Run when a repository opens the store. An install from before the
+     * manifest gets one now, recording the protected values present, so a key
+     * deleted before the next write is still detected. A marker that could not
+     * be set when the manifest was first written is retried here (after a
+     * commit puts the manifest on disk), so one keystore failure does not leave
+     * a deleted file undetected for good. A missing manifest once the marker
+     * exists is deletion and is left for the reads to report.
+     */
+    fun ensureManifest() {
+        synchronized(manifestLock) {
+            if (readStoredString(KEY_MANIFEST) != null) {
+                if (!isAnchored() && prefs.edit().commit()) anchor()
+                return
+            }
+            val present = presentProtectedKeys()
+            if (present.isEmpty() || isAnchored()) return
+            val blob = try {
+                protectString(KEY_MANIFEST, encodeManifest(present))
+            } catch (e: IllegalStateException) {
+                return
+            }
+            if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) anchor()
+        }
+    }
+
+    private fun isAnchored(): Boolean {
+        if (anchorSeen) return true
+        val anchored = runCatching { keystore?.isStateAnchored() == true }.getOrDefault(false)
+        if (anchored) anchorSeen = true
+        return anchored
+    }
+
+    private fun anchor() {
+        if (runCatching { keystore?.anchorState() }.isSuccess && isAnchored()) anchorSeen = true
     }
 
     private fun readStoredString(key: String): String? {
