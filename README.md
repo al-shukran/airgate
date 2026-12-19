@@ -13,7 +13,7 @@
 ### Threat scoring & response
 
 - **Weighted tiered accounting** — each scoring group can claim at most one threat point per 24-hour window, so a single flapping radio cannot farm points. The persistent threat streak is measured against a configurable wipe threshold (default **3**).
-- **Four response tiers** — `LOG_ONLY` (audit), `ALARM` (harden + full-screen alarm), `ALARM_STREAK` (harden + point + alarm), and `INSTANT_WIPE` (bypass the streak and wipe immediately). Self-defense failures route through the `INSTANT_WIPE` tier by default.
+- **Four response tiers** — `LOG_ONLY` (audit), `ALARM` (harden + full-screen alarm), `ALARM_STREAK` (harden + point + alarm), and `INSTANT_WIPE` (bypass the streak and wipe immediately). A tampered app signature routes through the `INSTANT_WIPE` tier by default; lost Device Owner authority raises an `ALARM` and never wipes.
 - **Grace countdown** — an optional grace window delays the wipe behind a countdown screen instead of wiping instantly. The countdown deadline runs on a reboot-surviving monotonic clock, so changing the system clock cannot stretch or skip it, and it is armed as an exact alarm: if the "Alarms & reminders" access needed to fire that alarm is ever unavailable, the app fails closed to an immediate wipe rather than presenting a deadline it cannot guarantee, recording the escalation distinctly in the audit alarm ("WIPE EXECUTED / FAILED — EXACT ALARM LOST").
 - **Wipe scope** — the wipe is a full factory reset, optionally including FRP (Factory Reset Protection) data. The platform's wipe APIs are fire-and-forget, so the engine tracks the honest result — `ACCEPTED` (the system took over the erase), `SIMULATED` (dry-run), or `REJECTED` — and a refused wipe returns to the alarm state and raises a "WIPE FAILED" alarm instead of silently claiming success.
 - **Dry-Run mode (default ON)** — every destructive action is simulated until you deliberately go live, and turning it off requires a confirmation dialog that spells out the consequence.
@@ -84,7 +84,7 @@ Every monitored condition, its trigger, response tier, whether it shows the full
 | Developer options on | Developer options are switched on | ALARM_STREAK | ✓ | ✓ | Ignored while Block Debugging Features is off |
 | System clock changed | The system clock moves beyond the clock-skew tolerance (default 5 minutes) | ALARM_STREAK | ✓ | ✓ | |
 | SIM state changed | A SIM card is present on a slot | ALARM_STREAK | ✓ | ✓ | |
-| Device protection bypassed | A device-protection restriction is missing or self-defense fails | ALARM_STREAK | ✓ | ✓ | Ordinary posture findings are off by default; self-defense failures always follow the configured self-tamper response |
+| Device protection bypassed | A device-protection restriction or app block is missing, or self-defense fails | ALARM_STREAK | ✓ | ✓ | Ordinary posture findings are off by default; a tampered signature always follows the configured self-tamper response, and lost Device Owner authority always raises an alarm |
 | Monitor registration failed | The network monitor's connectivity listener cannot be registered for a full minute — the fast detection path is down | ALARM_STREAK | ✓ | ✓ | Self-heals — retried with backoff every audit tick; the radio polls remain as a backstop |
 
 ### How scoring works
@@ -93,8 +93,8 @@ Every monitored condition, its trigger, response tier, whether it shows the full
 - **Wipe threshold** — the streak is measured against the configured wipe threshold (default **3**). At `streak ≥ threshold` the wipe path starts: an instant wipe, or a grace-window countdown if one is configured and can be armed as an exact alarm (otherwise it fails closed to an immediate wipe).
 - **Response tiers** — `LOG_ONLY` records the event with no alarm or point; `ALARM` runs reactive hardening plus a full-screen alarm without scoring; `ALARM_STREAK` adds hardening + alarm + point; `INSTANT_WIPE` bypasses the streak entirely.
 - **Streak reset** — the threat streak is reset only by deliberate owner or developer actions: the PIN-gated Clear Threat Streak button on the dashboard, the reset after a simulated wipe, or the dry-run simulation harness. There is no automatic reset.
-- **Self-defense** — device-protection and signature-tamper failures default to `INSTANT_WIPE` through `selfTamperTier`, independent of the streak.
-- **Suppression** — ordinary posture findings (Device Protection Bypassed) are **off by default**: still detected and logged, but suppressed from alarm/point/wipe handling until enabled. Self-defense failures are separate and always follow the configured self-tamper response. ADB and developer-options violations are likewise silent while "Block Debugging Features" is off. USB data-transfer violations are never suppressed.
+- **Self-defense** — signature-tamper failures default to `INSTANT_WIPE` through `selfTamperTier`, independent of the streak. Device Owner authority that stays unreachable raises one `ALARM` per outage and never wipes.
+- **Suppression** — ordinary posture findings (Device Protection Bypassed) are **off by default**: still detected and logged, but suppressed from alarm/point/wipe handling until enabled. Self-defense failures are separate and are never suppressed. ADB and developer-options violations are likewise silent while "Block Debugging Features" is off. USB data-transfer violations are never suppressed.
 
 ## Developer & Verification Workflows
 

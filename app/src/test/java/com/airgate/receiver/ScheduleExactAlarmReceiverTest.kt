@@ -42,8 +42,12 @@ class ScheduleExactAlarmReceiverTest {
 
     private class RecordingReceiver : ScheduleExactAlarmReceiver() {
         val starts = mutableListOf<Context>()
+        val rearms = mutableListOf<Context>()
         override fun startWatchdog(context: Context) {
             starts.add(context)
+        }
+        override fun rearmSafetyNet(context: Context) {
+            rearms.add(context)
         }
     }
 
@@ -57,6 +61,7 @@ class ScheduleExactAlarmReceiverTest {
         )
 
         assertEquals(1, receiver.starts.size)
+        assertEquals(1, receiver.rearms.size)
     }
 
     @Test
@@ -66,5 +71,6 @@ class ScheduleExactAlarmReceiverTest {
         receiver.onReceive(context, Intent("com.example.SOMETHING_ELSE"))
 
         assertTrue(receiver.starts.isEmpty())
+        assertTrue(receiver.rearms.isEmpty())
     }
 }

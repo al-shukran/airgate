@@ -52,6 +52,10 @@ class PostureAuditSelfDefenseTest {
     }
 
     private class MockDhizukuBinder(var isGranted: Boolean = true) : DhizukuBinderWrapper {
+        /** What the uninstall-block read-back reports; null when it cannot be read. */
+        var uninstallBlockReadBack: Boolean? = null
+        override fun isUninstallBlocked(admin: android.content.ComponentName, packageName: String): Boolean? =
+            uninstallBlockReadBack
         var wipeCalls = 0
         override fun isPermissionGranted(): Boolean = isGranted
         override fun bindUserService(componentName: android.content.ComponentName, connection: Any): Boolean = true
@@ -202,6 +206,30 @@ class PostureAuditSelfDefenseTest {
         )
 
         assertEquals("custom-pinned-hash", audit.selfDefenseManager.expectedSignatureHash)
+    }
+
+    // --- executeCheck audits Airgate's own uninstall block ---
+
+    @Test
+    fun executeCheck_reportsARefusedUninstallBlock() {
+        mockBinder.uninstallBlockReadBack = false
+        repository.saveConfig(armedConfig(deviceProtectionAlarmEnabled = true))
+
+        defaultAudit().executeCheck()
+
+        val reason = repository.getVtReason(ViolationType.DO_RESTRICTION_MISSING).orEmpty()
+        assertTrue(reason, reason.contains(DevicePolicyEnforcer.UNINSTALL_BLOCKED))
+    }
+
+    @Test
+    fun executeCheck_doesNotReportAnUnreadableUninstallBlock() {
+        mockBinder.uninstallBlockReadBack = null
+        repository.saveConfig(armedConfig(deviceProtectionAlarmEnabled = true))
+
+        defaultAudit().executeCheck()
+
+        val reason = repository.getVtReason(ViolationType.DO_RESTRICTION_MISSING).orEmpty()
+        assertFalse(reason, reason.contains(DevicePolicyEnforcer.UNINSTALL_BLOCKED))
     }
 
     // --- executeCheck runs the self-defense audit ---

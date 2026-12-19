@@ -84,7 +84,7 @@ The other Guide tab explains the *defence* side of the shield, as opposed to the
 - **Network & Connectivity** — monitors real-time path attempts (Wi-Fi, mobile data, VPN, ethernet) so nothing can exfiltrate. If the monitor's own connectivity listener cannot be registered, it retries automatically with backoff and raises a "Network monitor registration failed" violation instead of failing silently — detection never quietly goes dark.
 - **Wireless Transceiver Blockade** — enforces airplane mode plus Wi-Fi, Bluetooth, Bluetooth-sharing, tethering, mobile-network, and NFC-beam restrictions. FM radio is not represented by this status row.
 - **USB & ADB Prevention** — blocks USB data transfers and ADB debugging so nothing can be pulled off by cable.
-- **Self-Defense Audit** — verifies Device Owner authority and pins the app's own signature.
+- **Self-Defense Audit** — verifies Device Owner authority and pins the app's own signature. Once the watchdog has enforced its policies, Android also blocks uninstalling, force stopping and clearing the storage of Airgate itself (force stop and clear storage need Android 11), so the watchdog cannot be silenced from Settings. Other apps stay under your control. Pausing the watchdog or resetting to defaults lifts these blocks; the device restrictions stay in place while paused. A block that the Device Owner refuses is reported as Device Protection Bypassed.
 
 When you'd use it: before arming, to confirm you understand what the app is enforcing, and afterwards as a quick "are all four layers up?" check. The layer list is the conceptual companion to the three-row Shield Status card on the dashboard.
 
@@ -115,7 +115,7 @@ The phone cannot function without these, so the card turns red until every grant
 
 This alarm is **off by default** to avoid wake-up false alarms. It is still detected and logged; enabling it is what makes it raise an alarm and add a point:
 
-- **Device Protection Bypassed** — alarms when Device Owner protection is lost: missing user restrictions, Dhizuku status lost, or the app's signature tampered. When you'd use it: if you want to be woken the instant the phone loses its protection layer, at the cost of possible false alarms. Note that *self-defense failures themselves* always route to the wipe path regardless of this toggle (see step 8).
+- **Device Protection Bypassed** — alarms when Device Owner protection is lost: missing user restrictions or app blocks, Dhizuku status lost, or the app's signature tampered. When you'd use it: if you want to be woken the instant the phone loses its protection layer, at the cost of possible false alarms. Note that *self-defense failures themselves* are reported regardless of this toggle: a tampered signature routes to the wipe path, and Dhizuku that stays unreachable raises an alarm (see step 8).
 
 ### PIN Security & Authentication
 
@@ -163,7 +163,7 @@ From Settings, open **Manage / Reset Armed PIN** to replace your PIN. The old PI
 
 This is the last line of defense, and it is worth understanding exactly how it plays out, because it is the reason the phone is safe to carry under coercion.
 
-**How the path is reached.** When a breach event fires, the app runs reactive hardening (re-asserts airplane mode and the Device Owner restrictions) and, for scoring events, adds a point if the scoring group has not already claimed one today. When the streak reaches the wipe threshold, the wipe path starts. Self-defense failures (Device Owner status lost, signature tampered) skip the streak entirely and go straight to the configured self-tamper response — instant wipe by default, so the phone destroys itself the moment it stops being able to protect itself.
+**How the path is reached.** When a breach event fires, the app runs reactive hardening (re-asserts airplane mode and the Device Owner restrictions) and, for scoring events, adds a point if the scoring group has not already claimed one today. When the streak reaches the wipe threshold, the wipe path starts. A tampered app signature skips the streak entirely and goes straight to the configured self-tamper response — instant wipe by default. Device Owner authority (Dhizuku) that stays unreachable for three checks in a row raises one alarm per outage and never wipes: an outage is not tampering, and the wipe itself needs that authority. Once a wipe has executed, later breaches do not start another countdown or wipe.
 
 **The alarm.** With no grace window configured, the app shows a full-screen alarm ("Security Breach" / "Wipe Imminent") with sound and vibration. The back button is blocked; the only way out is **Disarm** with your Armed PIN. Disarming cancels a pending grace-window wipe and dismisses the alarm, but deliberately keeps the accumulated streak — PIN-gating a dismissal must not zero the score.
 
@@ -180,7 +180,7 @@ When you'd experience this: during your own testing (via the simulation harness)
 - Airgate never touches the network and holds no `INTERNET` permission — everything runs and stays on the device.
 - The wipe path is gated: Dry-Run mode is the default, and turning it off requires a confirmation dialog that spells out the consequence.
 - The Armed PIN is stored as a PBKDF2-HMAC-SHA256 hash (120,000 rounds, per-install salt) and is not recoverable.
-- The app watches itself: Device Owner authority and its own signature are both monitored, with self-defense failures routed to the wipe path.
+- The app watches itself: Device Owner authority and its own signature are both monitored. A tampered signature routes to the wipe path; lost Device Owner authority raises an alarm.
 - Dark theme screenshots of every screen above live alongside the light ones in `art/screens/` (e.g. `art/screens/mockups/screen-dark.png`).
 
 ## Troubleshooting & FAQ
@@ -197,4 +197,4 @@ When you'd experience this: during your own testing (via the simulation harness)
 
 **A real wipe happened. Can I get my data back?** No. A real wipe is non-recoverable by design — that is the guarantee that makes the device safe under coercion. The wallet seed on paper is your recovery path.
 
-**Can the app itself be removed or silenced to disable the watchdog?** The app defends itself: if Dhizuku Device Owner status is lost or the app's signature is tampered, the configured self-defense response fires — instant wipe by default. Removing the watchdog *is* the breach.
+**Can the app itself be removed or silenced to disable the watchdog?** The app defends itself: while the watchdog is armed, Android blocks uninstalling, force stopping and clearing the storage of Airgate. If the app's signature is tampered, the configured self-defense response fires — instant wipe by default. If Dhizuku Device Owner status is lost, an alarm is raised.

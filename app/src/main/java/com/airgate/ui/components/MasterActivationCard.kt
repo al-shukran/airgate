@@ -40,7 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airgate.domain.model.AppConfig
-import com.airgate.service.SafetyNetScheduler
+import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
 
 /** Master Activation card: the protection on/off switch on the dashboard. */
@@ -104,11 +104,11 @@ fun MasterActivationCard(
                         // The service always runs; flipping this only changes
                         // enforcement. Re-start it to re-arm the safety-net
                         // alarm (schedule() no-ops while disabled), or cancel
-                        // the alarm when disabling to stop wasteful wakeups.
+                        // the alarm and lift Airgate's own blocks when disabling.
                         if (isChecked) {
                             WatchdogService.startService(context)
                         } else {
-                            SafetyNetScheduler.cancel(context)
+                            WatchdogDisarm.disarm(context)
                         }
                     },
                     modifier = Modifier.testTag("master_activation_switch"),

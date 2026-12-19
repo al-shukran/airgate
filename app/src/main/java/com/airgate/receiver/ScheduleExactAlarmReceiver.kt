@@ -20,6 +20,7 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.airgate.service.SafetyNetScheduler
 import com.airgate.service.WatchdogService
 
 /**
@@ -42,7 +43,16 @@ open class ScheduleExactAlarmReceiver : BroadcastReceiver() {
         // for the remaining grace with an exact alarm (or fails closed to the wipe
         // if the access was already revoked again). It also re-checks the capability
         // itself, exactly as the platform requires after this broadcast.
+        // The revocation deleted the safety-net alarm but left its PendingIntent
+        // registered, so the service's plain schedule() would read it as still
+        // pending. Re-arm it here.
+        rearmSafetyNet(context)
         startWatchdog(context)
+    }
+
+    /** Seam for tests; production re-arms the periodic safety-net audit. */
+    internal open fun rearmSafetyNet(context: Context) {
+        SafetyNetScheduler.schedule(context, rearm = true)
     }
 
     /** Seam for tests; production starts the watchdog service. */

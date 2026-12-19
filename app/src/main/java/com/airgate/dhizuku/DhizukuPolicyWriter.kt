@@ -16,6 +16,10 @@
 
 package com.airgate.dhizuku
 
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.os.Build
+import androidx.annotation.RequiresApi
 import com.airgate.domain.model.AppConfig
 
 /**
@@ -78,6 +82,36 @@ internal class DhizukuPolicyWriter(
         }
     }
 
+    fun setUninstallBlocked(packageName: String, blocked: Boolean, isInvalidated: () -> Boolean): Boolean =
+        privileged(
+            isInvalidated, onFailure = false,
+            viaWrapper = { admin -> setUninstallBlocked(admin, packageName, blocked) },
+            viaDpm = { admin -> setUninstallBlocked(admin, packageName, blocked); true }
+        )
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    fun setUserControlDisabledPackages(packages: List<String>, isInvalidated: () -> Boolean): Boolean =
+        privileged(
+            isInvalidated, onFailure = false,
+            viaWrapper = { admin -> setUserControlDisabledPackages(admin, packages) },
+            viaDpm = { admin -> setUserControlDisabledPackages(admin, packages); true }
+        )
+
+    fun isUninstallBlocked(packageName: String, isInvalidated: () -> Boolean): Boolean? =
+        privileged<Boolean?>(
+            isInvalidated, onFailure = null,
+            viaWrapper = { admin -> isUninstallBlocked(admin, packageName) },
+            viaDpm = { admin -> isUninstallBlocked(admin, packageName) }
+        )
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    fun getUserControlDisabledPackages(isInvalidated: () -> Boolean): List<String>? =
+        privileged<List<String>?>(
+            isInvalidated, onFailure = null,
+            viaWrapper = { admin -> getUserControlDisabledPackages(admin) },
+            viaDpm = { admin -> getUserControlDisabledPackages(admin) }
+        )
+
     fun clearUserRestriction(restrictionKey: String, config: AppConfig, isInvalidated: () -> Boolean): Boolean {
         if (isInvalidated()) return false
         val admin = bridge.getAdminComponent() ?: return false
@@ -96,6 +130,37 @@ internal class DhizukuPolicyWriter(
             true
         } catch (e: Exception) {
             false
+        }
+    }
+
+    /**
+     * Runs one privileged call through the test wrapper or the Dhizuku-wrapped
+     * DevicePolicyManager, with the same invalidation checks as the writes above.
+     * Any failure resolves to [onFailure].
+     */
+    private fun <T> privileged(
+        isInvalidated: () -> Boolean,
+        onFailure: T,
+        viaWrapper: DhizukuBinderWrapper.(ComponentName) -> T,
+        viaDpm: DevicePolicyManager.(ComponentName) -> T
+    ): T {
+        if (isInvalidated()) return onFailure
+        val admin = bridge.getAdminComponent() ?: return onFailure
+        if (isInvalidated()) return onFailure
+        val wrapper = bridge.wrapper
+        if (wrapper != null) {
+            return try {
+                wrapper.viaWrapper(admin)
+            } catch (e: Exception) {
+                onFailure
+            }
+        }
+        val dpm = bridge.wrappedDpm() ?: return onFailure
+        if (isInvalidated()) return onFailure
+        return try {
+            dpm.viaDpm(admin)
+        } catch (e: Exception) {
+            onFailure
         }
     }
 }

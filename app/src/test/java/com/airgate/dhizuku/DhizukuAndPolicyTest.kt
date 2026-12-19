@@ -33,6 +33,9 @@ class DhizukuAndPolicyTest {
     private class MockDhizukuBinder : DhizukuBinderWrapper {
         val globalSettings = mutableMapOf<String, String>()
         val userRestrictions = mutableSetOf<String>()
+        val uninstallBlocked = mutableSetOf<String>()
+        val userControlDisabled = mutableListOf("other.dhizuku.client")
+        var refuseUninstallBlock = false
         var wipeCalled = false
         var wipeFlags = 0
         var wipeAccepted = true
@@ -55,6 +58,23 @@ class DhizukuAndPolicyTest {
             userRestrictions.remove(key)
             return true
         }
+
+        override fun setUninstallBlocked(admin: ComponentName, packageName: String, blocked: Boolean): Boolean {
+            if (refuseUninstallBlock) return false
+            if (blocked) uninstallBlocked.add(packageName) else uninstallBlocked.remove(packageName)
+            return true
+        }
+
+        override fun setUserControlDisabledPackages(admin: ComponentName, packages: List<String>): Boolean {
+            userControlDisabled.clear()
+            userControlDisabled.addAll(packages)
+            return true
+        }
+
+        override fun isUninstallBlocked(admin: ComponentName, packageName: String): Boolean =
+            packageName in uninstallBlocked
+
+        override fun getUserControlDisabledPackages(admin: ComponentName): List<String> = userControlDisabled.toList()
 
         override fun wipeDevice(flags: Int): Boolean {
             wipeCalled = true
@@ -81,6 +101,65 @@ class DhizukuAndPolicyTest {
         override fun getPackageName(): String = "com.airgate"
 
         override fun getSystemService(name: String): Any? = null
+    }
+
+    private fun enforcerOnApi(sdkInt: Int) = DevicePolicyEnforcer(DummyContext(), dhizukuManager, sdkInt)
+
+    @Test
+    fun `armed watchdog blocks uninstall and force stop for Airgate only`() {
+        val results = enforcerOnApi(36).enforceAllPolicies(AppConfig(isEnabled = true))
+
+        assertFalse(
+            "other apps must stay under the user's control",
+            mockBinder.userRestrictions.contains(android.os.UserManager.DISALLOW_APPS_CONTROL)
+        )
+        assertEquals(setOf("com.airgate"), mockBinder.uninstallBlocked)
+        assertEquals(listOf("other.dhizuku.client", "com.airgate"), mockBinder.userControlDisabled)
+        assertEquals(true, results[DevicePolicyEnforcer.UNINSTALL_BLOCKED])
+        assertEquals(true, results[DevicePolicyEnforcer.USER_CONTROL_DISABLED])
+    }
+
+    @Test
+    fun `paused watchdog lifts the blocks on Airgate and keeps other entries`() {
+        val enforcer = enforcerOnApi(36)
+        enforcer.enforceAllPolicies(AppConfig(isEnabled = true))
+
+        enforcer.enforceAllPolicies(AppConfig(isEnabled = false))
+
+        assertTrue(mockBinder.uninstallBlocked.isEmpty())
+        assertEquals(listOf("other.dhizuku.client"), mockBinder.userControlDisabled)
+    }
+
+    @Test
+    fun `the force-stop block is skipped below API 30`() {
+        val results = enforcerOnApi(29).enforceAllPolicies(AppConfig(isEnabled = true))
+
+        assertFalse(results.containsKey(DevicePolicyEnforcer.USER_CONTROL_DISABLED))
+        assertEquals(listOf("other.dhizuku.client"), mockBinder.userControlDisabled)
+    }
+
+    @Test
+    fun `a refused uninstall block reads back as missing`() {
+        mockBinder.refuseUninstallBlock = true
+        val enforcer = enforcerOnApi(36)
+        enforcer.enforceAllPolicies(AppConfig(isEnabled = true))
+
+        val verified = enforcer.verifySelfProtection()
+
+        assertEquals(false, verified[DevicePolicyEnforcer.UNINSTALL_BLOCKED])
+        assertEquals(true, verified[DevicePolicyEnforcer.USER_CONTROL_DISABLED])
+    }
+
+    @Test
+    fun `disarming lifts the uninstall block`() {
+        mockBinder.uninstallBlocked.add("com.airgate")
+
+        val results = com.airgate.service.WatchdogDisarm.releaseBlocks(
+            DummyContext(), DhizukuManager(DummyContext(), mockBinder)
+        )
+
+        assertTrue(mockBinder.uninstallBlocked.isEmpty())
+        assertEquals(true, results[DevicePolicyEnforcer.UNINSTALL_BLOCKED])
     }
 
     @Test

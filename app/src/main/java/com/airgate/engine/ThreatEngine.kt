@@ -183,6 +183,28 @@ class ThreatEngine(
     }
 
     /**
+     * Raises an alarm when the Device Owner authority (Dhizuku) stays unreachable.
+     * An outage is not tampering, so it never adds a streak point or starts the
+     * wipe, whatever `selfTamperTier` says; the wipe itself also needs that
+     * authority. Like other self-defense findings it is not silenced by the
+     * device-protection alarm toggle.
+     */
+    fun processDeviceOwnerLoss(reason: String) {
+        val violationType = ViolationType.DO_RESTRICTION_MISSING
+        processBreach(
+            BreachEvent(
+                id = UUID.randomUUID().toString(),
+                timestamp = System.currentTimeMillis(),
+                violationType = violationType,
+                tier = ResponseTier.ALARM,
+                weight = violationType.defaultWeight,
+                rawMetadata = mapOf("reason" to reason)
+            ),
+            BreachOrigin.SELF_DEFENSE
+        )
+    }
+
+    /**
      * Routes a protected-state tamper through the user-selected `selfTamperTier`.
      *
      * This is the monitor defending its own persisted state, so it is processed
@@ -265,6 +287,9 @@ class ThreatEngine(
      */
     fun executeWipeState(graceElapsed: Boolean = false, exactAlarmLost: Boolean = false) {
         synchronized(wipeTransitionLock) {
+            // A wipe that already executed is final: a later breach or audit tick
+            // must not start another countdown or run the wipe again.
+            if (repository.getSecurityState() == SecurityState.WIPING) return
             val config = repository.getConfig()
             val countdownWanted = !graceElapsed && config.graceWindowSeconds > 0
             if (countdownWanted && graceWipeScheduler.canScheduleExactAlarms()) {

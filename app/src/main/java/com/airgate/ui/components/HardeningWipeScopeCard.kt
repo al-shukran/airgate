@@ -52,7 +52,7 @@ fun HardeningWipeScopeCard(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Self-Tamper Response", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-            Text("Action taken if Device Owner status is lost or app signature is tampered.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Action taken if the app signature is tampered. Lost Device Owner status raises an alarm and never wipes.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = config.selfTamperTier == ResponseTier.INSTANT_WIPE,

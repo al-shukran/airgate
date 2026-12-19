@@ -29,6 +29,8 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -47,7 +49,11 @@ class Phase6DefenseTest {
         override fun setGlobalSetting(admin: android.content.ComponentName, key: String, value: String): Boolean = true
         override fun addUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
         override fun clearUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
-        override fun wipeDevice(flags: Int): Boolean = true
+        var wipeCalled = false
+        override fun wipeDevice(flags: Int): Boolean {
+            wipeCalled = true
+            return true
+        }
     }
 
     private class MockSharedPreferences : android.content.SharedPreferences {
@@ -111,11 +117,11 @@ class Phase6DefenseTest {
     }
 
     @Test
-    fun testSelfDefense_DOStatusLost_TriggersBreachAndWipe() {
+    fun testSelfDefense_DOStatusLost_RaisesAlarmWithoutWipe() {
         repository.saveConfig(
             AppConfig(
-                isEnabled = false,
-                dryRunMode = true,
+                isEnabled = true,
+                dryRunMode = false,
                 graceWindowSeconds = 0,
                 deviceProtectionAlarmEnabled = false
             )
@@ -124,19 +130,28 @@ class Phase6DefenseTest {
         val revokedDhizuku = DhizukuManager(dummyContext, revokedBinder)
         val testDefenseManager = SelfDefenseManager(dummyContext, revokedDhizuku, threatEngine, repository = repository)
 
-        // A single transient failure (e.g. binder flake at boot/wake) must NOT wipe.
+        // A single transient failure (e.g. binder flake at boot/wake) raises nothing.
         testDefenseManager.checkDeviceOwnerStatus()
         assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertNull(repository.getPendingAlarm())
 
-        // A sustained loss across the consecutive-failure threshold does.
+        // A sustained outage raises an alarm but never wipes, even with the
+        // default INSTANT_WIPE self-tamper tier and a live (non-dry-run) config:
+        // an unreachable Device Owner is not tampering.
         repeat(SelfDefenseManager.DHIzuku_FAILURE_THRESHOLD - 1) {
-            testDefenseManager.checkDeviceOwnerStatus()
+            assertFalse(testDefenseManager.checkDeviceOwnerStatus())
         }
-        val result = testDefenseManager.checkDeviceOwnerStatus()
-        assertFalse(result)
-        // Self-defense breaches route through the configured selfTamperTier
-        // (default INSTANT_WIPE), so the device enters WIPING — not ALARM_ACTIVE.
-        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertNotNull(repository.getPendingAlarm())
+        assertFalse(mockBinder.wipeCalled)
+        assertFalse(revokedBinder.wipeCalled)
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertEquals(0, repository.getStreak())
+
+        // Further failed checks in the same outage do not raise it again.
+        repository.clearPendingAlarm()
+        repeat(3) { testDefenseManager.checkDeviceOwnerStatus() }
+        assertNull(repository.getPendingAlarm())
+        assertFalse(mockBinder.wipeCalled)
     }
 
     @Test
