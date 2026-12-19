@@ -23,9 +23,9 @@ echo "OK: no INTERNET permission"
 
 echo "== signing certificate audit =="
 certs="$("$apksigner" verify --print-certs "$apk")"
-# Newer apksigner versions label signers per SDK range (one line per range),
-# so count distinct certificates.
-signers="$(printf '%s\n' "$certs" | sed -n 's/^Signer.* certificate SHA-256 digest: //p' | lower | sort -u)"
+# apksigner labels signers per scheme or SDK range in newer versions ("Signer
+# #1 certificate ...", "V2 Signer: certificate ..."), so count distinct certificates.
+signers="$(printf '%s\n' "$certs" | sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: //p' | lower | sort -u)"
 count="$(printf '%s\n' "$signers" | grep -c . || true)"
 if [[ "$count" -ne 1 ]]; then
   echo "ERROR: expected exactly one signing certificate, found $count"
