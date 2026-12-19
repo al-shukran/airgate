@@ -30,6 +30,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.airgate.WipeGate
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +46,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class WipeGateInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     @get:Rule
     val composeRule = createComposeRule()

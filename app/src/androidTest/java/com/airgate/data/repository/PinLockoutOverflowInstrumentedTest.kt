@@ -20,9 +20,11 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -34,6 +36,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class PinLockoutOverflowInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext<Context>()

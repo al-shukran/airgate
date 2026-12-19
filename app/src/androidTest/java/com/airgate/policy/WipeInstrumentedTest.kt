@@ -27,8 +27,10 @@ import com.airgate.domain.model.WipeResult
 import com.airgate.data.crypto.PinManager
 import com.airgate.engine.ThreatEngine
 import com.airgate.testutil.ExactAlarmTestAccess
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -46,6 +48,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class WipeInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     private val context: Context
         get() = InstrumentationRegistry.getInstrumentation().targetContext

@@ -29,7 +29,9 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.ExactAlarmTestAccess
 import com.airgate.domain.model.ViolationType
+import com.airgate.testutil.FreshStateAnchorRule
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.FileInputStream
@@ -48,6 +50,9 @@ import java.io.FileInputStream
  */
 @RunWith(AndroidJUnit4::class)
 class WatchdogServiceInstrumentedTest {
+
+    @get:Rule
+    val freshStateAnchor = FreshStateAnchorRule()
 
     private val context: Context
         get() = InstrumentationRegistry.getInstrumentation().targetContext
