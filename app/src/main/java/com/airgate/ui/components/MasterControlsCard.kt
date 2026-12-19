@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
-import com.airgate.service.SafetyNetScheduler
+import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,7 +110,7 @@ fun MasterControlsCard(
                 if (enabled) {
                     WatchdogService.startService(context)
                 } else {
-                    SafetyNetScheduler.cancel(context)
+                    WatchdogDisarm.disarm(context)
                 }
             }
         )
@@ -163,7 +163,7 @@ fun MasterControlsCard(
                 if (newConfig.isEnabled) {
                     WatchdogService.startService(context)
                 } else {
-                    SafetyNetScheduler.cancel(context)
+                    WatchdogDisarm.disarm(context)
                 }
             }
         )

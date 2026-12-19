@@ -18,6 +18,8 @@ package com.airgate.dhizuku
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
+import androidx.annotation.RequiresApi
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.WipeResult
 import java.util.concurrent.Callable
@@ -161,6 +163,25 @@ class DhizukuManager(
     fun setUninstallBlocked(packageName: String, blocked: Boolean): Boolean =
         runTransaction(defaultOnFailure = false) { isInvalidated ->
             policyWriter.setUninstallBlocked(packageName, blocked, isInvalidated)
+        }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    fun setUserControlDisabledPackages(packages: List<String>): Boolean =
+        runTransaction(defaultOnFailure = false) { isInvalidated ->
+            policyWriter.setUserControlDisabledPackages(packages, isInvalidated)
+        }
+
+    /** Reads back the uninstall block on [packageName]; null when it cannot be read. */
+    fun isUninstallBlocked(packageName: String): Boolean? =
+        runTransaction<Boolean?>(defaultOnFailure = null) { isInvalidated ->
+            policyWriter.isUninstallBlocked(packageName, isInvalidated)
+        }
+
+    /** Reads back the packages the user cannot force-stop or clear; null when it cannot be read. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    fun getUserControlDisabledPackages(): List<String>? =
+        runTransaction<List<String>?>(defaultOnFailure = null) { isInvalidated ->
+            policyWriter.getUserControlDisabledPackages(isInvalidated)
         }
 
     fun clearUserRestriction(restrictionKey: String, config: AppConfig): Boolean =

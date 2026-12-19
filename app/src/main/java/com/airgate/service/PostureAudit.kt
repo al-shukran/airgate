@@ -86,8 +86,10 @@ class PostureAudit(
         policyEnforcer.enforceAirplaneMode(config)
         policyEnforcer.enforceAllPolicies(config)
 
-        // 2. Audit active user restrictions
-        val activeRestrictions = policyEnforcer.verifyActiveRestrictions(config)
+        // 2. Audit active user restrictions and Airgate's own uninstall and
+        //    force-stop blocks: a block the Device Owner refused is reported, not ignored.
+        val activeRestrictions = policyEnforcer.verifyActiveRestrictions(config) +
+            policyEnforcer.verifySelfProtection()
         val missingRestrictions = activeRestrictions.filterValues { !it }
         if (missingRestrictions.isNotEmpty()) {
             onBreachDetected(

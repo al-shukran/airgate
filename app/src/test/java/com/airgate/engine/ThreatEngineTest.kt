@@ -1420,4 +1420,50 @@ class ThreatEngineTest {
             repository.getPendingAlarm()?.category
         )
     }
+
+    @Test
+    fun `executeWipeState does not run the wipe again once it executed`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        val mockBinder = MockDhizukuBinder()
+        val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
+        engine.executeWipeState()
+        assertTrue(mockBinder.wipeCalled)
+        mockBinder.wipeCalled = false
+
+        engine.executeWipeState()
+
+        assertFalse("a later breach must not run the wipe again", mockBinder.wipeCalled)
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+    }
+
+    @Test
+    fun `a breach after the wipe executed does not start a new countdown`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60))
+        repository.setSecurityState(SecurityState.WIPING)
+        val scheduler = RecordingGraceWipeScheduler()
+        val engine = ThreatEngine(
+            context, repository, dhizukuManager, customWindowMs = 0L,
+            alarmNotifier = notifier, graceWipeScheduler = scheduler
+        )
+
+        engine.executeWipeState()
+
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals(0, scheduler.scheduleCalls)
+        assertEquals(0, notifier.countdownLaunches)
+    }
+
+    @Test
+    fun `device owner loss raises an alarm without a streak point or wipe`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0, wipeThreshold = 1))
+        val mockBinder = MockDhizukuBinder()
+        val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
+
+        engine.processDeviceOwnerLoss("Dhizuku DO status lost or revoked")
+
+        assertFalse(mockBinder.wipeCalled)
+        assertEquals(0, repository.getStreak())
+        assertEquals(1, notifier.alarmLaunches)
+        assertNotNull(repository.getPendingAlarm())
+    }
 }

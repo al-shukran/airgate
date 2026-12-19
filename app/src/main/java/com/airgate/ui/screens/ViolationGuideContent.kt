@@ -152,7 +152,7 @@ internal val guideItems: List<ViolationGuideInfo> = listOf(
         trigger = "a device-protection restriction is missing or self-defense fails",
         alarmScreen = true,
         addsPoint = true,
-        note = "Off by default \u2014 enable 'Device Protection Bypassed' alarms. Self-defense failures route straight to the wipe path."
+        note = "Off by default \u2014 enable 'Device Protection Bypassed' alarms. A tampered app signature routes straight to the self-tamper response; lost Device Owner status raises an alarm and never wipes."
     ),
     ViolationGuideInfo(
         violationType = ViolationType.MONITOR_REGISTRATION_FAILED,

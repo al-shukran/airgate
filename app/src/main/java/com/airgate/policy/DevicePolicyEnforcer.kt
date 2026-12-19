@@ -18,17 +18,22 @@ package com.airgate.policy
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.os.UserManager
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 
 class DevicePolicyEnforcer(
     private val context: Context,
-    private val dhizukuManager: DhizukuManager
+    private val dhizukuManager: DhizukuManager,
+    private val sdkInt: Int = Build.VERSION.SDK_INT
 ) {
     companion object {
-        /** Result key of the uninstall block on Airgate itself in [enforceAllPolicies]. */
+        /** Result key of the uninstall block on Airgate itself. */
         const val UNINSTALL_BLOCKED = "uninstall_blocked"
+
+        /** Result key of the force-stop and clear-storage block on Airgate itself (API 30+). */
+        const val USER_CONTROL_DISABLED = "user_control_disabled"
 
         // Restriction keys are inlined string/int constants, so referencing the
         // newer keys is safe on older devices: the system simply ignores a key it
@@ -52,10 +57,7 @@ class DevicePolicyEnforcer(
             UserManager.DISALLOW_ADD_USER,
             UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
             UserManager.DISALLOW_CONFIG_DATE_TIME,
-            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
-            // Settings and launchers cannot force-stop, clear, disable or
-            // uninstall apps, so the watchdog cannot be silenced from there.
-            UserManager.DISALLOW_APPS_CONTROL
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES
         )
     }
 
@@ -92,9 +94,50 @@ class DevicePolicyEnforcer(
             }
         }
 
-        // The package manager refuses to uninstall Airgate itself, from any caller.
-        results[UNINSTALL_BLOCKED] = dhizukuManager.setUninstallBlocked(context.packageName, true)
+        // Airgate's own blocks follow the watchdog: set while it is armed, lifted
+        // while it is paused so the app can be managed and removed again.
+        results.putAll(applySelfProtection(blocked = config.isEnabled))
 
+        return results
+    }
+
+    /**
+     * Blocks, or lifts, uninstall, force stop and clear storage for Airgate only;
+     * every other app stays under the user's control. The force-stop and
+     * clear-storage block needs API 30. The list of packages the user cannot
+     * control is shared with other Device Owner clients, so only Airgate's own
+     * entry is added or removed.
+     */
+    @SuppressLint("NewApi") // gated by the injectable sdkInt, which lint cannot follow
+    fun applySelfProtection(blocked: Boolean): Map<String, Boolean> {
+        val packageName = context.packageName
+        val results = mutableMapOf(
+            UNINSTALL_BLOCKED to dhizukuManager.setUninstallBlocked(packageName, blocked)
+        )
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            val current = dhizukuManager.getUserControlDisabledPackages()
+            results[USER_CONTROL_DISABLED] = current != null && dhizukuManager.setUserControlDisabledPackages(
+                if (blocked) (current + packageName).distinct() else current - packageName
+            )
+        }
+        return results
+    }
+
+    /**
+     * Reads back Airgate's own blocks. A block that cannot be read (Dhizuku
+     * unreachable) is left out instead of reported missing: the self-defense
+     * audit reports that outage, and an outage is not tampering.
+     */
+    @SuppressLint("NewApi") // gated by the injectable sdkInt, which lint cannot follow
+    fun verifySelfProtection(): Map<String, Boolean> {
+        val packageName = context.packageName
+        val results = mutableMapOf<String, Boolean>()
+        dhizukuManager.isUninstallBlocked(packageName)?.let { results[UNINSTALL_BLOCKED] = it }
+        if (sdkInt >= Build.VERSION_CODES.R) {
+            dhizukuManager.getUserControlDisabledPackages()?.let {
+                results[USER_CONTROL_DISABLED] = packageName in it
+            }
+        }
         return results
     }
 

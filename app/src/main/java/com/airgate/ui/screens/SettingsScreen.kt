@@ -61,7 +61,7 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
-import com.airgate.service.SafetyNetScheduler
+import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
 import com.airgate.ui.components.BackNavigationTopAppBar
 import com.airgate.ui.components.DeveloperTestingCard
@@ -205,9 +205,10 @@ fun SettingsScreen(
                     onClick = {
                         saveConfig(AppConfig())
                         // Factory defaults disable the watchdog; cancel the periodic
-                        // audit alarm so it stops waking the device. The service
-                        // itself keeps running (detectors remain registered).
-                        SafetyNetScheduler.cancel(context)
+                        // audit alarm so it stops waking the device, and lift
+                        // Airgate's own blocks. The service itself keeps running
+                        // (detectors remain registered).
+                        WatchdogDisarm.disarm(context)
                         showResetDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)

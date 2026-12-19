@@ -48,8 +48,10 @@ open class SelfDefenseManager(
         val isAvailable = dhizukuManager.isDhizukuAvailable()
         if (!isAvailable) {
             val consecutiveFailures = repository.incrementDhizukuFailures()
-            if (consecutiveFailures >= DHIzuku_FAILURE_THRESHOLD) {
-                threatEngine.processSelfDefenseBreach(
+            // An unreachable Device Owner is an outage, not tampering: alarm once
+            // when the threshold is crossed, and never wipe.
+            if (consecutiveFailures == DHIzuku_FAILURE_THRESHOLD) {
+                threatEngine.processDeviceOwnerLoss(
                     "Dhizuku DO status lost or revoked"
                 )
             }

@@ -26,6 +26,7 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.receiver.SafetyNetReceiver
+import com.airgate.receiver.ScheduleExactAlarmReceiver
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -291,6 +292,24 @@ class SafetyNetSchedulerTest {
         val deadline = System.nanoTime() + 5_000_000_000L
         while (shadow.scheduledAlarms.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
         assertEquals("the receiver must set the next alarm", 1, shadow.scheduledAlarms.size)
+    }
+
+    @Test
+    fun exactAlarmRegrant_setsTheAlarmThatTheRevocationDeleted() {
+        val repo = SecurityStateRepository(prefs)
+        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
+        // Revoking exact-alarm access deletes the alarm but leaves its
+        // PendingIntent registered, so FLAG_NO_CREATE still finds it.
+        SafetyNetScheduler.isScheduled = { true }
+        val receiver = object : ScheduleExactAlarmReceiver() {
+            override fun startWatchdog(context: Context) {}
+        }
+
+        receiver.onReceive(context, Intent(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))
+
+        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+        assertEquals("the re-grant must set the safety-net alarm again", 1, shadow.scheduledAlarms.size)
     }
 
     @Test

@@ -32,5 +32,14 @@ interface DhizukuBinderWrapper {
 
     /** Blocks or unblocks uninstalling [packageName]. Backends without the call report false. */
     fun setUninstallBlocked(admin: ComponentName, packageName: String, blocked: Boolean): Boolean = false
+
+    /** Sets the packages the user cannot force-stop or clear. Backends without the call report false. */
+    fun setUserControlDisabledPackages(admin: ComponentName, packages: List<String>): Boolean = false
+
+    /** Reads back the uninstall block; null when the backend cannot tell. */
+    fun isUninstallBlocked(admin: ComponentName, packageName: String): Boolean? = null
+
+    /** Reads back the packages the user cannot force-stop or clear; null when the backend cannot tell. */
+    fun getUserControlDisabledPackages(admin: ComponentName): List<String>? = null
     fun wipeDevice(flags: Int): Boolean
 }
