@@ -18,11 +18,14 @@ package com.airgate.service
 
 import android.app.AlarmManager
 import android.content.Context
+import android.content.Intent
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
+import com.airgate.receiver.SafetyNetReceiver
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -267,6 +270,23 @@ class SafetyNetSchedulerTest {
 
         val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
         assertEquals("the receiver's re-arm must set the next alarm", 1, shadow.scheduledAlarms.size)
+    }
+
+    @Test
+    fun receiver_setsTheNextAlarmWhileTheFiredPendingIntentIsStillRegistered() {
+        val repo = SecurityStateRepository(prefs)
+        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
+        SafetyNetScheduler.isScheduled = { true }
+        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+
+        context.sendBroadcast(Intent(context, SafetyNetReceiver::class.java).setAction(SafetyNetReceiver.ACTION))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        // The receiver works on its own thread.
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (shadow.scheduledAlarms.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals("the receiver must set the next alarm", 1, shadow.scheduledAlarms.size)
     }
 
     @Test

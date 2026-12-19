@@ -64,6 +64,8 @@ class DevicePolicyEnforcerInstrumentedTest {
             return true
         }
 
+        override fun setUninstallBlocked(admin: ComponentName, packageName: String, blocked: Boolean): Boolean = true
+
         override fun wipeDevice(flags: Int): Boolean = true
     }
 
