@@ -111,8 +111,9 @@ class WatchdogService : Service(), SignalListener {
         // The service always runs and registers its detectors; whether detected
         // events are ENFORCED (alarm / streak / wipe / hardening) is decided solely
         // by config.isEnabled in ThreatEngine / PostureAudit / SafetyNetScheduler.
-        networkDetector = NetworkDetector(applicationContext, this)
-        radioStateDetector = RadioStateDetector(applicationContext, this)
+        val isArmed = { repository.getConfig().isEnabled }
+        networkDetector = NetworkDetector(applicationContext, this, isArmed = isArmed)
+        radioStateDetector = RadioStateDetector(applicationContext, this, isArmed)
         usbDetector = UsbDetector(applicationContext, this)
         systemSettingsDetector = SystemSettingsDetector(applicationContext, this, repository)
 

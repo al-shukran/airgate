@@ -19,6 +19,7 @@ package com.airgate.engine
 import android.content.Context
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.ResponseTier
@@ -111,11 +112,15 @@ class ThreatEngine(
             repository.recordVtBreach(event.violationType)
         }
 
-        val canLaunchAlert = repository.shouldTriggerAlarmAlert(
-            event.violationType,
-            config.notificationsPerBreach,
-            config.notificationTailMinutes
-        )
+        // The alert budget is spent only when an alert could actually launch: a
+        // log-only event (or a wipe) must never use up the per-type allowance.
+        val canLaunchAlert = {
+            repository.shouldTriggerAlarmAlert(
+                event.violationType,
+                config.notificationsPerBreach,
+                config.notificationTailMinutes
+            )
+        }
 
         when (event.tier) {
             ResponseTier.LOG_ONLY -> {
@@ -124,7 +129,7 @@ class ThreatEngine(
             ResponseTier.ALARM -> {
                 reactiveHardener.harden()
                 raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
-                if (canLaunchAlert) {
+                if (canLaunchAlert()) {
                     alarmNotifier.launch(event)
                 }
             }
@@ -149,7 +154,7 @@ class ThreatEngine(
                 } else {
                     repository.setSecurityState(SecurityState.ALARM_ACTIVE)
                     raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
-                    if (canLaunchAlert) {
+                    if (canLaunchAlert()) {
                         alarmNotifier.launch(event)
                     }
                 }
@@ -235,7 +240,29 @@ class ThreatEngine(
         synchronized(wipeTransitionLock) {
             repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
             repository.setWipeDeadline(0L)
+            repository.setWipeRetryPending(false)
             graceWipeScheduler.cancel()
+        }
+    }
+
+    /**
+     * Runs again a wipe that the platform refused. A refused wipe (the Device
+     * Owner was unreachable, for example) leaves a persisted retry marker, and
+     * the periodic audit calls this once the Device Owner answers again, so a
+     * decided wipe is never dropped because the authority was briefly gone. A
+     * PIN-verified disarm ([cancelPendingWipe]) clears the marker. A repeated
+     * refusal keeps the marker and the existing alarm without launching the
+     * failure screen again.
+     */
+    fun retryRejectedWipe() {
+        synchronized(wipeTransitionLock) {
+            if (!repository.isWipeRetryPending()) return
+            if (repository.getSecurityState() == SecurityState.WIPING) {
+                repository.setWipeRetryPending(false)
+                return
+            }
+            // Only a real wipe can be refused, so the retry is a real one.
+            runWipe(repository.getConfig().copy(dryRunMode = false), lostExactAlarm = false, retry = true)
         }
     }
 
@@ -257,9 +284,11 @@ class ThreatEngine(
      */
     fun reconcilePendingWipe() {
         synchronized(wipeTransitionLock) {
-            val config = repository.getConfig()
-            if (!config.isEnabled) return
+            // A running countdown is a wipe already decided: pausing the watchdog
+            // does not stop it. Only a PIN-verified disarm (cancelPendingWipe)
+            // moves the state out of COUNTDOWN_WIPE.
             if (repository.getSecurityState() != SecurityState.COUNTDOWN_WIPE) return
+            if (dropEarlierVersionPausedCountdown()) return
             val deadline = repository.getWipeDeadline()
             if (deadline <= 0L) return
             if (!graceWipeScheduler.canScheduleExactAlarms()) {
@@ -298,6 +327,9 @@ class ThreatEngine(
                 // breaches cannot postpone the wipe indefinitely. Only the deadline
                 // reaching or the owner disarming moves the state.
                 if (repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE) return
+                // The countdown runs in the mode in force now: a later settings
+                // change or reset to defaults does not turn it into a simulation.
+                repository.setCountdownLive(!config.dryRunMode)
                 repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
                 repository.setWipeDeadline(
                     repository.getMonotonicNow() + config.graceWindowSeconds * 1000L
@@ -324,44 +356,76 @@ class ThreatEngine(
                 val lostExactAlarm = exactAlarmLost ||
                     (countdownWanted && !graceWipeScheduler.canScheduleExactAlarms())
                 if (graceElapsed && repository.getSecurityState() != SecurityState.COUNTDOWN_WIPE) return
-                when (wipeController.executeWipe(config)) {
-                    WipeResult.ACCEPTED, WipeResult.SIMULATED -> {
-                        repository.setSecurityState(SecurityState.WIPING)
-                        if (lostExactAlarm) {
-                            raisePendingAlarm(
-                                category = WIPE_EXECUTED_EXACT_LOST_CATEGORY,
-                                description = "The wipe executed early because the precise countdown could no longer be guaranteed (exact-alarm access lost)."
-                            )
-                        } else {
-                            raisePendingAlarm(
-                                category = WIPE_ALARM_CATEGORY,
-                                description = "The device wipe executed. Production protocol would erase all data."
-                            )
-                        }
-                    }
-                    WipeResult.REJECTED -> {
-                        // The platform refused the wipe: the device's data is still present,
-                        // so it must never be shown as wiped. Return to the alarm state and
-                        // surface the failure loudly instead of silently claiming success.
-                        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
-                        if (lostExactAlarm) {
-                            raisePendingAlarm(
-                                category = WIPE_FAILED_EXACT_LOST_CATEGORY,
-                                description = "The wipe was rejected by the system; device data has not been erased. The precise countdown could no longer be guaranteed (exact-alarm access lost)."
-                            )
-                        } else {
-                            raisePendingAlarm(
-                                category = WIPE_FAILED_ALARM_CATEGORY,
-                                description = "The wipe was rejected by the system; device data has not been erased."
-                            )
-                        }
-                        alarmNotifier.launchWipeFailure()
-                    }
-                }
-                // The scheduled wipe is no longer pending once it fired (or was refused).
-                repository.setWipeDeadline(0L)
+                val countdown = repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE
+                if (countdown && graceElapsed && dropEarlierVersionPausedCountdown()) return
+                val decidedLive = if (countdown) repository.getCountdownLive() else null
+                val effective = decidedLive?.let { config.copy(dryRunMode = !it) } ?: config
+                runWipe(effective, lostExactAlarm, retry = false)
             }
         }
+    }
+
+    /**
+     * Earlier versions skipped a countdown while the watchdog was paused and left
+     * it stored. Such a countdown (no recorded mode, watchdog paused) is
+     * cancelled with an alarm instead of wiping the device after an update.
+     * Returns true when it was cancelled.
+     */
+    private fun dropEarlierVersionPausedCountdown(): Boolean {
+        if (repository.getCountdownLive() != null || repository.getConfig().isEnabled) return false
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repository.setWipeDeadline(0L)
+        graceWipeScheduler.cancel()
+        raisePendingAlarm(
+            category = COUNTDOWN_CANCELLED_CATEGORY,
+            description = "A wipe countdown left from before the update, paused at the time, was cancelled. No data was erased."
+        )
+        return true
+    }
+
+    /** Executes the wipe and records its outcome; the caller holds [wipeTransitionLock]. */
+    private fun runWipe(config: AppConfig, lostExactAlarm: Boolean, retry: Boolean) {
+        when (wipeController.executeWipe(config)) {
+            WipeResult.ACCEPTED, WipeResult.SIMULATED -> {
+                repository.setSecurityState(SecurityState.WIPING)
+                repository.setWipeRetryPending(false)
+                if (lostExactAlarm) {
+                    raisePendingAlarm(
+                        category = WIPE_EXECUTED_EXACT_LOST_CATEGORY,
+                        description = "The wipe executed early because the precise countdown could no longer be guaranteed (exact-alarm access lost)."
+                    )
+                } else {
+                    raisePendingAlarm(
+                        category = WIPE_ALARM_CATEGORY,
+                        description = "The device wipe executed. Production protocol would erase all data."
+                    )
+                }
+            }
+            WipeResult.REJECTED -> {
+                // The platform refused the wipe: the device's data is still present,
+                // so it must never be shown as wiped. Return to the alarm state and
+                // surface the failure loudly instead of silently claiming success.
+                repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+                // Keep the decision: the audit runs the wipe again once the
+                // Device Owner answers (see retryRejectedWipe).
+                repository.setWipeRetryPending(true)
+                if (retry) return
+                if (lostExactAlarm) {
+                    raisePendingAlarm(
+                        category = WIPE_FAILED_EXACT_LOST_CATEGORY,
+                        description = "The wipe was rejected by the system; device data has not been erased. The precise countdown could no longer be guaranteed (exact-alarm access lost)."
+                    )
+                } else {
+                    raisePendingAlarm(
+                        category = WIPE_FAILED_ALARM_CATEGORY,
+                        description = "The wipe was rejected by the system; device data has not been erased."
+                    )
+                }
+                alarmNotifier.launchWipeFailure()
+            }
+        }
+        // The scheduled wipe is no longer pending once it fired (or was refused).
+        repository.setWipeDeadline(0L)
     }
 
     /**
@@ -387,6 +451,7 @@ class ThreatEngine(
     companion object {
         private val wipeTransitionLock = Any()
         const val COUNTDOWN_ALARM_CATEGORY = "WIPE COUNTDOWN"
+        const val COUNTDOWN_CANCELLED_CATEGORY = "WIPE COUNTDOWN CANCELLED"
         const val WIPE_ALARM_CATEGORY = "WIPE EXECUTED"
         const val WIPE_FAILED_ALARM_CATEGORY = "WIPE FAILED"
         const val WIPE_EXECUTED_EXACT_LOST_CATEGORY = "WIPE EXECUTED — EXACT ALARM LOST"

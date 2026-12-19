@@ -60,6 +60,7 @@ fun MasterControlsCard(
     bluetoothConnectGranted: Boolean,
     exactAlarmGranted: Boolean,
     onEnableBlocked: () -> Unit,
+    onPauseRequested: (confirm: () -> Unit) -> Unit,
     onNotificationsBlocked: () -> Unit,
     onBluetoothBlocked: () -> Unit,
     onExactAlarmBlocked: () -> Unit
@@ -78,6 +79,15 @@ fun MasterControlsCard(
             checked = config.isEnabled,
             testTag = "enable_watchdog_switch",
             onCheckedChange = { enabled ->
+                // Pausing needs the Armed PIN; [confirm] runs once it is verified.
+                if (!enabled) {
+                    onPauseRequested {
+                        onConfigChange(config.copy(isEnabled = false))
+                        onConfigFlush()
+                        WatchdogDisarm.disarm(context)
+                    }
+                    return@SettingToggleRow
+                }
                 // Refuse to arm until an Armed PIN is configured and readable.
                 if (enabled && !pinUsable) {
                     onEnableBlocked()
@@ -102,16 +112,11 @@ fun MasterControlsCard(
                     onExactAlarmBlocked()
                     return@SettingToggleRow
                 }
-                onConfigChange(config.copy(isEnabled = enabled))
+                onConfigChange(config.copy(isEnabled = true))
                 // The service always runs; this toggle only changes whether
-                // detections are enforced. Re-arm the safety net on enable,
-                // cancel it on disable — identical to the dashboard switch.
+                // detections are enforced. Re-arm the safety net on enable.
                 onConfigFlush()
-                if (enabled) {
-                    WatchdogService.startService(context)
-                } else {
-                    WatchdogDisarm.disarm(context)
-                }
+                WatchdogService.startService(context)
             }
         )
 

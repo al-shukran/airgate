@@ -147,8 +147,10 @@ class PostureAuditSelfDefenseTest {
         deviceProtectionAlarmEnabled = deviceProtectionAlarmEnabled
     )
 
+    /** An audit whose signature check reads the pinned hash, as on a healthy install. */
     private fun defaultAudit(): PostureAudit = PostureAudit(
-        dummyContext, repository, dhizukuManager, threatEngine, policyEnforcer
+        dummyContext, repository, dhizukuManager, threatEngine, policyEnforcer,
+        selfDefenseManager = managerWith(BuildConfig.EXPECTED_SIGNATURE_HASH, BuildConfig.EXPECTED_SIGNATURE_HASH)
     )
 
     /**
@@ -693,5 +695,83 @@ class PostureAuditSelfDefenseTest {
         repository.savePin(byteArrayOf(9, 8, 7), byteArrayOf(6, 5), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         assertTrue(repository.isPinUsable())
         assertFalse(audit.checkTamperOnly())
+    }
+
+    // --- Self-defense hardening ---
+
+    @Test
+    fun unreadableSignature_raisesTheSelfDefenseBreach() {
+        repository.saveConfig(armedConfig())
+        val manager = managerWith(expectedHash = "abc123", currentHash = null)
+
+        assertFalse(manager.verifyAppSignature())
+
+        // selfTamperTier defaults to INSTANT_WIPE; in dry-run the wipe is simulated.
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+    }
+
+    @Test
+    fun flappingDeviceOwner_stillReachesTheAlarmThreshold() {
+        repository.saveConfig(armedConfig())
+        val manager = managerWith(expectedHash = "abc123", currentHash = "abc123")
+
+        // fail, answer, fail, answer, fail: a single answer must not clear the count.
+        listOf(false, true, false, true, false).forEach { granted ->
+            mockBinder.isGranted = granted
+            manager.checkDeviceOwnerStatus()
+        }
+
+        assertEquals(3, repository.getDhizukuConsecutiveFailures())
+        assertTrue("the outage alarm must fire", repository.getPendingAlarm() != null)
+    }
+
+    @Test
+    fun deviceOwnerFailures_clearOnlyAfterThreeAnswersInARow() {
+        val manager = managerWith(expectedHash = "abc123", currentHash = "abc123")
+        mockBinder.isGranted = false
+        manager.checkDeviceOwnerStatus()
+        mockBinder.isGranted = true
+
+        manager.checkDeviceOwnerStatus()
+        manager.checkDeviceOwnerStatus()
+        assertEquals(1, repository.getDhizukuConsecutiveFailures())
+
+        manager.checkDeviceOwnerStatus()
+        assertEquals(0, repository.getDhizukuConsecutiveFailures())
+    }
+
+    @Test
+    fun deviceOwnerFailureCounter_isProtectedState() {
+        prefs.edit().putInt("dhizuku_consecutive_failures", 2).commit()
+        val reopened = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
+        assertFalse("the plain legacy counter is dropped", prefs.contains("dhizuku_consecutive_failures"))
+
+        reopened.incrementDhizukuFailures()
+        assertTrue(prefs.getString("dhizuku_failures", null)!!.startsWith("enc:"))
+        reopened.consumeStateTamperFlag()
+
+        prefs.edit().remove("dhizuku_failures").commit()
+        assertEquals(0, SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }.getDhizukuConsecutiveFailures())
+        assertTrue("deleting the counter must latch tamper", reopened.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun checkTamperOnly_retriesARefusedWipeOnceTheDeviceOwnerAnswers() {
+        repository.saveConfig(armedConfig().copy(dryRunMode = false))
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repository.setWipeRetryPending(true)
+
+        mockBinder.isGranted = false
+        defaultAudit().checkTamperOnly()
+        assertEquals("no retry while the device owner is unreachable", 0, mockBinder.wipeCalls)
+        assertTrue(repository.isWipeRetryPending())
+
+        mockBinder.isGranted = true
+        repository.saveConfig(disabledConfig().copy(dryRunMode = false))
+        defaultAudit().checkTamperOnly()
+
+        assertEquals("the retry runs even while paused", 1, mockBinder.wipeCalls)
+        assertFalse(repository.isWipeRetryPending())
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
     }
 }

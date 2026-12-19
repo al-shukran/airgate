@@ -73,6 +73,11 @@ class MainActivity : ComponentActivity() {
         currentScreen.value = Screen.AUTH_PIN
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        dhizukuManager.close()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(

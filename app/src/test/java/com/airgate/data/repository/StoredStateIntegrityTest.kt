@@ -41,6 +41,11 @@ class StoredStateIntegrityTest {
     private class AnchoringCrypto(private val delegate: JvmPrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by delegate {
         var anchored = false
         var failingAnchorWrites = 0
+        var generation: Long? = null
+        override fun stateGeneration(): Long? = generation
+        override fun recordStateGeneration(generation: Long) {
+            if ((this.generation ?: 0L) < generation) this.generation = generation
+        }
         override fun isStateAnchored(): Boolean = anchored
         override fun anchorState() {
             if (failingAnchorWrites > 0) {
@@ -228,5 +233,91 @@ class StoredStateIntegrityTest {
         reopened.getSecurityState()
         assertTrue(reopened.isPinUsable())
         assertFalse(reopened.consumeStateTamperFlag())
+    }
+
+    // --- An older copy of the whole file ---
+
+    private fun snapshot(): Map<String, Any?> = HashMap(prefs.all)
+
+    private fun restore(copy: Map<String, Any?>) {
+        val editor = prefs.edit().clear()
+        copy.forEach { (key, value) ->
+            when (value) {
+                is String -> editor.putString(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+            }
+        }
+        editor.commit()
+    }
+
+    @Test
+    fun `putting back an older copy of the file latches tamper`() {
+        val repository = repository()
+        savePin(repository)
+        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        val older = snapshot()
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        restore(older)
+
+        repository()
+        assertTrue("an older copy of the file must latch tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `an older copy from before the generation existed latches tamper`() {
+        val repository = repository()
+        savePin(repository)
+        val older = snapshot().filterKeys { it != "protected_state_generation" }
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        restore(older)
+
+        repository()
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `reopening the current file stays silent`() {
+        val repository = repository()
+        savePin(repository)
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        repository.clearPendingAlarm()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        repository()
+
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a crash before the outside generation moves stays silent`() {
+        val repository = repository()
+        savePin(repository)
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        // The file is one write ahead of the outside record, as after a crash
+        // between the file commit and the keystore update.
+        crypto.generation = crypto.generation!! - 1
+
+        repository()
+
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `an install from before the generation is not judged`() {
+        val repository = repository()
+        savePin(repository)
+        prefs.edit().remove("protected_state_generation").commit()
+        crypto.generation = null
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        repository()
+
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 }

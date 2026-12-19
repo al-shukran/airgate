@@ -27,6 +27,9 @@ import org.junit.rules.ExternalResource
  */
 class FreshStateAnchorRule : ExternalResource() {
     override fun before() {
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("AirgateStateAnchor")
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.run {
+            deleteEntry("AirgateStateAnchor")
+            aliases().toList().filter { it.startsWith("AirgateStateGen.") }.forEach { deleteEntry(it) }
+        }
     }
 }

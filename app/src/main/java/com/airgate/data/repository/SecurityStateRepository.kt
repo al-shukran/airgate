@@ -46,7 +46,7 @@ class SecurityStateRepository(
     private val notificationsAllowedProvider: () -> Boolean = { true },
     private val bluetoothConnectAllowedProvider: () -> Boolean = { true },
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
-    bootCountProvider: () -> Int? = { null },
+    private val bootCountProvider: () -> Int? = { null },
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -117,7 +117,7 @@ class SecurityStateRepository(
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)
     private val violationTracker = ViolationTracker(prefs, clock) { enforcementStateStore.getStreak() }
-    private val selfDefenseStateStore = SelfDefenseStateStore(prefs)
+    private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
 
     init {
         store.ensureManifest()
@@ -230,13 +230,28 @@ class SecurityStateRepository(
 
     fun incrementStreak(byWeight: Int): Int = enforcementStateStore.incrementStreak(byWeight)
 
+    /**
+     * Clears the threat score. A wipe already decided (a running countdown or a
+     * refused wipe waiting to run again) keeps its state and banner: only the
+     * PIN-verified disarm drops it.
+     */
     fun resetStreak() {
         enforcementStateStore.setStreak(0)
-        enforcementStateStore.setSecurityState(SecurityState.ARMED_COMPLIANT)
-        clearPendingAlarm()
+        val wipeDecided = isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
+        if (!wipeDecided) {
+            enforcementStateStore.setSecurityState(SecurityState.ARMED_COMPLIANT)
+            clearPendingAlarm()
+        }
         violationTracker.reset()
         selfDefenseStateStore.reset()
     }
+
+    /** This boot's count, or null when the device does not report one. */
+    fun currentBootCount(): Int? = bootCountProvider()
+
+    fun getClockBaseline(): String? = selfDefenseStateStore.getClockBaseline()
+
+    fun setClockBaseline(record: String) = selfDefenseStateStore.setClockBaseline(record)
 
     // --- Acknowledged-pending-alarm marker ---
 
@@ -251,6 +266,14 @@ class SecurityStateRepository(
     fun setPendingAlarm(alarm: PendingAlarm) = enforcementStateStore.setPendingAlarm(alarm)
 
     fun clearPendingAlarm() = enforcementStateStore.clearPendingAlarm()
+
+    fun isWipeRetryPending(): Boolean = enforcementStateStore.isWipeRetryPending()
+
+    fun setWipeRetryPending(pending: Boolean) = enforcementStateStore.setWipeRetryPending(pending)
+
+    fun getCountdownLive(): Boolean? = enforcementStateStore.getCountdownLive()
+
+    fun setCountdownLive(live: Boolean) = enforcementStateStore.setCountdownLive(live)
 
     // --- App config ---
 
@@ -363,5 +386,7 @@ class SecurityStateRepository(
 
     fun incrementDhizukuFailures(): Int = selfDefenseStateStore.incrementDhizukuFailures()
 
-    fun resetDhizukuFailures() = selfDefenseStateStore.resetDhizukuFailures()
+    fun getDhizukuOutageLength(): Int = selfDefenseStateStore.getDhizukuOutageLength()
+
+    fun recordDhizukuSuccess() = selfDefenseStateStore.recordDhizukuSuccess()
 }
