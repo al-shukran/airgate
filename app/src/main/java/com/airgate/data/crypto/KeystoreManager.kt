@@ -45,6 +45,7 @@ class KeystoreManager(
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "AirgateMasterKey"
         private const val HMAC_KEY_ALIAS = "AirgateHmacKey"
+        private const val STATE_ANCHOR_ALIAS = "AirgateStateAnchor"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
@@ -129,6 +130,13 @@ class KeystoreManager(
         cipher.init(Cipher.DECRYPT_MODE, masterKey, spec)
         cipher.updateAAD(aad)
         return cipher.doFinal(ciphertext)
+    }
+
+    /** The marker is a keystore alias: an app-data file edit cannot delete it. */
+    override fun isStateAnchored(): Boolean = keyStore.containsAlias(STATE_ANCHOR_ALIAS)
+
+    override fun anchorState() {
+        if (!keyStore.containsAlias(STATE_ANCHOR_ALIAS)) generateMasterKey(STATE_ANCHOR_ALIAS)
     }
 
     override fun hmac(data: ByteArray): ByteArray {

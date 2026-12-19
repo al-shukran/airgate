@@ -307,8 +307,10 @@ class SecurityStateRepositoryTest {
         // them via getString throws ClassCastException on a real device; the
         // repository must coerce the legacy typed value instead of crashing. But
         // a plaintext value carries no integrity or key binding and is
-        // indistinguishable from tampering, so it must fail closed to the
-        // defaults and latch the tamper flag rather than be trusted.
+        // indistinguishable from tampering, so it must fail closed and latch the
+        // tamper flag rather than be trusted. Fail closed means the defaults,
+        // except dry-run: an unreadable dry-run flag reads as live, so the
+        // tamper response is never turned into a simulation.
         prefs.edit()
             .putInt("streak", 1)
             .putInt("config_wipe_threshold", 5)
@@ -318,7 +320,7 @@ class SecurityStateRepositoryTest {
         assertEquals(0, repository.getStreak())
         val config = repository.getConfig()
         assertEquals(3, config.wipeThreshold)
-        assertTrue(config.dryRunMode)
+        assertFalse(config.dryRunMode)
         assertTrue("legacy plaintext must be treated as tampering", repository.consumeStateTamperFlag())
     }
 

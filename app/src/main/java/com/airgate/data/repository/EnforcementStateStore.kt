@@ -119,8 +119,10 @@ internal class EnforcementStateStore(
     }
 
     /**
-     * Reads the persisted security state, failing closed. An absent key is a
-     * fresh install that has never been armed (compliant), but a present value
+     * Reads the persisted security state, failing closed. An absent key that was
+     * never written is a fresh install that has never been armed (compliant); an
+     * absent key that was written before was deleted and reads as alarmed (the
+     * store latches the tamper flag). A present value
      * that cannot be verified, decrypted, or parsed is treated as tampering and
      * surfaced as an alarmed state: a monitor that cannot read its own state
      * must never report "all clear". The failed read also latches the store's
@@ -128,7 +130,11 @@ internal class EnforcementStateStore(
      * displayed value.
      */
     private fun readSecurityStateOrFailClosed(raw: String?): SecurityState {
-        if (raw == null) return SecurityState.ARMED_COMPLIANT
+        if (raw == null) {
+            if (!store.wasWritten(KEY_SECURITY_STATE)) return SecurityState.ARMED_COMPLIANT
+            ProtectedPrefsStore.markTampered()
+            return SecurityState.ALARM_ACTIVE
+        }
         val stateName = store.readProtectedValueOrNull(KEY_SECURITY_STATE) ?: return SecurityState.ALARM_ACTIVE
         return try {
             SecurityState.valueOf(stateName)

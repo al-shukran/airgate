@@ -121,11 +121,22 @@ internal class AppConfigStore(
             clockSkewToleranceMinutes = store.protectedGetInt(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes),
             includeFRPData = store.protectedGetBoolean(KEY_INCLUDE_FRP, defaultConfig.includeFRPData),
             aggressiveMode = store.protectedGetBoolean(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode),
-            dryRunMode = store.protectedGetBoolean(KEY_DRY_RUN_MODE, defaultConfig.dryRunMode),
+            dryRunMode = readDryRunMode(defaultConfig.dryRunMode),
             selfTamperTier = selfTamperTier,
             deviceProtectionAlarmEnabled = store.protectedGetBoolean(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled),
             blockDebuggingFeatures = store.protectedGetBoolean(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures)
         )
+    }
+
+    /**
+     * The dry-run flag falls back to its fresh-install default only when it was
+     * never written. Once written, a deleted or unreadable flag reads as live
+     * (false): the self-tamper response that the same failure triggers must not
+     * be turned into a simulation by the tamper itself.
+     */
+    private fun readDryRunMode(freshDefault: Boolean): Boolean {
+        if (!prefs.contains(KEY_DRY_RUN_MODE) && !store.wasWritten(KEY_DRY_RUN_MODE)) return freshDefault
+        return store.readProtectedValueOrNull(KEY_DRY_RUN_MODE)?.toBooleanStrictOrNull() ?: false
     }
 
     fun saveConfig(config: AppConfig) {

@@ -40,4 +40,13 @@ interface PrefsCrypto {
 
     /** Keyed-MAC over [data] under a keystore-held key. */
     fun hmac(data: ByteArray): ByteArray
+
+    /**
+     * True when the marker set by [anchorState] exists. The marker lives outside
+     * the preferences file, so deleting that file cannot remove it.
+     */
+    fun isStateAnchored(): Boolean = false
+
+    /** Records, outside the preferences file, that protected state has been written. */
+    fun anchorState() {}
 }

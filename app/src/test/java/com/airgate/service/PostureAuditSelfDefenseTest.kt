@@ -571,9 +571,11 @@ class PostureAuditSelfDefenseTest {
     @Test
     fun checkTamperOnly_doesNothing_whenNoPinConfigured() {
         // A never-configured PIN is the fresh-install path (the owner is setting a
-        // PIN for the first time), not tampering.
+        // PIN for the first time), not tampering. setUp saves a PIN, so start
+        // from fresh storage: removing a saved record is deletion, not a fresh install.
+        prefs = MockSharedPreferences()
+        repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
         repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = true))
-        prefs.edit().remove("pin_record").commit()
         assertFalse(repository.isPinSet())
 
         val result = defaultAudit().checkTamperOnly()
@@ -604,6 +606,18 @@ class PostureAuditSelfDefenseTest {
 
         audit.checkTamperOnly()
         assertEquals(2, repository.getVtCount(ViolationType.DO_RESTRICTION_MISSING))
+    }
+
+    @Test
+    fun checkTamperOnly_deletedPinRecord_escalatesAsTamper() {
+        // Deleting the saved credential is tampering, exactly like corrupting it:
+        // it must not read as a fresh install that skips the tamper leg.
+        repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = true))
+        com.airgate.data.repository.ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs.edit().remove("pin_record").commit()
+
+        assertTrue(defaultAudit().checkTamperOnly())
+        assertEquals(1, repository.getVtCount(ViolationType.DO_RESTRICTION_MISSING))
     }
 
     @Test
