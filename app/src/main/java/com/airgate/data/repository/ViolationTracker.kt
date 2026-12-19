@@ -34,9 +34,18 @@ import com.airgate.domain.model.ViolationType
  * interleaving between a read and its write. The daily scoring-group point and
  * the alert cap are scarce, enforcement-critical resources: a lost update there
  * means a double-claimed point or a doubled alert.
+ *
+ * Windows are measured on the [MonotonicClock], not the wall clock: moving the
+ * device clock (itself a monitored breach) must neither re-open a group's daily
+ * point nor freeze it. A claim persists the clock anchor so its window survives
+ * a reboot. Timestamps written by earlier builds are wall-clock values, far
+ * above any monotonic reading; their age is taken once from the wall clock,
+ * and one that lies in the future counts as expired.
  */
 internal class ViolationTracker(
     private val prefs: SharedPreferences,
+    private val clock: MonotonicClock,
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
     private val streakProvider: () -> Int
 ) {
     companion object {
@@ -49,6 +58,10 @@ internal class ViolationTracker(
 
         private const val ALERT_COUNT_PREFIX = "alert_count_"
         private const val ALERT_TIMESTAMP_PREFIX = "alert_timestamp_"
+
+        /** No monotonic reading reaches this (about 31 years of uptime); wall-clock timestamps since 2001 are above it. */
+        private const val LEGACY_WALL_CLOCK_FLOOR = 1_000_000_000_000L
+        private const val NONE = Long.MIN_VALUE
 
         /**
          * Process-wide monitor serializing every counter read-modify-write in
@@ -67,17 +80,17 @@ internal class ViolationTracker(
      */
     fun recordVtBreach(violationType: ViolationType, windowMs: Long = ONE_DAY_MS) {
         synchronized(counterLock) {
-            val now = System.currentTimeMillis()
+            val now = clock.now()
             val vtKey = violationType.name
 
             // Track occurrence count within the current scoring window.
             // The counter is reset when the window elapses and saturates at Int.MAX_VALUE,
             // so it can never grow without bound across many 10s polls.
             val currentCount = prefs.getInt("$PREFIX_VT_COUNT$vtKey", 0)
-            val lastTimestamp = prefs.getLong("$PREFIX_VT_TIMESTAMP$vtKey", 0L)
+            val lastTimestamp = prefs.getLong("$PREFIX_VT_TIMESTAMP$vtKey", NONE)
 
             val editor = prefs.edit()
-            val isVtDebounced = (now - lastTimestamp) < windowMs
+            val isVtDebounced = ageMs(lastTimestamp, now) < windowMs
             val newCount = if (isVtDebounced) {
                 if (currentCount == Int.MAX_VALUE) Int.MAX_VALUE else currentCount + 1
             } else 1
@@ -99,11 +112,13 @@ internal class ViolationTracker(
      */
     fun claimScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Boolean {
         synchronized(counterLock) {
-            val now = System.currentTimeMillis()
+            val now = clock.now()
             val sgKey = violationType.scoringGroup.name
-            val lastSgDate = prefs.getLong("$PREFIX_SCORING_GROUP_DATE$sgKey", 0L)
-            val isSgDebounced = (now - lastSgDate) < windowMs
+            val lastSgDate = prefs.getLong("$PREFIX_SCORING_GROUP_DATE$sgKey", NONE)
+            val isSgDebounced = ageMs(lastSgDate, now) < windowMs
             if (!isSgDebounced) {
+                // The claim's window must survive a reboot: anchor the clock at it.
+                clock.persistNow()
                 prefs.edit().putLong("$PREFIX_SCORING_GROUP_DATE$sgKey", now).apply()
                 return true
             }
@@ -120,14 +135,14 @@ internal class ViolationTracker(
             val vtKey = violationType.name
             val alertCountKey = "$ALERT_COUNT_PREFIX$vtKey"
             val alertTimestampKey = "$ALERT_TIMESTAMP_PREFIX$vtKey"
-            val now = System.currentTimeMillis()
+            val now = clock.now()
 
-            val lastAlertTime = prefs.getLong(alertTimestampKey, 0L)
+            val lastAlertTime = prefs.getLong(alertTimestampKey, NONE)
             val currentAlerts = prefs.getInt(alertCountKey, 0)
             val tailMs = tailMinutes * 60 * 1000L
 
             // If this is the first alert or tail window has elapsed, reset counter to 1 and fire
-            if (lastAlertTime == 0L || (now - lastAlertTime) > tailMs) {
+            if (lastAlertTime == NONE || ageMs(lastAlertTime, now) > tailMs) {
                 prefs.edit {
                     putInt(alertCountKey, 1)
                     putLong(alertTimestampKey, now)
@@ -151,9 +166,20 @@ internal class ViolationTracker(
 
     fun isScoringGroupClaimedToday(scoringGroup: ScoringGroup, windowMs: Long = ONE_DAY_MS): Boolean {
         if (streakProvider() == 0) return false
-        val now = System.currentTimeMillis()
-        val lastSgDate = prefs.getLong("$PREFIX_SCORING_GROUP_DATE${scoringGroup.name}", 0L)
-        return (now - lastSgDate) < windowMs
+        val lastSgDate = prefs.getLong("$PREFIX_SCORING_GROUP_DATE${scoringGroup.name}", NONE)
+        return ageMs(lastSgDate, clock.now()) < windowMs
+    }
+
+    /**
+     * Milliseconds since [stored] on the monotonic timeline; [Long.MAX_VALUE]
+     * (expired) when nothing is stored. A wall-clock timestamp from an earlier
+     * build is aged on the wall clock once; a future one counts as expired.
+     */
+    private fun ageMs(stored: Long, now: Long): Long = when {
+        stored == NONE -> Long.MAX_VALUE
+        stored >= LEGACY_WALL_CLOCK_FLOOR && stored > now ->
+            (wallClock() - stored).let { if (it < 0L) Long.MAX_VALUE else it }
+        else -> (now - stored).coerceAtLeast(0L)
     }
 
     fun getVtCount(violationType: ViolationType): Int {

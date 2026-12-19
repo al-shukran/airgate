@@ -104,7 +104,7 @@ class PostureAuditSelfDefenseTest {
         tempDir.mkdirs()
         dummyContext = DummyContext(tempDir)
         prefs = MockSharedPreferences()
-        repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        repository = SecurityStateRepository(prefs, JvmPrefsCrypto()) { System.nanoTime() / 1_000_000L }
         // The watchdog may only be armed after a PIN is configured.
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         mockBinder = MockDhizukuBinder(isGranted = true)

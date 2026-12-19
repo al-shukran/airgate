@@ -46,6 +46,7 @@ class SecurityStateRepository(
     private val notificationsAllowedProvider: () -> Boolean = { true },
     private val bluetoothConnectAllowedProvider: () -> Boolean = { true },
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
+    bootCountProvider: () -> Int? = { null },
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -53,12 +54,21 @@ class SecurityStateRepository(
         null,
         { canPostAlarmNotifications(context) },
         { hasBluetoothConnectPermission(context) },
-        { canScheduleExactAlarms(context) }
+        { canScheduleExactAlarms(context) },
+        bootCountProvider = { bootCount(context) }
     )
 
     companion object {
         private const val PREFS_NAME = "airgate_secure_prefs"
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
+
+        /** Longest stretch of monotonic time a reboot can lose while no countdown is pending. */
+        private const val CLOCK_CHECKPOINT_MS = 60_000L
+
+        /** The platform boot count, or null when the device does not report one. */
+        fun bootCount(context: Context): Int? = runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT)
+        }.getOrNull()
 
         /**
          * The alarm's full-screen notification path is usable only when the app can
@@ -102,11 +112,11 @@ class SecurityStateRepository(
     }
 
     private val store = ProtectedPrefsStore(prefs, crypto)
-    private val clock = MonotonicClock(prefs, elapsedRealtimeProvider)
+    private val clock = MonotonicClock(prefs, bootCountProvider, elapsedRealtimeProvider)
     private val pinStore = PinStore(prefs, store, clock)
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)
-    private val violationTracker = ViolationTracker(prefs) { enforcementStateStore.getStreak() }
+    private val violationTracker = ViolationTracker(prefs, clock) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs)
 
     fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()
@@ -150,6 +160,16 @@ class SecurityStateRepository(
      * this clock, never `System.currentTimeMillis()`.
      */
     fun getMonotonicNow(): Long = clock.now()
+
+    /**
+     * Persists the monotonic clock anchor so a reboot loses little time: on every
+     * call while a wipe countdown is pending, otherwise at most once a minute.
+     * The watchdog calls it on every audit tick, which bounds how much of a
+     * countdown or scoring window a power cycle can hide.
+     */
+    fun checkpointClock() {
+        if (getWipeDeadline() > 0L) clock.persistNow() else clock.checkpoint(CLOCK_CHECKPOINT_MS)
+    }
 
     /**
      * An absolute lockout deadline on the [getMonotonicNow] timeline, or 0 when

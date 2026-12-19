@@ -1,0 +1,112 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.data.repository
+
+import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.domain.model.ViolationType
+import com.airgate.testutil.InMemorySharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Reboot handling of the monotonic clock and wall-clock independence of the
+ * scoring windows, through the checkpoint and boot-count seams.
+ */
+class MonotonicRebootTest {
+
+    private val prefs = InMemorySharedPreferences()
+    private var elapsed = 5_000L
+    private var boot = 1
+
+    private fun repository() = SecurityStateRepository(prefs, JvmPrefsCrypto(), bootCountProvider = { boot }) { elapsed }
+
+    @Test
+    fun `repeated reboots cannot stretch a countdown when the watchdog checkpoints`() {
+        var repository = repository()
+        repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
+        var lastRemaining = repository.getWipeRemainingMs()
+
+        repeat(5) {
+            // 15 s of use with audit ticks every 10 s, then a power cycle.
+            elapsed += 10_000L
+            repository.checkpointClock()
+            elapsed += 5_000L
+            boot += 1
+            elapsed = 2_000L
+            repository = repository()
+            val remaining = repository.getWipeRemainingMs()
+            assertTrue("remaining went from $lastRemaining to $remaining", remaining < lastRemaining)
+            lastRemaining = remaining
+            repository.checkpointClock()
+        }
+        assertEquals(0L, lastRemaining)
+    }
+
+    @Test
+    fun `a reboot is detected by boot count even when uptime has passed the old anchor`() {
+        var repository = repository()
+        repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L) // anchor at elapsed 5 s
+
+        boot += 1
+        elapsed = 50_000L // the new boot has been up longer than the old anchor's elapsed
+        repository = repository()
+
+        // All 50 s of the new boot count (60 s - 50 s); without boot detection only 45 s would.
+        assertEquals(10_000L, repository.getWipeRemainingMs())
+    }
+
+    @Test
+    fun `a missing boot count still counts time since boot after a backwards reset`() {
+        val clock = MonotonicClock(prefs) { elapsed }
+        elapsed = 600_000L
+        clock.persistNow()
+
+        elapsed = 5_000L
+        assertEquals(605_000L, MonotonicClock(prefs) { elapsed }.now())
+    }
+
+    @Test
+    fun `moving the wall clock neither reopens nor freezes a group point`() {
+        var wall = 1_700_000_000_000L
+        val clock = MonotonicClock(prefs) { elapsed }
+        val tracker = ViolationTracker(prefs, clock, { wall }) { 1 }
+        val vt = ViolationType.WIFI_TRANSCEIVER_ENABLED
+
+        assertTrue(tracker.claimScoringGroupPoint(vt))
+        wall -= 2 * 86_400_000L
+        elapsed += 1_000L
+        assertFalse("moving the clock back must not re-open the point", tracker.claimScoringGroupPoint(vt))
+        wall += 10 * 86_400_000L
+        elapsed += 1_000L
+        assertFalse("moving the clock forward must not re-open the point", tracker.claimScoringGroupPoint(vt))
+
+        elapsed += 86_400_000L
+        assertTrue("the point re-opens after a day of monotonic time", tracker.claimScoringGroupPoint(vt))
+    }
+
+    @Test
+    fun `a claim window survives a reboot`() {
+        val vt = ViolationType.WIFI_TRANSCEIVER_ENABLED
+        assertTrue(repository().claimScoringGroupPoint(vt))
+
+        boot += 1
+        elapsed = 1_000L
+        assertFalse(repository().claimScoringGroupPoint(vt))
+    }
+}

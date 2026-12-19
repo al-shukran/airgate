@@ -126,7 +126,7 @@ class CounterConcurrencyTest {
 
     @Test
     fun `concurrent increments across repository instances serialize`() {
-        val second = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val second = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         val first = repository
         val results = ConcurrentLinkedQueue<Int>()
         val gate = CountDownLatch(1)
@@ -205,7 +205,7 @@ class CounterConcurrencyTest {
 
     @Test
     fun `cross-instance breach records lose no updates`() {
-        val second = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val second = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         val vt = ViolationType.ADB_ENABLED_FLIP
         val gate = CountDownLatch(1)
         val workers = listOf(
@@ -274,7 +274,7 @@ class CounterConcurrencyTest {
 
     @Test
     fun `cross-instance concurrent claims spend the daily point exactly once`() {
-        val second = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val second = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         val vt = ViolationType.DEVELOPER_OPTIONS_TOGGLE
         repository.setStreak(1)
 
@@ -326,7 +326,7 @@ class CounterConcurrencyTest {
 
     @Test
     fun `cross-instance dhizuku increments lose no updates`() {
-        val second = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val second = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         val gate = CountDownLatch(1)
         val workers = listOf(
             Thread { gate.await(); repeat(25) { repository.incrementDhizukuFailures() } },
@@ -385,7 +385,7 @@ class CounterConcurrencyTest {
 
     @Test
     fun `cross-instance pin failed-attempt increments lose no updates`() {
-        val second = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val second = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         val gate = CountDownLatch(1)
         val workers = listOf(
             Thread { gate.await(); repeat(25) { repository.incrementPinFailedAttempts() } },
@@ -488,7 +488,7 @@ class CounterConcurrencyTest {
 
     @Test
     fun `cross-instance alert cap is not exceeded under concurrency`() {
-        val second = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val second = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
         val vt = ViolationType.BLUETOOTH_ACTIVITY
 
         val outcomes = ConcurrentLinkedQueue<Boolean>()
