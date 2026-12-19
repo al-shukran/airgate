@@ -109,10 +109,25 @@ internal class AppConfigStore(
 
     private fun buildConfig(): AppConfig {
         val defaultConfig = AppConfig()
+        // Armed and Dry-Run decide whether a wipe is real. A missing, deleted or
+        // unreadable value latches the tamper flag and falls back to the
+        // live-armed marker held in the keystore, outside this file: a device
+        // last saved armed and live stays armed and live, so deleting these keys
+        // cannot turn the tamper response into a simulated wipe; any other
+        // device reads disarmed and dry, so a corrupted value never leads to a
+        // real wipe the owner did not set up.
+        val enabled = store.readProtectedValueOrNull(KEY_IS_ENABLED)?.toBooleanStrictOrNull()
+        val dryRun = store.readProtectedValueOrNull(KEY_DRY_RUN_MODE)?.toBooleanStrictOrNull()
+        val live = when {
+            enabled != null && dryRun != null -> enabled && !dryRun
+            else -> store.isLiveArmed()
+        }
+        // Installs from before the marker gain it on their first read.
+        if (live && enabled != null && dryRun != null) store.recordLiveArmed(true)
         val selfTamperTierName = store.protectedGetString(KEY_SELF_TAMPER_TIER, defaultConfig.selfTamperTier.name)
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(
-            isEnabled = store.protectedGetBoolean(KEY_IS_ENABLED, defaultConfig.isEnabled),
+            isEnabled = enabled ?: live,
             wipeThreshold = store.protectedGetInt(KEY_WIPE_THRESHOLD, defaultConfig.wipeThreshold),
             notificationsPerBreach = store.protectedGetInt(KEY_NOTIF_PER_BREACH, defaultConfig.notificationsPerBreach),
             notificationTailMinutes = store.protectedGetInt(KEY_NOTIF_TAIL_MINS, defaultConfig.notificationTailMinutes),
@@ -121,9 +136,7 @@ internal class AppConfigStore(
             clockSkewToleranceMinutes = store.protectedGetInt(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes),
             includeFRPData = store.protectedGetBoolean(KEY_INCLUDE_FRP, defaultConfig.includeFRPData),
             aggressiveMode = store.protectedGetBoolean(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode),
-            // Missing, deleted or unreadable reads as dry: an unreadable setting never
-            // leads to a real wipe. The failed read latches the tamper flag instead.
-            dryRunMode = store.protectedGetBoolean(KEY_DRY_RUN_MODE, true),
+            dryRunMode = dryRun ?: !live,
             selfTamperTier = selfTamperTier,
             deviceProtectionAlarmEnabled = store.protectedGetBoolean(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled),
             blockDebuggingFeatures = store.protectedGetBoolean(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures)
@@ -131,6 +144,11 @@ internal class AppConfigStore(
     }
 
     fun saveConfig(config: AppConfig) {
+        // The marker is cleared before a non-live config is written and set
+        // after a live one is: no failure in between leaves it claiming a live
+        // config that was never stored.
+        val live = config.isEnabled && !config.dryRunMode
+        if (!live) store.recordLiveArmed(false)
         val committed = store.protectedPutAll(
             listOf(
                 KEY_IS_ENABLED to config.isEnabled.toString(),
@@ -152,6 +170,7 @@ internal class AppConfigStore(
         // installs). The legacy purge is best-effort: it is a cleanup of a dead
         // key and must not gate the cache update.
         store.removeProtected(LEGACY_KEY_USER_UNLOCK_RESETS)
+        if (committed && live) store.recordLiveArmed(true)
         // Publish the cache only after a complete write-and-read verification:
         // the whole batch committed to disk AND every field reads back to the
         // requested value. A partial, refused, or corrupting write leaves the

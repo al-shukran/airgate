@@ -59,4 +59,14 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
         mac.init(hmacKey)
         return mac.doFinal(data)
     }
+
+    /** The live-armed marker; it lives in this object, not in the preferences. */
+    @Volatile
+    var liveArmed = false
+
+    override fun isLiveArmed(): Boolean = liveArmed
+
+    override fun recordLiveArmed(live: Boolean) {
+        liveArmed = live
+    }
 }

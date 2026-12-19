@@ -546,6 +546,15 @@ internal class ProtectedPrefsStore(
             .onSuccess { outsideGenerationAtOpen = maxOf(outsideGenerationAtOpen, generation) }
     }
 
+    /**
+     * The live-armed marker held outside the preferences file
+     * ([PrefsCrypto.isLiveArmed]); false when no keystore can be reached.
+     */
+    fun isLiveArmed(): Boolean = runCatching { keystore?.isLiveArmed() == true }.getOrDefault(false)
+
+    /** Sets or clears the live-armed marker; returns false when that failed. */
+    fun recordLiveArmed(live: Boolean): Boolean = runCatching { keystore?.recordLiveArmed(live) != null }.getOrDefault(false)
+
     private fun isAnchored(): Boolean {
         if (anchorSeen) return true
         val anchored = runCatching { keystore?.isStateAnchored() == true }.getOrDefault(false)
