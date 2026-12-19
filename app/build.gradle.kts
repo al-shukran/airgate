@@ -11,6 +11,32 @@ dependencyLocking {
     lockAllConfigurations()
 }
 
+// Robolectric would download its Android runtime jar itself, outside Gradle's dependency verification. Resolve it
+// through Gradle instead (so gradle/verification-metadata.xml checks it) and run Robolectric offline from that copy.
+// One configuration per SDK level: in a single configuration the three versions of the module would resolve to one.
+val robolectricRuntime = mapOf(
+    33 to libs.robolectric.android.all.sdk33,
+    34 to libs.robolectric.android.all.sdk34,
+    36 to libs.robolectric.android.all.sdk36,
+).map { (sdk, jar) ->
+    configurations.create("robolectricRuntimeSdk$sdk") {
+        isTransitive = false
+        dependencies.add(project.dependencies.create(jar.get()))
+    }
+}
+val robolectricJars = layout.buildDirectory.dir("robolectric-jars")
+val syncRobolectricJars by tasks.registering(Sync::class) {
+    from(robolectricRuntime)
+    into(robolectricJars)
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricJars)
+    // Without this a changed jar leaves the tests up to date.
+    inputs.files(robolectricRuntime).withPropertyName("robolectricRuntime").withPathSensitivity(PathSensitivity.NAME_ONLY)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricJars.get().asFile.absolutePath)
+}
+
 val amApplicationId = providers.gradleProperty("AG_APPLICATION_ID")
 val amVersionCode = providers.gradleProperty("AG_VERSION_CODE")
 val amVersionName = providers.gradleProperty("AG_VERSION_NAME")
