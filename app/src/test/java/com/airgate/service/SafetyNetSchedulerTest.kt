@@ -170,13 +170,15 @@ class SafetyNetSchedulerTest {
 
         SafetyNetScheduler.isScheduled = { false }
 
-        val before = System.currentTimeMillis()
+        val before = android.os.SystemClock.elapsedRealtime()
         SafetyNetScheduler.schedule(context)
-        val after = System.currentTimeMillis()
+        val after = android.os.SystemClock.elapsedRealtime()
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadow = Shadows.shadowOf(alarmManager)
         assertEquals(1, shadow.scheduledAlarms.size)
+        // Elapsed realtime: a wall-clock change must not move the safety net.
+        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, shadow.scheduledAlarms[0].type)
         val triggerAt = shadow.scheduledAlarms[0].triggerAtTime
         assertTrue(
             "trigger must be at least 30s (MIN_INTERVAL_MS) from now",
@@ -192,13 +194,15 @@ class SafetyNetSchedulerTest {
 
         SafetyNetScheduler.isScheduled = { false }
 
-        val before = System.currentTimeMillis()
+        val before = android.os.SystemClock.elapsedRealtime()
         SafetyNetScheduler.schedule(context)
-        val after = System.currentTimeMillis()
+        val after = android.os.SystemClock.elapsedRealtime()
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadow = Shadows.shadowOf(alarmManager)
         assertEquals(1, shadow.scheduledAlarms.size)
+        // Elapsed realtime: a wall-clock change must not move the safety net.
+        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, shadow.scheduledAlarms[0].type)
         val triggerAt = shadow.scheduledAlarms[0].triggerAtTime
         assertTrue(
             "trigger must be ~15 minutes from now",

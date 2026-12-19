@@ -54,18 +54,20 @@ object SafetyNetScheduler {
         if (!rearm && isScheduled(context)) return
 
         val intervalMs = max(config.safetyNetIntervalMinutes * 60_000L, MIN_INTERVAL_MS)
-        val triggerAt = System.currentTimeMillis() + intervalMs
+        // Elapsed realtime, not the wall clock: moving the device clock must not
+        // postpone the safety net.
+        val triggerAt = android.os.SystemClock.elapsedRealtime() + intervalMs
         val pendingIntent = pendingIntent(context)
         try {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
                 !alarmManager.canScheduleExactAlarms()
             ) {
-                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+                alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
             } else {
-                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
             }
         } catch (e: Exception) {
-            runCatching { alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent) }
+            runCatching { alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent) }
         }
     }
 
