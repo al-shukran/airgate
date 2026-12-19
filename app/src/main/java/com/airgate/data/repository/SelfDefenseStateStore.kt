@@ -20,52 +20,84 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 
 /**
- * Persistence of self-defense transient-failure state: consecutive Dhizuku
- * availability failures.
+ * Persistence of self-defense transient-failure state: Dhizuku availability
+ * failures and the run of successful checks since the last failure.
  *
- * The failure counter is a read-modify-write; increments and resets are
- * serialized on [counterLock], shared by every store instance in the process so
- * concurrent components (the watchdog audit loop, broadcast receivers) cannot
- * interleave between an increment's read and its write and lose failures.
+ * Both counters are protected values (encrypted and MAC'd, recorded in the
+ * manifest), so editing or deleting them in the preferences file reads as
+ * tampering instead of quietly resetting the outage count.
+ *
+ * Failures are not cleared by a single successful check: they are cleared only
+ * after [SUCCESSES_TO_CLEAR] successes in a row. A Device Owner that answers
+ * now and then while mostly unreachable still reaches the alarm threshold.
+ *
+ * Every read-modify-write is serialized on [counterLock], shared by every store
+ * instance in the process, so concurrent components (the watchdog audit loop,
+ * broadcast receivers) cannot interleave and lose updates.
  */
-internal class SelfDefenseStateStore(private val prefs: SharedPreferences) {
+internal class SelfDefenseStateStore(
+    private val prefs: SharedPreferences,
+    private val store: ProtectedPrefsStore
+) {
     companion object {
-        private const val KEY_DHIZUKU_FAILURES = "dhizuku_consecutive_failures"
+        private const val KEY_DHIZUKU_FAILURES = "dhizuku_failures"
+        private const val KEY_DHIZUKU_SUCCESSES = "dhizuku_successes"
 
-        /**
-         * Process-wide monitor serializing the consecutive-failure counter's
-         * read-modify-write across all store instances.
-         */
+        /** The plain-preferences counter used before the value was protected. */
+        private const val LEGACY_KEY_DHIZUKU_FAILURES = "dhizuku_consecutive_failures"
+
+        /** Successful checks in a row that clear the failure count. */
+        const val SUCCESSES_TO_CLEAR = 3
+
         private val counterLock = Any()
     }
 
+    init {
+        if (prefs.contains(LEGACY_KEY_DHIZUKU_FAILURES)) {
+            prefs.edit { remove(LEGACY_KEY_DHIZUKU_FAILURES) }
+        }
+    }
+
     /**
-     * Consecutive Dhizuku availability failures, used to require a sustained loss
-     * before the device-protection alarm can fire (transient binder flakes at boot
-     * or wake must not cause an instant wipe).
+     * Dhizuku availability failures since the failure count was last cleared,
+     * used to require a sustained loss before the device-protection alarm can
+     * fire (transient binder flakes at boot or wake must not alarm).
      */
-    fun getDhizukuConsecutiveFailures(): Int = prefs.getInt(KEY_DHIZUKU_FAILURES, 0)
+    fun getDhizukuConsecutiveFailures(): Int = store.protectedGetInt(KEY_DHIZUKU_FAILURES, 0)
 
     fun incrementDhizukuFailures(): Int {
         synchronized(counterLock) {
             val count = getDhizukuConsecutiveFailures() + 1
-            prefs.edit { putInt(KEY_DHIZUKU_FAILURES, count) }
+            store.protectedPutAll(
+                listOf(KEY_DHIZUKU_FAILURES to count.toString(), KEY_DHIZUKU_SUCCESSES to "0")
+            )
             return count
         }
     }
 
-    fun resetDhizukuFailures() {
+    /**
+     * Records a successful availability check. The failure count is cleared
+     * only once [SUCCESSES_TO_CLEAR] successes have been seen in a row.
+     */
+    fun recordDhizukuSuccess() {
         synchronized(counterLock) {
-            prefs.edit { remove(KEY_DHIZUKU_FAILURES) }
+            if (getDhizukuConsecutiveFailures() == 0) return
+            val successes = store.protectedGetInt(KEY_DHIZUKU_SUCCESSES, 0) + 1
+            if (successes >= SUCCESSES_TO_CLEAR) {
+                clear()
+            } else {
+                store.protectedPutInt(KEY_DHIZUKU_SUCCESSES, successes)
+            }
         }
     }
 
-    /** Clears the self-defense transient-failure key. */
+    /** Clears the self-defense transient-failure state. */
     fun reset() {
-        synchronized(counterLock) {
-            prefs.edit {
-                remove(KEY_DHIZUKU_FAILURES)
-            }
-        }
+        synchronized(counterLock) { clear() }
+    }
+
+    private fun clear() {
+        store.removeProtected(KEY_DHIZUKU_FAILURES)
+        store.removeProtected(KEY_DHIZUKU_SUCCESSES)
     }
 }

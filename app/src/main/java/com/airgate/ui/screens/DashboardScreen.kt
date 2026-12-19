@@ -73,6 +73,7 @@ import com.airgate.ui.components.MasterActivationCard
 import com.airgate.ui.components.ModeLabel
 import com.airgate.ui.components.PendingAlarmBanner
 import com.airgate.ui.components.PinVerifyDialog
+import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.ShieldStatusCard
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,6 +91,7 @@ fun DashboardScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showClearStreakPinDialog by remember { mutableStateOf(false) }
+    var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     val pinUsable by remember { mutableStateOf(repository.isPinUsable()) }
     var notificationsGranted by remember { mutableStateOf(repository.areNotificationsAllowed()) }
     var bluetoothConnectGranted by remember { mutableStateOf(repository.isBluetoothConnectAllowed()) }
@@ -214,11 +216,23 @@ fun DashboardScreen(
                         )
                     }
                 },
+                onPauseRequested = { confirm -> pauseConfirm = confirm },
                 onConfigChange = { updated ->
                     val effective = repository.saveConfig(updated)
                     currentConfig = effective
                 }
             )
+
+            pauseConfirm?.let { confirm ->
+                PausePinDialog(
+                    repository = repository,
+                    onDismiss = { pauseConfirm = null },
+                    onVerified = {
+                        pauseConfirm = null
+                        confirm()
+                    }
+                )
+            }
 
             // Shield Status Overview Card
             ShieldStatusCard(shieldStatuses = shieldStatuses)

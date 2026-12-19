@@ -8,51 +8,140 @@
 
 package com.airgate.detector
 
-import android.content.ContextWrapper
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import android.telephony.TelephonyManager
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.InMemorySharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(AndroidJUnit4::class)
 class SystemSettingsDetectorTest {
 
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val listener = RecordingListener()
+    private val repository = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto())
+    private var clockOffsetMs = 0L
+
+    private fun detector() = SystemSettingsDetector(context, listener, repository) { clockOffsetMs }
+
+    private fun arm(armed: Boolean = true) {
+        repository.saveConfig(AppConfig(isEnabled = armed, dryRunMode = true, clockSkewToleranceMinutes = 5))
+    }
+
+    @Before
+    fun setUp() {
+        repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        arm()
+        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        shadowOf(telephony).setSimState(0, TelephonyManager.SIM_STATE_ABSENT)
+    }
+
+    private fun types() = listener.events.map { it.violationType }
+
     @Test
-    fun `settings poll does not read redacted settings or host-only USB state`() {
-        val listener = RecordingListener()
-        val detector = SystemSettingsDetector(
-            context = ContextWrapper(null),
-            listener = listener,
-            repository = SecurityStateRepository(InMemorySharedPreferences())
-        )
+    fun `a clean device raises nothing`() {
+        Settings.Global.putInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0)
+        Settings.Global.putInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0)
+
+        detector().checkSettingsState()
+
+        assertTrue(listener.events.isEmpty())
+    }
+
+    @Test
+    fun `usb debugging on is reported once while it stays on`() {
+        Settings.Global.putInt(context.contentResolver, Settings.Global.ADB_ENABLED, 1)
+        val detector = detector()
 
         detector.checkSettingsState()
+        detector.checkSettingsState()
+
+        assertEquals(listOf(ViolationType.ADB_ENABLED_FLIP), types())
+    }
+
+    @Test
+    fun `developer options on is reported`() {
+        Settings.Global.putInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1)
+
+        detector().checkSettingsState()
+
+        assertEquals(listOf(ViolationType.DEVELOPER_OPTIONS_TOGGLE), types())
+    }
+
+    @Test
+    fun `a sim card present at start is reported`() {
+        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        shadowOf(telephony).setSimState(0, TelephonyManager.SIM_STATE_READY)
+
+        detector().checkSettingsState()
+
+        assertEquals(listOf(ViolationType.SIM_STATE_CHANGED), types())
+    }
+
+    @Test
+    fun `a state already on while paused is reported after arming`() {
+        Settings.Global.putInt(context.contentResolver, Settings.Global.ADB_ENABLED, 1)
+        arm(armed = false)
+        val detector = detector()
+        detector.checkSettingsState()
+        assertTrue(listener.events.isEmpty())
+
+        arm()
+        detector.checkSettingsState()
+
+        assertEquals(listOf(ViolationType.ADB_ENABLED_FLIP), types())
+    }
+
+    @Test
+    fun `small clock changes add up to a breach`() {
+        val detector = detector()
+
+        repeat(3) {
+            clockOffsetMs += 2 * 60_000L
+            detector.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+        }
+
+        assertEquals(listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
+    }
+
+    @Test
+    fun `a clock change within tolerance raises nothing`() {
+        clockOffsetMs = 0L
+        val detector = detector()
+        clockOffsetMs = 4 * 60_000L
+        detector.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
 
         assertTrue(listener.events.isEmpty())
     }
 
     @Test
     fun `broadcast filter retains clock and sim monitoring`() {
-        val detector = SystemSettingsDetector(
-            context = ContextWrapper(null),
-            listener = RecordingListener(),
-            repository = SecurityStateRepository(InMemorySharedPreferences())
-        )
-        val filter = detector.getIntentFilter()
+        val filter = detector().getIntentFilter()
 
-        assertTrue(filter.hasAction(android.content.Intent.ACTION_TIME_CHANGED))
-        assertTrue(filter.hasAction(android.content.Intent.ACTION_TIMEZONE_CHANGED))
+        assertTrue(filter.hasAction(Intent.ACTION_TIME_CHANGED))
+        assertTrue(filter.hasAction(Intent.ACTION_TIMEZONE_CHANGED))
         assertTrue(filter.hasAction("android.intent.action.SIM_STATE_CHANGED"))
         assertEquals(3, filter.countActions())
     }
 
     private class RecordingListener : SignalListener {
-        val events = mutableListOf<com.airgate.domain.model.BreachEvent>()
+        val events = mutableListOf<BreachEvent>()
 
-        override fun onBreachDetected(event: com.airgate.domain.model.BreachEvent) {
+        override fun onBreachDetected(event: BreachEvent) {
             events += event
         }
     }

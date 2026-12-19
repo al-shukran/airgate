@@ -28,6 +28,7 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.engine.GraceWipeScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,6 +53,18 @@ class GraceWipeReceiverStorageTest {
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext<Context>()
+
+    /**
+     * The receiver works on a background thread that can outlive the test's
+     * assertions. Wait for it, or its late keystore writes leak into the next
+     * test class that shares the in-process fake keystore.
+     */
+    @After
+    fun awaitReceiverThreads() {
+        Thread.getAllStackTraces().keys
+            .filter { it.name == GraceWipeReceiver.THREAD_NAME }
+            .forEach { it.join(10_000) }
+    }
 
     @Before
     fun setUp() {
@@ -187,7 +200,8 @@ class GraceWipeReceiverStorageTest {
     }
 
     @Test
-    fun earlyFire_disabledConfig_doesNotRearm() {
+    fun earlyFire_pausedWatchdog_stillRearms() {
+        // Pausing does not stop a running countdown; only a PIN-verified disarm does.
         val repository = armCountdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
@@ -196,7 +210,7 @@ class GraceWipeReceiverStorageTest {
         receiveEarly(repository, scheduler, SystemClock.elapsedRealtime() + 60_000L)
         awaitSettled(repository, SecurityState.COUNTDOWN_WIPE)
 
-        assertEquals(emptyList<Long>(), scheduler.scheduleDelays)
+        assertEquals(1, scheduler.scheduleDelays.size)
     }
 
     @Test
@@ -237,14 +251,14 @@ class GraceWipeReceiverStorageTest {
     }
 
     @Test
-    fun disabledConfig_skipsTheWipeEvenWhenTheDeadlineHasElapsed() {
+    fun pausedWatchdog_stillExecutesAnElapsedCountdown() {
         val repository = armCountdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
 
         receive(repository, deadline = SystemClock.elapsedRealtime() - 1_000L)
 
-        awaitSettled(repository, SecurityState.COUNTDOWN_WIPE)
+        awaitSettled(repository, SecurityState.WIPING)
     }
 
     @Test

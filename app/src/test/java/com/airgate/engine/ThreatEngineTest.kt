@@ -1236,7 +1236,7 @@ class ThreatEngineTest {
     }
 
     @Test
-    fun `reconcilePendingWipe is a no-op when the watchdog is disabled`() {
+    fun `reconcilePendingWipe keeps a running countdown while the watchdog is paused`() {
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true, graceWindowSeconds = 60))
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         repository.setWipeDeadline(repository.getMonotonicNow() + 5_000L)
@@ -1245,8 +1245,60 @@ class ThreatEngineTest {
 
         engine.reconcilePendingWipe()
 
-        assertTrue(scheduler.scheduleDelays.isEmpty())
+        assertEquals(listOf(5_000L), scheduler.scheduleDelays)
         assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+    }
+
+    @Test
+    fun `log-only events do not use up the alert budget`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0, notificationsPerBreach = 1, wipeThreshold = 10))
+        repeat(3) {
+            threatEngine.processBreach(breach(ViolationType.BLUETOOTH_ACTIVITY, ResponseTier.LOG_ONLY))
+        }
+
+        threatEngine.processBreach(breach(ViolationType.BLUETOOTH_ACTIVITY, ResponseTier.ALARM_STREAK))
+
+        assertEquals("the first real alarm must still launch", 1, notifier.alarmLaunches)
+    }
+
+    @Test
+    fun `a refused wipe is retried once the device owner answers again`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
+        val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
+
+        engine.processStateTamperBreach("tamper")
+        assertEquals(SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+        assertTrue("a refused wipe must stay pending", repository.isWipeRetryPending())
+
+        // Still refused: the retry keeps the marker and does not relaunch the failure screen.
+        engine.retryRejectedWipe()
+        assertTrue(repository.isWipeRetryPending())
+        assertEquals(1, notifier.wipeFailures)
+
+        mockBinder.wipeAccepted = true
+        engine.retryRejectedWipe()
+
+        assertTrue(mockBinder.wipeCalled)
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertFalse(repository.isWipeRetryPending())
+    }
+
+    @Test
+    fun `a PIN-verified disarm drops a refused wipe`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0))
+        val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
+        val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
+        engine.executeWipeState()
+        assertTrue(repository.isWipeRetryPending())
+
+        engine.cancelPendingWipe()
+        mockBinder.wipeAccepted = true
+        mockBinder.wipeCalled = false
+        engine.retryRejectedWipe()
+
+        assertFalse(mockBinder.wipeCalled)
+        assertFalse(repository.isWipeRetryPending())
     }
 
     @Test

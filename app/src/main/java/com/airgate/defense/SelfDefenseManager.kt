@@ -57,7 +57,7 @@ open class SelfDefenseManager(
             }
             return false
         }
-        repository.resetDhizukuFailures()
+        repository.recordDhizukuSuccess()
         return true
     }
 
@@ -71,7 +71,12 @@ open class SelfDefenseManager(
             return false
         }
 
-        val currentHash = getPackageSignatureHash() ?: return false
+        // An unreadable signature cannot be told apart from a tampered one, so it
+        // fails closed exactly like a missing pin.
+        val currentHash = getPackageSignatureHash() ?: run {
+            threatEngine.processSelfDefenseBreach("App signature cannot be read")
+            return false
+        }
         if (!currentHash.equals(expectedSignatureHash, ignoreCase = true)) {
             threatEngine.processSelfDefenseBreach(
                 "App signature tamper detected",

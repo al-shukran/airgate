@@ -117,7 +117,7 @@ class SecurityStateRepository(
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)
     private val violationTracker = ViolationTracker(prefs, clock) { enforcementStateStore.getStreak() }
-    private val selfDefenseStateStore = SelfDefenseStateStore(prefs)
+    private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
 
     init {
         store.ensureManifest()
@@ -236,6 +236,7 @@ class SecurityStateRepository(
         clearPendingAlarm()
         violationTracker.reset()
         selfDefenseStateStore.reset()
+        enforcementStateStore.setWipeRetryPending(false)
     }
 
     // --- Acknowledged-pending-alarm marker ---
@@ -251,6 +252,10 @@ class SecurityStateRepository(
     fun setPendingAlarm(alarm: PendingAlarm) = enforcementStateStore.setPendingAlarm(alarm)
 
     fun clearPendingAlarm() = enforcementStateStore.clearPendingAlarm()
+
+    fun isWipeRetryPending(): Boolean = enforcementStateStore.isWipeRetryPending()
+
+    fun setWipeRetryPending(pending: Boolean) = enforcementStateStore.setWipeRetryPending(pending)
 
     // --- App config ---
 
@@ -363,5 +368,5 @@ class SecurityStateRepository(
 
     fun incrementDhizukuFailures(): Int = selfDefenseStateStore.incrementDhizukuFailures()
 
-    fun resetDhizukuFailures() = selfDefenseStateStore.resetDhizukuFailures()
+    fun recordDhizukuSuccess() = selfDefenseStateStore.recordDhizukuSuccess()
 }

@@ -80,14 +80,16 @@ class GraceWipeReceiverTest {
     ) = GraceWipeReceiver(schedulerProvider = { scheduler }, rearmLogger = logger.log)
 
     @Test
-    fun disabledConfig_skipsTheWipeEvenWhenTheDeadlineHasElapsed() {
+    fun pausedWatchdog_stillExecutesAnElapsedCountdown() {
+        // Pausing must not skip a wipe that is already counting down: only a
+        // PIN-verified disarm leaves COUNTDOWN_WIPE.
         val repository = countdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
 
         receiver().executeIfDeadlineReached(context, repository, deadline = 0L, now = 100_000L)
 
-        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
     }
 
     @Test
@@ -188,7 +190,7 @@ class GraceWipeReceiverTest {
     }
 
     @Test
-    fun disabledConfig_doesNotRearmOnEarlyFire() {
+    fun pausedWatchdog_stillRearmsAnEarlyFire() {
         val repository = countdownRepository()
         repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
@@ -198,8 +200,8 @@ class GraceWipeReceiverTest {
         receiverWith(scheduler, logger)
             .executeIfDeadlineReached(context, repository, deadline = 150_000L, now = 100_000L)
 
-        assertEquals(emptyList<Long>(), scheduler.scheduleDelays)
-        assertEquals(emptyList<Long>(), logger.rearmedMs)
+        assertEquals(listOf(50_000L), scheduler.scheduleDelays)
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
     }
 
     @Test

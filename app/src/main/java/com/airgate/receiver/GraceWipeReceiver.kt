@@ -48,6 +48,9 @@ open class GraceWipeReceiver(
         const val ACTION = "com.airgate.action.GRACE_WIPE"
         const val EXTRA_DEADLINE = "com.airgate.extra.WIPE_DEADLINE"
 
+        /** Name of the background thread that runs the deadline guard and the wipe. */
+        internal const val THREAD_NAME = "grace-wipe"
+
         /**
          * Whether the wipe must be skipped because its deadline has not elapsed.
          * The deadline and [nowMs] are both monotonic ([SystemClock.elapsedRealtime])
@@ -74,12 +77,12 @@ open class GraceWipeReceiver(
             } finally {
                 pendingResult.finish()
             }
-        }.start()
+        }.apply { name = THREAD_NAME }.start()
     }
 
     /**
      * Executes the scheduled wipe only when the countdown is genuinely over: the
-     * app is still armed, the state is still [SecurityState.COUNTDOWN_WIPE], and
+     * state is still [SecurityState.COUNTDOWN_WIPE] (paused or not), and
      * the deadline has elapsed on [now] (the monotonic clock). All comparisons
      * use [now], never the wall clock.
      *
@@ -94,11 +97,11 @@ open class GraceWipeReceiver(
         deadline: Long,
         now: Long
     ) {
-        // A scheduled wipe is only valid if the app is still armed, the countdown is
-        // still pending (owner never disarmed with the PIN), and the grace window has
-        // actually elapsed. Guards against stale alarms wiping after disarm/re-arm.
-        val config = repository.getConfig()
-        if (!config.isEnabled) return
+        // A scheduled wipe is only valid while the countdown is still pending (the
+        // owner never disarmed with the PIN) and the grace window has actually
+        // elapsed. Pausing the watchdog does not stop a running countdown: only a
+        // PIN-verified disarm leaves COUNTDOWN_WIPE, which also guards against
+        // stale alarms wiping after a disarm.
         if (repository.getSecurityState() != SecurityState.COUNTDOWN_WIPE) return
         if (shouldSkipWipe(deadline, now)) {
             if (!rearmRemainingDelay(context, deadline, now)) {
@@ -137,9 +140,10 @@ open class GraceWipeReceiver(
         repository: SecurityStateRepository,
         exactAlarmLost: Boolean = false
     ) {
-        val dhizukuManager = DhizukuManager(context.applicationContext)
-        val threatEngine = ThreatEngine(context.applicationContext, repository, dhizukuManager)
-        threatEngine.executeWipeState(graceElapsed = true, exactAlarmLost = exactAlarmLost)
+        DhizukuManager(context.applicationContext).use { dhizukuManager ->
+            val threatEngine = ThreatEngine(context.applicationContext, repository, dhizukuManager)
+            threatEngine.executeWipeState(graceElapsed = true, exactAlarmLost = exactAlarmLost)
+        }
     }
 
     /**

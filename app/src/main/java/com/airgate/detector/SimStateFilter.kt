@@ -28,3 +28,11 @@ private val SIM_PRESENT_STATES = setOf(
 
 internal fun isSimPresentState(simState: String?): Boolean =
     simState != null && simState in SIM_PRESENT_STATES
+
+// The same rule for TelephonyManager.getSimState(slot) values: a card is present
+// unless the slot reads UNKNOWN, ABSENT or NOT_READY.
+internal fun isSimPresentState(simState: Int): Boolean = simState !in setOf(
+    android.telephony.TelephonyManager.SIM_STATE_UNKNOWN,
+    android.telephony.TelephonyManager.SIM_STATE_ABSENT,
+    android.telephony.TelephonyManager.SIM_STATE_NOT_READY
+)

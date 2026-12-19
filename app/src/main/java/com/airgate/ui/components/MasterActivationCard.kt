@@ -53,6 +53,7 @@ fun MasterActivationCard(
     bluetoothConnectGranted: Boolean,
     exactAlarmGranted: Boolean,
     onEnableBlocked: () -> Unit,
+    onPauseRequested: (confirm: () -> Unit) -> Unit,
     onConfigChange: (AppConfig) -> Unit
 ) {
     ElevatedCard(
@@ -100,16 +101,21 @@ fun MasterActivationCard(
                             onEnableBlocked()
                             return@Switch
                         }
-                        onConfigChange(config.copy(isEnabled = isChecked))
+                        // Pausing lifts Airgate's own blocks and stops enforcement,
+                        // so it needs the Armed PIN: the caller runs [confirm]
+                        // only after the PIN is verified.
+                        if (!isChecked) {
+                            onPauseRequested {
+                                onConfigChange(config.copy(isEnabled = false))
+                                WatchdogDisarm.disarm(context)
+                            }
+                            return@Switch
+                        }
+                        onConfigChange(config.copy(isEnabled = true))
                         // The service always runs; flipping this only changes
                         // enforcement. Re-start it to re-arm the safety-net
-                        // alarm (schedule() no-ops while disabled), or cancel
-                        // the alarm and lift Airgate's own blocks when disabling.
-                        if (isChecked) {
-                            WatchdogService.startService(context)
-                        } else {
-                            WatchdogDisarm.disarm(context)
-                        }
+                        // alarm (schedule() no-ops while disabled).
+                        WatchdogService.startService(context)
                     },
                     modifier = Modifier.testTag("master_activation_switch"),
                     colors = SwitchDefaults.colors(

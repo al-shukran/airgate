@@ -163,8 +163,11 @@ class Phase6DefenseTest {
         repeat(2) { testDefenseManager.checkDeviceOwnerStatus() }
         assertEquals(2, repository.getDhizukuConsecutiveFailures())
 
+        // One answer is not recovery: the count clears after three answers in a row.
         flakyBinder.isGranted = true
         testDefenseManager.checkDeviceOwnerStatus()
+        assertEquals(2, repository.getDhizukuConsecutiveFailures())
+        repeat(2) { testDefenseManager.checkDeviceOwnerStatus() }
         assertEquals(0, repository.getDhizukuConsecutiveFailures())
         // Recovery before the threshold means no breach was ever raised.
         assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())

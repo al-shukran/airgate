@@ -55,6 +55,7 @@ internal class EnforcementStateStore(
         private const val KEY_PENDING_ALARM_DESCRIPTION = "pending_alarm_description"
         private const val KEY_PENDING_ALARM_TIMESTAMP = "pending_alarm_timestamp"
         private const val KEY_PENDING_ALARM_IS_COUNTDOWN = "pending_alarm_is_countdown"
+        private const val KEY_WIPE_RETRY_PENDING = "wipe_retry_pending"
 
         /**
          * Process-wide monitor serializing the streak's read-modify-write across
@@ -197,6 +198,20 @@ internal class EnforcementStateStore(
 
     fun setWipeDeadline(deadline: Long) {
         prefs.edit { putLong(KEY_WIPE_DEADLINE, deadline) }
+    }
+
+    /**
+     * True while a wipe the platform refused is waiting to run again. Protected,
+     * so deleting the marker from the preferences file reads as tampering.
+     */
+    fun isWipeRetryPending(): Boolean = store.protectedGetBoolean(KEY_WIPE_RETRY_PENDING, false)
+
+    fun setWipeRetryPending(pending: Boolean) {
+        if (pending) {
+            store.protectedPutBoolean(KEY_WIPE_RETRY_PENDING, true)
+        } else if (store.wasWritten(KEY_WIPE_RETRY_PENDING)) {
+            store.removeProtected(KEY_WIPE_RETRY_PENDING)
+        }
     }
 
     // --- Acknowledged-pending-alarm marker ---

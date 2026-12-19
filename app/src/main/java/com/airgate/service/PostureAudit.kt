@@ -58,6 +58,7 @@ class PostureAudit(
     fun checkTamperOnly(): Boolean {
         val stateTampered = processPendingStateTamper()
         val pinTampered = checkPinCredentialTamper()
+        retryRejectedWipe()
         return stateTampered || pinTampered
     }
 
@@ -72,6 +73,7 @@ class PostureAudit(
         //    flag would let the tamper silence itself. The response still
         //    respects the device-protection alarm toggle downstream.
         processPendingStateTamper()
+        retryRejectedWipe()
 
         if (!config.isEnabled) {
             return false
@@ -112,6 +114,16 @@ class PostureAudit(
 
     override fun onBreachDetected(event: BreachEvent) {
         threatEngine.processBreach(event)
+    }
+
+    /**
+     * Runs a refused wipe again once the Device Owner answers. Like the tamper
+     * checks it ignores the enabled flag: the wipe was already decided.
+     */
+    private fun retryRejectedWipe() {
+        if (!repository.isWipeRetryPending()) return
+        if (!dhizukuManager.isDhizukuAvailable()) return
+        threatEngine.retryRejectedWipe()
     }
 
     private fun processPendingStateTamper(): Boolean {

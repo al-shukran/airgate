@@ -64,6 +64,7 @@ class ArmingGateUiTest {
                 bluetoothConnectGranted = true,
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
+                onPauseRequested = {},
                 onConfigChange = { configChanged = true }
             )
         }
@@ -89,6 +90,7 @@ class ArmingGateUiTest {
                 bluetoothConnectGranted = false,
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
+                onPauseRequested = {},
                 onConfigChange = { configChanged = true }
             )
         }
@@ -114,6 +116,7 @@ class ArmingGateUiTest {
                 bluetoothConnectGranted = true,
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
+                onPauseRequested = {},
                 onConfigChange = { configChanged = true }
             )
         }
@@ -139,6 +142,7 @@ class ArmingGateUiTest {
                 bluetoothConnectGranted = true,
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
+                onPauseRequested = {},
                 onConfigChange = { configChanged = it }
             )
         }
@@ -164,6 +168,7 @@ class ArmingGateUiTest {
                 bluetoothConnectGranted = true,
                 exactAlarmGranted = false,
                 onEnableBlocked = { enableBlocked = true },
+                onPauseRequested = {},
                 onConfigChange = { configChanged = true }
             )
         }
@@ -201,6 +206,7 @@ class ArmingGateUiTest {
                 bluetoothConnectGranted = bluetoothConnectGranted,
                 exactAlarmGranted = exactAlarmGranted,
                 onEnableBlocked = {},
+                onPauseRequested = {},
                 onNotificationsBlocked = onNotificationsBlocked,
                 onBluetoothBlocked = onBluetoothBlocked,
                 onExactAlarmBlocked = onExactAlarmBlocked
@@ -348,5 +354,72 @@ class ArmingGateUiTest {
 
         assertTrue("the preset must be refused without exact-alarm access", exactAlarmBlocked)
         assertFalse("no config change may be committed when the preset is refused", configChanged)
+    }
+
+    @Test
+    fun dashboardSwitch_pausing_waitsForThePin() {
+        var configChanged: AppConfig? = null
+        var confirmPause: (() -> Unit)? = null
+
+        composeRule.setContent {
+            MasterActivationCard(
+                config = AppConfig(isEnabled = true),
+                context = context,
+                pinUsable = true,
+                notificationsGranted = true,
+                bluetoothConnectGranted = true,
+                exactAlarmGranted = true,
+                onEnableBlocked = {},
+                onPauseRequested = { confirmPause = it },
+                onConfigChange = { configChanged = it }
+            )
+        }
+
+        composeRule.onNodeWithTag("master_activation_switch").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue("pausing must ask for the PIN", confirmPause != null)
+        assertTrue("nothing may change before the PIN is verified", configChanged == null)
+
+        confirmPause!!.invoke()
+        assertFalse(configChanged!!.isEnabled)
+    }
+
+    @Test
+    fun settingsWatchdogToggle_pausing_waitsForThePin() {
+        var configChanged: AppConfig? = null
+        var confirmPause: (() -> Unit)? = null
+
+        composeRule.setContent {
+            MasterControlsCard(
+                config = AppConfig(isEnabled = true),
+                onConfigChange = { configChanged = it },
+                onConfigFlush = {},
+                context = context,
+                blockEnforcer = DevicePolicyEnforcer(context, DhizukuManager(context)),
+                dhizukuGranted = false,
+                blockStatus = "",
+                blockIsError = false,
+                onBlockStatusChange = { _, _ -> },
+                pinUsable = true,
+                notificationsGranted = true,
+                bluetoothConnectGranted = true,
+                exactAlarmGranted = true,
+                onEnableBlocked = {},
+                onPauseRequested = { confirmPause = it },
+                onNotificationsBlocked = {},
+                onBluetoothBlocked = {},
+                onExactAlarmBlocked = {}
+            )
+        }
+
+        composeRule.onNodeWithTag("enable_watchdog_switch").performClick()
+        composeRule.waitForIdle()
+
+        assertTrue("pausing must ask for the PIN", confirmPause != null)
+        assertTrue("nothing may change before the PIN is verified", configChanged == null)
+
+        confirmPause!!.invoke()
+        assertFalse(configChanged!!.isEnabled)
     }
 }
