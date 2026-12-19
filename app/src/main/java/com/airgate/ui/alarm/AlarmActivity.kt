@@ -103,6 +103,12 @@ class AlarmActivity : ComponentActivity() {
         })
 
         setContent {
+            // A wipe that fires (or is simulated) while this alarm is open leaves no wipe to
+            // cancel: close the alarm so the wipe screen takes over, as onCreate does.
+            val securityState by repository.securityStateFlow.collectAsState()
+            LaunchedEffect(securityState) {
+                if (securityState == SecurityState.WIPING) finish()
+            }
             AirgateTheme {
                 if (showPinDialog) {
                     PinVerifyDialog(

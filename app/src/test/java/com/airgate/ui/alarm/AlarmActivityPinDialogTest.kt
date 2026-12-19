@@ -29,6 +29,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -149,6 +150,24 @@ class AlarmActivityPinDialogTest {
             composeRule.onNodeWithText("Disarm & Dismiss Alarm").performClick()
             composeRule.onNodeWithText("Enter your Armed PIN to disarm and dismiss this alarm.").assertIsDisplayed()
             composeRule.onNodeWithText("Cancel Pending Wipe").assertDoesNotExist()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** A wipe that fires while the countdown alarm is open closes it: no wipe is left to cancel. */
+    @Test
+    fun wipeExecutedWhileTheCountdownIsShown_closesTheAlarm() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+        val controller = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = true)).setup()
+        try {
+            composeRule.onNodeWithText("Wipe Imminent").assertIsDisplayed()
+
+            setState(SecurityState.WIPING)
+            shadowOf(Looper.getMainLooper()).idle()
+            composeRule.waitForIdle()
+
+            assertTrue(controller.get().isFinishing)
         } finally {
             controller.pause().stop().destroy()
         }
