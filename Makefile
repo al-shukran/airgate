@@ -6,7 +6,7 @@ JAVA_HOME   ?= $(shell test -d "/Applications/Android Studio.app/Contents/jbr/Co
 SDK         ?= $(or $(shell sed -n 's/^sdk\.dir=//p' local.properties 2>/dev/null),$(ANDROID_HOME))
 ADB         ?= $(SDK)/platform-tools/adb
 EMULATOR    ?= $(SDK)/emulator/emulator
-BUILD_TOOLS ?= $(shell ls -d "$(SDK)"/build-tools/* 2>/dev/null | sort -V | tail -1)
+BUILD_TOOLS ?= $(SDK)/build-tools/$(shell sed -n 's/^build-tools;\([^ ]*\) .*/\1/p' tools/sdk-packages.lock | head -1)
 AAPT        ?= $(BUILD_TOOLS)/aapt
 APKSIGNER   ?= $(BUILD_TOOLS)/apksigner
 AVD         ?= s4_dev
