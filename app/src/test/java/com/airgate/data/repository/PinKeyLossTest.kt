@@ -68,6 +68,20 @@ class PinKeyLossTest {
     }
 
     @Test
+    fun `an upgrade never overwrites a PIN changed since its check`() {
+        val repository = repository()
+        val old = ByteArray(32) { 1 }
+        repository.savePin(old, ByteArray(16), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        val changed = ByteArray(32) { 2 }
+        repository.savePin(changed, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+
+        assertFalse(
+            repository.replacePinIfUnchanged(old, ByteArray(32) { 3 }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        )
+        assertTrue(repository.getPinData()!!.hash.contentEquals(changed))
+    }
+
+    @Test
     fun `setting a PIN creates the key, a check never does`() {
         var created = 0
         val manager = PinManager(keyedMac = { it }, ensureKey = { created++ })

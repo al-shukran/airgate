@@ -62,7 +62,12 @@ class PinManager(
 
         private fun keyStore(): KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-        /** Creates the keystore PIN key unless it exists. Only a PIN being set calls this. */
+        /**
+         * Creates the keystore PIN key unless it exists. Only a PIN being set
+         * calls this. Synchronized: two first uses must not each create a key
+         * and leave a record hashed under the replaced one.
+         */
+        @Synchronized
         fun ensurePinKey() {
             if (keyStore().containsAlias(PIN_KEY_ALIAS)) return
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {

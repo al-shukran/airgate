@@ -139,9 +139,10 @@ internal fun upgradePinRecord(
         val salt = pinManager.generateSalt()
         val hash = pinManager.hashNewPin(typedPin, salt)
         val checked = pinManager.verifyPin(typedPin, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
-        val unchanged = repository.getPinData()?.hash?.contentEquals(decision.expectedHash) == true
-        if (checked && unchanged) {
-            repository.savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        if (checked) {
+            repository.replacePinIfUnchanged(
+                decision.expectedHash, hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM
+            )
         }
     }
 }

@@ -62,6 +62,9 @@ class SecurityStateRepository(
 
     companion object {
         private const val PREFS_NAME = "airgate_secure_prefs"
+
+        /** Serializes every PIN record write across repository instances. */
+        private val pinWriteLock = Any()
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
         /** Longest stretch of monotonic time a reboot can lose while no countdown is pending. */
@@ -159,7 +162,23 @@ class SecurityStateRepository(
      *   any) remains usable.
      */
     fun savePin(pinHash: ByteArray, salt: ByteArray, iterations: Int, algorithm: String): Boolean =
-        pinStore.savePin(pinHash, salt, iterations, algorithm)
+        synchronized(pinWriteLock) { pinStore.savePin(pinHash, salt, iterations, algorithm) }
+
+    /**
+     * Saves the PIN record only while the stored hash is still [expectedHash]
+     * (one step under the lock every PIN save takes), so an upgrade of an old
+     * record never overwrites a PIN changed meanwhile.
+     */
+    fun replacePinIfUnchanged(
+        expectedHash: ByteArray,
+        pinHash: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        algorithm: String
+    ): Boolean = synchronized(pinWriteLock) {
+        getPinData()?.hash?.contentEquals(expectedHash) == true &&
+            pinStore.savePin(pinHash, salt, iterations, algorithm)
+    }
 
     fun getPinData(): PinData? = pinStore.getPinData()
 
