@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +74,9 @@ fun MasterControlsCard(
     // second toggle from re-entering while an enforcement is in flight.
     val enforceScope = rememberCoroutineScope()
     var enforceBusy by remember { mutableStateOf(false) }
+    // The config can change while an enforcement is in flight (e.g. a pause), so
+    // the result is merged into the config as it is at commit time.
+    val latestConfig by rememberUpdatedState(config)
 
     SettingsCard(title = "MASTER PREFERENCES") {
         SettingToggleRow(
@@ -184,7 +188,7 @@ fun MasterControlsCard(
             if (enforceBusy) return
             enforceBusy = true
             enforceScope.launch {
-                val target = config.copy(blockDebuggingFeatures = enabled)
+                val target = latestConfig.copy(blockDebuggingFeatures = enabled)
                 val ok = withContext(Dispatchers.Default) {
                     runCatching {
                         val results = blockEnforcer.enforceAllPolicies(target)
@@ -195,8 +199,15 @@ fun MasterControlsCard(
                         verified && writesOk
                     }.getOrDefault(false)
                 }
+                // A pause during the enforcement lifted Airgate's own blocks, which
+                // the enforcement may have set again from its older config.
+                if (target.isEnabled && !latestConfig.isEnabled) {
+                    withContext(Dispatchers.Default) {
+                        runCatching { blockEnforcer.applySelfProtection(blocked = false) }
+                    }
+                }
                 if (ok) {
-                    onConfigChange(target)
+                    onConfigChange(latestConfig.copy(blockDebuggingFeatures = enabled))
                     onBlockStatusChange(
                         if (enabled) "ADB blocked and verified." else "ADB enabled — recovery available.",
                         false
@@ -220,6 +231,9 @@ fun MasterControlsCard(
             checked = config.blockDebuggingFeatures,
             testTag = "block_debugging_switch",
             onCheckedChange = { enabled ->
+                // Ignore taps during an enforcement: no PIN is asked for an
+                // action that could not run.
+                if (enforceBusy) return@SettingToggleRow
                 // Lifting the block weakens an armed watchdog, so it needs the
                 // Armed PIN, like pausing; the config is untouched until then.
                 if (!enabled && config.isEnabled) {

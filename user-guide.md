@@ -155,7 +155,7 @@ These sliders tune how trigger-happy the app is. Defaults are shown in parenthes
 
 ## 7. Change the Armed PIN
 
-From Settings, open **Manage / Reset Armed PIN** to replace your PIN. The old PIN stops working immediately. There is no recovery if you forget it, so store it somewhere safe before changing (the same place you store the wallet's paper seed, ideally).
+From Settings, open **Manage / Reset Armed PIN** to replace your PIN. **Update PIN** asks for the current PIN first. The old PIN stops working immediately. There is no recovery if you forget it, so store it somewhere safe before changing (the same place you store the wallet's paper seed, ideally).
 
 <img src="art/screens/mockups/pin-change-light.png" alt="Change Armed PIN" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
 

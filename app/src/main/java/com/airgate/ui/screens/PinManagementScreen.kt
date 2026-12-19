@@ -61,7 +61,10 @@ import com.airgate.ui.components.BackNavigationTopAppBar
 import com.airgate.ui.components.ErrorText
 import com.airgate.ui.components.HeroIconBadge
 import com.airgate.ui.components.InfoIconRow
+import com.airgate.ui.components.PinGateDecision
+import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PrimaryActionButton
+import com.airgate.ui.components.resolvePinGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,6 +81,60 @@ fun PinManagementScreen(
     var successMessage by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var verifyingCurrentPin by remember { mutableStateOf(false) }
+
+    fun saveNewPin() {
+        // PBKDF2 (120k rounds) takes ~100-300ms; never block the UI thread.
+        val newPin = newPinText
+        val pinManager = PinManager()
+        isSubmitting = true
+        scope.launch {
+            val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
+            val hash = withContext(Dispatchers.Default) { pinManager.hashPin(newPin, salt) }
+            // Re-derive the hash from the typed PIN and confirm it matches
+            // before anything is persisted: never commit a credential that
+            // cannot verify the PIN it is meant to represent.
+            val saved = withContext(Dispatchers.Default) {
+                pinManager.verifyPin(
+                    newPin,
+                    salt,
+                    hash,
+                    PinManager.DEFAULT_ITERATIONS,
+                    PinManager.DEFAULT_ALGORITHM
+                )
+            } && repository.savePin(
+                hash,
+                salt,
+                PinManager.DEFAULT_ITERATIONS,
+                PinManager.DEFAULT_ALGORITHM
+            )
+
+            isSubmitting = false
+            if (saved) {
+                newPinText = ""
+                confirmPinText = ""
+                errorMessage = ""
+                successMessage = "PIN updated successfully"
+            } else {
+                errorMessage = "Could not save PIN. Please try again."
+                successMessage = ""
+            }
+        }
+    }
+
+    if (verifyingCurrentPin) {
+        PinVerifyDialog(
+            repository = repository,
+            title = "Current PIN",
+            description = "Enter your current Armed PIN to replace it.",
+            confirmLabel = "Replace",
+            onDismiss = { verifyingCurrentPin = false },
+            onVerified = {
+                verifyingCurrentPin = false
+                saveNewPin()
+            }
+        )
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -206,41 +263,12 @@ fun PinManagementScreen(
                         errorMessage = "PINs do not match."
                         successMessage = ""
                     } else {
-                        // PBKDF2 (120k rounds) takes ~100-300ms; never block the UI thread.
-                        val newPin = newPinText
-                        val pinManager = PinManager()
-                        isSubmitting = true
-                        scope.launch {
-                            val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-                            val hash = withContext(Dispatchers.Default) { pinManager.hashPin(newPin, salt) }
-                            // Re-derive the hash from the typed PIN and confirm it matches
-                            // before anything is persisted: never commit a credential that
-                            // cannot verify the PIN it is meant to represent.
-                            val saved = withContext(Dispatchers.Default) {
-                                pinManager.verifyPin(
-                                    newPin,
-                                    salt,
-                                    hash,
-                                    PinManager.DEFAULT_ITERATIONS,
-                                    PinManager.DEFAULT_ALGORITHM
-                                )
-                            } && repository.savePin(
-                                hash,
-                                salt,
-                                PinManager.DEFAULT_ITERATIONS,
-                                PinManager.DEFAULT_ALGORITHM
-                            )
-
-                            isSubmitting = false
-                            if (saved) {
-                                newPinText = ""
-                                confirmPinText = ""
-                                errorMessage = ""
-                                successMessage = "PIN updated successfully"
-                            } else {
-                                errorMessage = "Could not save PIN. Please try again."
-                                successMessage = ""
-                            }
+                        // Replacing a PIN needs the current one, so an unlocked
+                        // screen cannot be used to take over every PIN gate.
+                        if (resolvePinGate(repository) is PinGateDecision.NoPinConfigured) {
+                            saveNewPin()
+                        } else {
+                            verifyingCurrentPin = true
                         }
                     }
                 },

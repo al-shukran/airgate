@@ -20,6 +20,7 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -36,6 +37,7 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -103,6 +105,40 @@ class ReviewFollowUpUiTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Pause Protection").assertExists()
+        assertTrue(repository.getConfig().isEnabled)
+    }
+
+    @Test
+    fun turningTheDebugBlockOffWhileArmed_needsTheCorrectPin() {
+        val repository = repository()
+        composeRule.setContent {
+            SettingsScreen(
+                repository = repository,
+                onNavigateToPinManagement = {},
+                onBack = {},
+                useSystemColors = false,
+                onUseSystemColorsChange = {}
+            )
+        }
+        fun dialogs() = composeRule.onAllNodesWithText("Allow Debugging").fetchSemanticsNodes().size
+        fun open() = composeRule.onNodeWithTag("block_debugging_switch").performScrollTo().performClick()
+
+        open()
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, dialogs())
+
+        open()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("000000")
+        composeRule.onNodeWithText("Allow").performClick()
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithText("Incorrect PIN", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(1, dialogs())
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("246810")
+        composeRule.onNodeWithText("Allow").performClick()
+        composeRule.waitUntil(15_000) { dialogs() == 0 }
         assertTrue(repository.getConfig().isEnabled)
     }
 
