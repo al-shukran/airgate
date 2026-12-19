@@ -62,6 +62,9 @@ class AlarmActivity : ComponentActivity() {
     private lateinit var repository: SecurityStateRepository
     private lateinit var threatEngine: ThreatEngine
     private var showPinDialog by mutableStateOf(false)
+    private var breachCategory by mutableStateOf("SECURITY BREACH")
+    private var breachDescription by mutableStateOf("Unauthorized activity detected")
+    private var isCountdown by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,10 +92,7 @@ class AlarmActivity : ComponentActivity() {
             return
         }
 
-        val breachCategory = intent.getStringExtra("breach_category") ?: "SECURITY BREACH"
-
-        val breachDescription = intent.getStringExtra("breach_description") ?: "Unauthorized activity detected"
-        val isCountdown = intent.getBooleanExtra("is_countdown", false)
+        showAlarm(intent)
 
         startAlarmAudioAndVibration()
 
@@ -103,13 +103,24 @@ class AlarmActivity : ComponentActivity() {
         })
 
         setContent {
+            // A wipe that fires (or is simulated) while this alarm is open leaves no wipe to
+            // cancel: close the alarm so the wipe screen takes over, as onCreate does.
+            val securityState by repository.securityStateFlow.collectAsState()
+            LaunchedEffect(securityState) {
+                if (securityState == SecurityState.WIPING) finish()
+            }
             AirgateTheme {
                 if (showPinDialog) {
                     PinVerifyDialog(
                         repository = repository,
-                        title = "Disarm & Dismiss Alarm",
-                        description = "Enter your Armed PIN to cancel the pending wipe and dismiss this alarm.",
-                        confirmLabel = "Disarm",
+                        // Only a countdown alarm has a scheduled wipe; a plain alarm's
+                        // dialog must not promise to cancel one (issue #1).
+                        title = if (isCountdown) "Cancel Pending Wipe" else "Disarm & Dismiss Alarm",
+                        description = if (isCountdown)
+                            "Enter your Armed PIN to cancel the pending wipe and dismiss this alarm."
+                        else
+                            "Enter your Armed PIN to disarm and dismiss this alarm.",
+                        confirmLabel = if (isCountdown) "Cancel Wipe" else "Disarm",
                         onDismiss = { showPinDialog = false },
                         onVerified = {
                             showPinDialog = false
@@ -135,6 +146,27 @@ class AlarmActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * AlarmNotifier launches with CLEAR_TOP | SINGLE_TOP, so a countdown or a later breach
+     * that fires while this alarm is on screen arrives here, not in onCreate.
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        showAlarm(intent)
+    }
+
+    private fun showAlarm(intent: Intent) {
+        // The countdown intent names no breach: keep the one already shown.
+        intent.getStringExtra("breach_category")?.let { breachCategory = it }
+        intent.getStringExtra("breach_description")?.let { breachDescription = it }
+        // A plain alarm must not hide a running countdown: an ALARM-tier breach during
+        // the countdown launches with is_countdown=false, so the stored state decides
+        // too. A refused wipe (WIPE FAILED) leaves no wipe pending and shows as plain.
+        isCountdown = intent.getBooleanExtra("is_countdown", false) ||
+            repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE
     }
 
     override fun onDestroy() {

@@ -346,6 +346,9 @@ class ThreatEngine(
      * PIN. It is informational — it never gates the wipe, which fires on schedule.
      */
     private fun raisePendingAlarm(category: String, description: String, isCountdown: Boolean = false) {
+        // A plain alarm must not replace a running countdown's marker: the dashboard would
+        // drop the wipe warning, and its PIN path would acknowledge without cancelling the wipe.
+        if (!isCountdown && repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE) return
         repository.setPendingAlarm(
             PendingAlarm(
                 category = category,
