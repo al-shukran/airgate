@@ -28,11 +28,13 @@ class SignaturePinLimitDocTest {
         val limits = doc("SECURITY.md").substringAfter("## Design limits", "").substringBefore("\n## ")
         assertTrue("SECURITY.md must have a Design limits section", limits.isNotBlank())
         assertTrue(limits.contains("EXPECTED_SIGNATURE_HASH"))
-        assertTrue(limits.contains("re-signed"))
+        assertTrue(limits.contains("can change the constant to match a new signing key"))
+        assertTrue(limits.contains("cannot detect a modified, re-signed build"))
     }
 
     @Test
-    fun `the user guide points to the limit`() {
+    fun `the user guide and README point to the limit`() {
         assertTrue(doc("user-guide.md").contains("see \"Design limits\" in `SECURITY.md`"))
+        assertTrue(doc("README.md").contains("documented design limit (see `SECURITY.md`)"))
     }
 }
