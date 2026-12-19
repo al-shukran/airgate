@@ -16,20 +16,72 @@
 
 package com.airgate.data.crypto
 
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+/**
+ * Derives and checks Armed PIN hashes.
+ *
+ * A PIN set by this version is first keyed with HMAC-SHA256 under a key held
+ * in the Android Keystore ([keyedMac]), then run through PBKDF2 with
+ * [CURRENT_ITERATIONS]. The keyed step binds the hash to this device's
+ * keystore: a copy of the stored record cannot be guessed offline, every guess
+ * needs the device. The key has no user-authentication requirement, so the PIN
+ * still verifies on the alarm screen over the lock screen.
+ *
+ * Records written by earlier versions ([DEFAULT_ALGORITHM], fewer iterations)
+ * still verify with the parameters stored with them; [needsUpgrade] tells the
+ * caller to re-hash such a record after a successful verification.
+ */
 class PinManager(
     private val iterations: Int = DEFAULT_ITERATIONS,
-    private val keyLengthBits: Int = DEFAULT_KEY_LENGTH_BITS
+    private val keyLengthBits: Int = DEFAULT_KEY_LENGTH_BITS,
+    private val keyedMac: (ByteArray) -> ByteArray = ::keystorePinMac
 ) {
     companion object {
+        /** Plain PBKDF2, as stored by earlier versions. */
         const val DEFAULT_ALGORITHM = "PBKDF2WithHmacSHA256"
+        /** PBKDF2 over the PIN keyed by the device's keystore PIN key. */
+        const val KEYED_ALGORITHM = "KeystoreHmacSHA256+PBKDF2WithHmacSHA256"
         const val DEFAULT_ITERATIONS = 120_000
+        /** PBKDF2 rounds for a PIN set or upgraded by this version. */
+        const val CURRENT_ITERATIONS = 600_000
         const val DEFAULT_KEY_LENGTH_BITS = 256
         private const val SALT_LENGTH_BYTES = 16
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val PIN_KEY_ALIAS = "AirgatePinKey"
+
+        /**
+         * HMAC-SHA256 of [data] under the keystore PIN key, created on first
+         * use. The key never leaves the keystore and needs no user
+         * authentication.
+         */
+        fun keystorePinMac(data: ByteArray): ByteArray {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (!keyStore.containsAlias(PIN_KEY_ALIAS)) {
+                KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {
+                    init(KeyGenParameterSpec.Builder(PIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
+                    generateKey()
+                }
+            }
+            val key = (keyStore.getEntry(PIN_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
+            return Mac.getInstance("HmacSHA256").run {
+                init(key)
+                doFinal(data)
+            }
+        }
+
+        /** True when a record with these parameters should be re-hashed with the current ones. */
+        fun needsUpgrade(iterations: Int, algorithm: String): Boolean =
+            algorithm != KEYED_ALGORITHM || iterations < CURRENT_ITERATIONS
     }
 
     fun generateSalt(): ByteArray {
@@ -46,17 +98,31 @@ class PinManager(
         algorithm: String = DEFAULT_ALGORITHM
     ): ByteArray {
         require(pin.length >= 6) { "PIN must be at least 6 digits/characters" }
-        val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, keyLengthBits)
+        val (password, pbkdf2) = if (algorithm == KEYED_ALGORITHM) {
+            val keyed = keyedMac(pin.toByteArray(Charsets.UTF_8))
+            Base64.getEncoder().encodeToString(keyed).toCharArray() to DEFAULT_ALGORITHM
+        } else {
+            pin.toCharArray() to algorithm
+        }
+        val spec = PBEKeySpec(password, salt, iterations, keyLengthBits)
         try {
-            val factory = SecretKeyFactory.getInstance(algorithm)
+            val factory = SecretKeyFactory.getInstance(pbkdf2)
             return factory.generateSecret(spec).encoded
         } finally {
             // The derived key material is held in memory; clearing the PBEKeySpec
             // also wipes its internal key copy.
             spec.clearPassword()
+            password.fill(0.toChar())
         }
     }
 
+    /** Hashes a PIN being set now with the current parameters ([KEYED_ALGORITHM], [CURRENT_ITERATIONS]). */
+    fun hashNewPin(pin: String, salt: ByteArray): ByteArray = hashPin(pin, salt, CURRENT_ITERATIONS, KEYED_ALGORITHM)
+
+    /**
+     * True when [pin] matches. A keyed record whose keystore PIN key cannot be
+     * used does not match (it never throws).
+     */
     fun verifyPin(
         pin: String,
         salt: ByteArray,
@@ -65,7 +131,7 @@ class PinManager(
         algorithm: String = DEFAULT_ALGORITHM
     ): Boolean {
         if (pin.length < 6) return false
-        val computedHash = hashPin(pin, salt, iterations, algorithm)
+        val computedHash = runCatching { hashPin(pin, salt, iterations, algorithm) }.getOrNull() ?: return false
         return MessageDigest.isEqual(computedHash, expectedHash)
     }
 }

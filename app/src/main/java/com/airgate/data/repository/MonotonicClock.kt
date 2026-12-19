@@ -49,12 +49,22 @@ import androidx.core.content.edit
  * Time between the last persisted anchor and a power-off is not seen; callers
  * bound it with [checkpoint].
  *
+ * With a [store] (always in the app), the three values are kept as one
+ * protected record ([KEY_SEALED]: encrypted, MACed, recorded in the store's
+ * manifest), so an edit of the preferences file cannot move the timeline to
+ * shorten a PIN lockout or stretch a wipe countdown. An edited or deleted
+ * record latches the store's tamper flag and is not used: the timeline then
+ * continues from this process's own reading, or from boot. Installs from
+ * before the record keep their plain values until the next persist moves them
+ * into it.
+ *
  * The time sources are injectable so pure-JVM tests can simulate time passing
  * and a reboot by swapping in controllable providers.
  */
 internal class MonotonicClock(
     private val prefs: SharedPreferences,
     private val bootCountProvider: () -> Int? = { null },
+    private val store: ProtectedPrefsStore? = null,
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
 
@@ -62,6 +72,7 @@ internal class MonotonicClock(
         const val KEY_ANCHOR = "monotonic_clock_anchor"
         const val KEY_ANCHOR_ELAPSED = "monotonic_clock_anchor_elapsed"
         const val KEY_ANCHOR_BOOT = "monotonic_clock_anchor_boot"
+        const val KEY_SEALED = "monotonic_clock_anchor_sealed"
         const val NO_BOOT = -1
 
         /**
@@ -110,11 +121,53 @@ internal class MonotonicClock(
         anchor = reading
         anchorElapsed = elapsed
         lastPersistElapsed = elapsed
+        val boot = bootCountProvider() ?: NO_BOOT
+        if (store != null && store.protectedPutString(KEY_SEALED, "$reading|$elapsed|$boot")) {
+            prefs.edit {
+                remove(KEY_ANCHOR)
+                remove(KEY_ANCHOR_ELAPSED)
+                remove(KEY_ANCHOR_BOOT)
+            }
+            return
+        }
+        // No store, or the protected write was refused (the store latched it):
+        // plain values only count while no sealed record was ever written.
         prefs.edit {
             putLong(KEY_ANCHOR, reading)
             putLong(KEY_ANCHOR_ELAPSED, elapsed)
-            putInt(KEY_ANCHOR_BOOT, bootCountProvider() ?: NO_BOOT)
+            putInt(KEY_ANCHOR_BOOT, boot)
         }
+    }
+
+    /** The persisted (anchor, elapsed, boot) values. */
+    private data class Persisted(val anchor: Long, val elapsed: Long, val boot: Int)
+
+    // The last sealed record read and its values, so a reading decrypts only
+    // after the record changed.
+    private var sealedRaw: String? = null
+    private var sealedValues: Persisted? = null
+
+    private fun persisted(): Persisted {
+        if (store == null || !(prefs.contains(KEY_SEALED) || store.wasWritten(KEY_SEALED))) {
+            return Persisted(
+                runCatching { prefs.getLong(KEY_ANCHOR, 0L) }.getOrDefault(0L),
+                runCatching { prefs.getLong(KEY_ANCHOR_ELAPSED, 0L) }.getOrDefault(0L),
+                runCatching { prefs.getInt(KEY_ANCHOR_BOOT, NO_BOOT) }.getOrDefault(NO_BOOT)
+            )
+        }
+        val raw = runCatching { prefs.getString(KEY_SEALED, null) }.getOrNull()
+        if (raw != null && raw == sealedRaw) sealedValues?.let { return it }
+        // An unreadable or deleted record latches tamper in the store and is
+        // not trusted: nothing persisted is adopted.
+        val values = store.readProtectedValueOrNull(KEY_SEALED)?.split('|')?.takeIf { it.size == 3 }?.let { parts ->
+            val a = parts[0].toLongOrNull()
+            val e = parts[1].toLongOrNull()
+            val b = parts[2].toIntOrNull()
+            if (a == null || e == null || b == null) null else Persisted(a, e, b)
+        } ?: Persisted(0L, 0L, NO_BOOT)
+        sealedRaw = raw
+        sealedValues = values
+        return values
     }
 
     /**
@@ -133,14 +186,14 @@ internal class MonotonicClock(
         var effAnchor = anchor
         var effElapsed = anchorElapsed
         var adopted = false
-        val persistedAnchor = prefs.getLong(KEY_ANCHOR, 0L)
-        if (persistedAnchor > effAnchor) {
-            effAnchor = persistedAnchor
-            effElapsed = prefs.getLong(KEY_ANCHOR_ELAPSED, 0L)
+        val persisted = persisted()
+        if (persisted.anchor > effAnchor) {
+            effAnchor = persisted.anchor
+            effElapsed = persisted.elapsed
             adopted = true
         }
         val elapsed = elapsedRealtimeProvider()
-        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed)) {
+        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed, persisted.boot)) {
             write(effAnchor, 0L)
             effElapsed = 0L
         }
@@ -150,9 +203,8 @@ internal class MonotonicClock(
         (effAnchor + (elapsed - effElapsed)) to elapsed
     }
 
-    private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long): Boolean {
+    private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long, persistedBoot: Int): Boolean {
         if (elapsed < persistedElapsed) return true
-        val persistedBoot = runCatching { prefs.getInt(KEY_ANCHOR_BOOT, NO_BOOT) }.getOrDefault(NO_BOOT)
         val currentBoot = bootCountProvider() ?: return false
         return persistedBoot != NO_BOOT && persistedBoot != currentBoot
     }

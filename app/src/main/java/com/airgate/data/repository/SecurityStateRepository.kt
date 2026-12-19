@@ -112,7 +112,7 @@ class SecurityStateRepository(
     }
 
     private val store = ProtectedPrefsStore(prefs, crypto)
-    private val clock = MonotonicClock(prefs, bootCountProvider, elapsedRealtimeProvider)
+    private val clock = MonotonicClock(prefs, bootCountProvider, store, elapsedRealtimeProvider)
     private val pinStore = PinStore(prefs, store, clock)
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)

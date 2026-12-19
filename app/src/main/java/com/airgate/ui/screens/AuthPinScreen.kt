@@ -55,6 +55,7 @@ import com.airgate.ui.components.HeroIconBadge
 import com.airgate.ui.components.InfoIconRow
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.decideAuthPinSubmit
+import com.airgate.ui.components.upgradePinRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -200,7 +201,7 @@ fun AuthPinScreen(
 
             if (inSetupMode) {
                 InfoIconRow(
-                    text = "Stored as a PBKDF2-HMAC-SHA256 hash (120,000 rounds). Not recoverable — remember it."
+                    text = "Keyed by this phone's keystore, then stored as a PBKDF2-HMAC-SHA256 hash (600,000 rounds). Not recoverable — remember it."
                 )
             }
 
@@ -220,12 +221,12 @@ fun AuthPinScreen(
                         } else if (pinText != confirmPinText) {
                             errorMessage = "PINs do not match."
                         } else {
-                            // PBKDF2 (120k rounds) takes ~100-300ms; never block the UI thread.
+                            // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
                             val newPin = pinText
                             isSubmitting = true
                             scope.launch {
                                 val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-                                val hash = withContext(Dispatchers.Default) { pinManager.hashPin(newPin, salt) }
+                                val hash = withContext(Dispatchers.Default) { pinManager.hashNewPin(newPin, salt) }
                                 // Re-derive the hash from the typed PIN and confirm it matches
                                 // before anything is persisted: never commit a credential that
                                 // cannot verify the PIN it is meant to represent.
@@ -234,14 +235,14 @@ fun AuthPinScreen(
                                         newPin,
                                         salt,
                                         hash,
-                                        PinManager.DEFAULT_ITERATIONS,
-                                        PinManager.DEFAULT_ALGORITHM
+                                        PinManager.CURRENT_ITERATIONS,
+                                        PinManager.KEYED_ALGORITHM
                                     )
                                 } && repository.savePin(
                                     hash,
                                     salt,
-                                    PinManager.DEFAULT_ITERATIONS,
-                                    PinManager.DEFAULT_ALGORITHM
+                                    PinManager.CURRENT_ITERATIONS,
+                                    PinManager.KEYED_ALGORITHM
                                 )
                                 isSubmitting = false
                                 if (saved) {
@@ -270,9 +271,11 @@ fun AuthPinScreen(
                         val pinToVerify = pinText
                         isSubmitting = true
                         scope.launch {
-                            // PBKDF2 (120k rounds) takes ~100-300ms; never block the UI thread.
+                            // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
                             val outcome = withContext(Dispatchers.Default) {
-                                decideAuthPinSubmit(repository, pinManager::verifyPin, pinToVerify)
+                                decideAuthPinSubmit(repository, pinManager::verifyPin, pinToVerify) {
+                                    upgradePinRecord(repository, pinManager, pinToVerify, it)
+                                }
                             }
                             isSubmitting = false
                             when (outcome) {

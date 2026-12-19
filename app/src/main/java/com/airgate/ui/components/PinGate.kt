@@ -16,6 +16,7 @@
 
 package com.airgate.ui.components
 
+import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 
 /**
@@ -102,16 +103,45 @@ internal sealed class AuthPinSubmitDecision {
 internal fun decideAuthPinSubmit(
     repository: SecurityStateRepository,
     verifyPin: (String, ByteArray, ByteArray, Int, String) -> Boolean,
-    typedPin: String
+    typedPin: String,
+    onVerified: (PinGateDecision.Verify) -> Unit = {}
 ): AuthPinSubmitDecision {
     return when (val decision = resolvePinGate(repository)) {
         is PinGateDecision.NoPinConfigured -> AuthPinSubmitDecision.NoPinConfigured
         is PinGateDecision.PinUnreadable -> AuthPinSubmitDecision.PinUnreadable
         is PinGateDecision.Verify ->
             if (verifyPin(typedPin, decision.salt, decision.expectedHash, decision.iterations, decision.algorithm)) {
+                onVerified(decision)
                 AuthPinSubmitDecision.Unlock
             } else {
                 AuthPinSubmitDecision.IncorrectPin
             }
+    }
+}
+
+/**
+ * Run after [typedPin] verified against [decision]: a record written with
+ * older parameters (plain PBKDF2, fewer rounds) is re-hashed with the current
+ * ones ([PinManager.hashNewPin]). The new hash is checked against the typed PIN
+ * before it is saved, the save is one atomic write, and nothing is saved when
+ * the stored record changed since [decision] was read. Any failure keeps the
+ * old record, so the upgrade never locks the owner out. Runs PBKDF2: call it
+ * off the main thread.
+ */
+internal fun upgradePinRecord(
+    repository: SecurityStateRepository,
+    pinManager: PinManager,
+    typedPin: String,
+    decision: PinGateDecision.Verify
+) {
+    if (!PinManager.needsUpgrade(decision.iterations, decision.algorithm)) return
+    runCatching {
+        val salt = pinManager.generateSalt()
+        val hash = pinManager.hashNewPin(typedPin, salt)
+        val checked = pinManager.verifyPin(typedPin, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        val unchanged = repository.getPinData()?.hash?.contentEquals(decision.expectedHash) == true
+        if (checked && unchanged) {
+            repository.savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        }
     }
 }

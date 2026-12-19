@@ -141,7 +141,7 @@ fun PinVerifyDialog(
                             errorMessage = "PIN data is unreadable. Action blocked."
                         }
                         is PinGateDecision.Verify -> {
-                            // PBKDF2 (120k rounds) takes ~100-300ms; verify off the UI thread.
+                            // PBKDF2 (600k rounds) takes about a second; verify off the UI thread.
                             isVerifying = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.Default) {
@@ -151,7 +151,7 @@ fun PinVerifyDialog(
                                         decision.expectedHash,
                                         decision.iterations,
                                         decision.algorithm
-                                    )
+                                    ).also { if (it) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
                                 }
                                 isVerifying = false
                                 if (ok) {
