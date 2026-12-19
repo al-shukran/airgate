@@ -52,12 +52,16 @@ class PostureAuditSelfDefenseTest {
     }
 
     private class MockDhizukuBinder(var isGranted: Boolean = true) : DhizukuBinderWrapper {
+        var wipeCalls = 0
         override fun isPermissionGranted(): Boolean = isGranted
         override fun bindUserService(componentName: android.content.ComponentName, connection: Any): Boolean = true
         override fun setGlobalSetting(admin: android.content.ComponentName, key: String, value: String): Boolean = true
         override fun addUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
         override fun clearUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
-        override fun wipeDevice(flags: Int): Boolean = true
+        override fun wipeDevice(flags: Int): Boolean {
+            wipeCalls++
+            return true
+        }
     }
 
     private class MockSharedPreferences : android.content.SharedPreferences {
@@ -388,6 +392,34 @@ class PostureAuditSelfDefenseTest {
         assertTrue("the tamper must still be recorded", reason != null && reason.contains("tamper"))
         assertEquals(SecurityState.WIPING, repository.getSecurityState())
         assertFalse(repository.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun executeCheck_unreadableDryRunFlag_raisesTamper_withoutRealWipe() {
+        // An unreadable dry-run setting reads as dry: the tamper it latches is
+        // escalated, but it never leads to a real wipe.
+        repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = false))
+        prefs.edit().putString("config_dry_run_mode", "enc:broken").commit()
+
+        defaultAudit().executeCheck()
+
+        val reason = repository.getVtReason(ViolationType.DO_RESTRICTION_MISSING)
+        assertTrue("the tamper must still be raised", reason != null && reason.contains("tamper"))
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("an unreadable dry-run flag must never reach the real wipe", 0, mockBinder.wipeCalls)
+    }
+
+    @Test
+    fun executeCheck_deletedDryRunFlag_raisesTamper_withoutRealWipe() {
+        repository.saveConfig(disabledConfig(deviceProtectionAlarmEnabled = false))
+        prefs.edit().remove("config_dry_run_mode").commit()
+
+        defaultAudit().executeCheck()
+
+        val reason = repository.getVtReason(ViolationType.DO_RESTRICTION_MISSING)
+        assertTrue("the tamper must still be raised", reason != null && reason.contains("tamper"))
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("a deleted dry-run flag must never reach the real wipe", 0, mockBinder.wipeCalls)
     }
 
     // --- Always-on tamper-only check (runs whether or not the watchdog is enabled) ---

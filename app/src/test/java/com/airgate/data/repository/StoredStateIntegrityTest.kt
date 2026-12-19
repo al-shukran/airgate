@@ -88,7 +88,7 @@ class StoredStateIntegrityTest {
     }
 
     @Test
-    fun `deleting the dry-run and enabled flags latches tamper and keeps the response live`() {
+    fun `deleting the dry-run and enabled flags latches tamper and keeps the device dry`() {
         val repository = repository()
         savePin(repository)
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false))
@@ -99,11 +99,11 @@ class StoredStateIntegrityTest {
 
         val config = repository().getConfig()
         assertTrue("deleted config must latch tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
-        assertFalse("a deleted dry-run flag must not turn the tamper wipe into a simulation", config.dryRunMode)
+        assertTrue("a deleted dry-run flag must never lead to a real wipe", config.dryRunMode)
     }
 
     @Test
-    fun `a corrupted dry-run flag reads as live`() {
+    fun `a corrupted dry-run flag stays dry`() {
         val repository = repository()
         savePin(repository)
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
@@ -111,7 +111,7 @@ class StoredStateIntegrityTest {
 
         prefs.edit().putString("config_dry_run_mode", "enc:broken").apply()
 
-        assertFalse(repository().getConfig().dryRunMode)
+        assertTrue("an unreadable dry-run flag must never lead to a real wipe", repository().getConfig().dryRunMode)
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
@@ -146,7 +146,7 @@ class StoredStateIntegrityTest {
 
         val reopened = repository()
         assertTrue("a wiped file must not read as a fresh install", reopened.isPinSet())
-        assertFalse(reopened.getConfig().dryRunMode)
+        assertTrue("a wiped file must read as dry, never live", reopened.getConfig().dryRunMode)
         assertTrue(reopened.consumeStateTamperFlag())
     }
 
