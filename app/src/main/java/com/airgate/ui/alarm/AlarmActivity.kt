@@ -107,9 +107,14 @@ class AlarmActivity : ComponentActivity() {
                 if (showPinDialog) {
                     PinVerifyDialog(
                         repository = repository,
-                        title = "Disarm & Dismiss Alarm",
-                        description = "Enter your Armed PIN to cancel the pending wipe and dismiss this alarm.",
-                        confirmLabel = "Disarm",
+                        // Only a countdown alarm has a scheduled wipe; a plain alarm's
+                        // dialog must not promise to cancel one (issue #1).
+                        title = if (isCountdown) "Cancel Pending Wipe" else "Disarm & Dismiss Alarm",
+                        description = if (isCountdown)
+                            "Enter your Armed PIN to cancel the pending wipe and dismiss this alarm."
+                        else
+                            "Enter your Armed PIN to disarm and dismiss this alarm.",
+                        confirmLabel = if (isCountdown) "Cancel Wipe" else "Disarm",
                         onDismiss = { showPinDialog = false },
                         onVerified = {
                             showPinDialog = false
