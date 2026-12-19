@@ -21,6 +21,12 @@ This is a personal, single-maintainer project: expect an acknowledgment within 5
 
 Out of scope are third-party dependencies and the operating system; report those to their owners.
 
+## Design limits
+
+These limits are known and documented; reports that only restate them are out of scope.
+
+- **The signature pin lives inside the APK.** The self-defense audit compares the app's signing certificate with `BuildConfig.EXPECTED_SIGNATURE_HASH` (`app/build.gradle.kts`), and `SelfDefenseManager.verifyAppSignature` reads that constant from the running APK. Someone who rewrites the APK can change the constant to match a new signing key, so the check cannot detect a modified, re-signed build. It does detect an APK re-signed without patching the constant. Android itself refuses to install a differently signed APK as an update over the installed app, and, once the watchdog has enforced its policies, blocks uninstalling Airgate; a re-signed build therefore needs the app removed first, which an armed watchdog prevents. Install Airgate only from the published release and compare the APK's SHA-256 with the published value.
+
 ## Reporting a non-security bug
 
 Use the issue templates in `.github/ISSUE_TEMPLATE/`, and keep in mind the app's ground rules from `CONTRIBUTING.md`: no real secret material, no network, no persistence.
