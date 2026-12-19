@@ -62,7 +62,7 @@ release:
 # Fails on an INTERNET permission, or when the APK signer is not the certificate
 # pinned in BuildConfig (and, when EXPECTED_CERT_SHA256 is set, not that one).
 verify-release: release
-	AAPT="$(AAPT)" APKSIGNER="$(APKSIGNER)" tools/verify-release.sh "$(firstword $(wildcard app/build/outputs/apk/release/*.apk))" \
+	AAPT="$(AAPT)" APKSIGNER="$(APKSIGNER)" tools/verify-release.sh app/build/outputs/apk/release/app-release.apk \
 		app/build/generated/source/buildConfig/release/com/airgate/BuildConfig.java "$(EXPECTED_CERT_SHA256)"
 
 unit:
