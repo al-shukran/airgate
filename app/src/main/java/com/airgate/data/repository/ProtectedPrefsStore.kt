@@ -54,6 +54,12 @@ import java.util.Base64
  * that is no longer present, or a missing or unreadable manifest once the
  * marker exists, latches the same tamper flag: deleting a value (or the whole
  * file) is never read back as a fresh install.
+ *
+ * Putting back an older copy of the whole file is detected too. Every protected
+ * write also stores a write generation in the file and then raises a generation
+ * held outside it ([PrefsCrypto.recordStateGeneration]); a file whose
+ * generation is lower than the outside one latches the tamper flag when a store
+ * is opened.
  */
 internal class ProtectedPrefsStore(
     private val prefs: SharedPreferences,
@@ -64,6 +70,7 @@ internal class ProtectedPrefsStore(
         private const val ENC_PREFIX = "enc:"
         private const val ENCRYPTED_PARTS = 3
         private const val KEY_MANIFEST = "protected_key_manifest"
+        private const val KEY_GENERATION = "protected_state_generation"
         private const val MANIFEST_SEPARATOR = ","
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -242,17 +249,17 @@ internal class ProtectedPrefsStore(
             val blob = protectString(key, value)
             synchronized(manifestLock) {
                 val editor = prefs.edit().putString(key, blob)
-                if (recordWritten(editor, listOf(key))) {
-                    // The first manifest must be on disk before the marker that
-                    // says it exists, or a crash in between reads as deletion.
-                    if (!editor.commit()) {
-                        markTampered()
-                        return false
-                    }
-                    anchor()
-                } else {
-                    editor.apply()
+                val firstManifest = recordWritten(editor, listOf(key))
+                val generation = stampGeneration(editor)
+                // The write must be on disk before the markers held outside the
+                // file move: a crash in between would otherwise read as deletion
+                // (first manifest) or as an older copy of the file (generation).
+                if (!editor.commit()) {
+                    if (firstManifest) markTampered()
+                    return false
                 }
+                if (firstManifest) anchor()
+                recordGeneration(generation)
             }
             true
         } catch (e: IllegalStateException) {
@@ -286,14 +293,15 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             val editor = prefs.edit()
             protected.forEach { (key, blob) -> editor.putString(key, blob) }
-            val created = try {
-                recordWritten(editor, protected.map { it.first })
+            val (created, generation) = try {
+                recordWritten(editor, protected.map { it.first }) to stampGeneration(editor)
             } catch (e: IllegalStateException) {
                 return false
             }
             val committed = editor.commit()
             if (!committed) markTampered()
             if (committed && created) anchor()
+            if (committed) recordGeneration(generation)
             return committed
         }
     }
@@ -327,14 +335,15 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             val manifest = readManifest()
             val editor = prefs.edit().remove(key)
-            if (manifest != null && key in manifest) {
-                try {
+            val generation = try {
+                if (manifest != null && key in manifest) {
                     editor.putString(KEY_MANIFEST, protectString(KEY_MANIFEST, encodeManifest(manifest - key)))
-                } catch (e: IllegalStateException) {
-                    return
                 }
+                stampGeneration(editor)
+            } catch (e: IllegalStateException) {
+                return
             }
-            editor.apply()
+            if (editor.commit()) recordGeneration(generation)
         }
     }
 
@@ -400,7 +409,7 @@ internal class ProtectedPrefsStore(
             emptyMap<String, Any?>()
         }
         return all.filter { (key, value) ->
-            key != KEY_MANIFEST && value is String && value.startsWith(ENC_PREFIX)
+            key != KEY_MANIFEST && key != KEY_GENERATION && value is String && value.startsWith(ENC_PREFIX)
         }.keys
     }
 
@@ -417,6 +426,7 @@ internal class ProtectedPrefsStore(
      */
     fun ensureManifest() {
         synchronized(manifestLock) {
+            checkGeneration()
             if (readStoredString(KEY_MANIFEST) != null) {
                 if (!isAnchored() && prefs.edit().commit()) anchor()
                 return
@@ -430,6 +440,46 @@ internal class ProtectedPrefsStore(
             }
             if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) anchor()
         }
+    }
+
+    // --- Write generation (older-copy detection) ---
+
+    /** The generation held outside the file when this store was opened. */
+    @Volatile
+    private var outsideGenerationAtOpen = 0L
+
+    /**
+     * Compares the file's write generation with the one held outside the file.
+     * Each protected write raises both, the outside one only after the file is
+     * on disk, so the file can be ahead (a crash in between) but never behind.
+     * A file behind the outside record, or one missing its generation once a
+     * generation was recorded, is an older copy of the file put back: the tamper
+     * flag is latched. Installs from before the generation have no outside
+     * record and are not judged.
+     */
+    private fun checkGeneration() {
+        val outside = runCatching { keystore?.stateGeneration() }.getOrNull() ?: return
+        outsideGenerationAtOpen = outside
+        val inFile = readFileGeneration()
+        if (inFile == null || inFile < outside) markTampered()
+    }
+
+    private fun readFileGeneration(): Long? =
+        readStoredString(KEY_GENERATION)?.let { tryUnprotect(KEY_GENERATION, it) }?.toLongOrNull()
+
+    /**
+     * Puts the next generation in [editor] and returns it. Throws
+     * [IllegalStateException] when the value cannot be protected.
+     */
+    private fun stampGeneration(editor: SharedPreferences.Editor): Long {
+        val next = maxOf(readFileGeneration() ?: 0L, outsideGenerationAtOpen) + 1
+        editor.putString(KEY_GENERATION, protectString(KEY_GENERATION, next.toString()))
+        return next
+    }
+
+    private fun recordGeneration(generation: Long) {
+        runCatching { keystore?.recordStateGeneration(generation) }
+            .onSuccess { outsideGenerationAtOpen = maxOf(outsideGenerationAtOpen, generation) }
     }
 
     private fun isAnchored(): Boolean {

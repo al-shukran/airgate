@@ -46,6 +46,7 @@ class KeystoreManager(
         private const val KEY_ALIAS = "AirgateMasterKey"
         private const val HMAC_KEY_ALIAS = "AirgateHmacKey"
         private const val STATE_ANCHOR_ALIAS = "AirgateStateAnchor"
+        private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
@@ -138,6 +139,25 @@ class KeystoreManager(
     override fun anchorState() {
         if (!keyStore.containsAlias(STATE_ANCHOR_ALIAS)) generateMasterKey(STATE_ANCHOR_ALIAS)
     }
+
+    /**
+     * The generation is carried in an alias name, so it lives in the keystore
+     * and survives a restore of the app's files. Only the highest alias counts.
+     */
+    override fun stateGeneration(): Long? = generationAliases().maxOfOrNull { it.second }
+
+    override fun recordStateGeneration(generation: Long) {
+        val existing = generationAliases()
+        if (existing.any { it.second >= generation }) return
+        generateMasterKey(STATE_GENERATION_PREFIX + generation)
+        existing.forEach { runCatching { keyStore.deleteEntry(it.first) } }
+    }
+
+    private fun generationAliases(): List<Pair<String, Long>> =
+        keyStore.aliases().toList().mapNotNull { alias ->
+            alias.removePrefix(STATE_GENERATION_PREFIX).takeIf { alias.startsWith(STATE_GENERATION_PREFIX) }
+                ?.toLongOrNull()?.let { alias to it }
+        }
 
     override fun hmac(data: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA256")
