@@ -47,7 +47,8 @@ import java.util.UUID
  */
 class RadioStateDetector(
     private val context: Context,
-    private val listener: SignalListener
+    private val listener: SignalListener,
+    private val isArmed: () -> Boolean = { true }
 ) : BroadcastReceiver() {
 
     // The broadcast receiver runs on the main thread while the poll runs on the

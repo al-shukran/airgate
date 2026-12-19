@@ -57,7 +57,8 @@ class NetworkDetector(
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val logWarning: (String, Throwable) -> Unit =
         { message, throwable -> Log.w(TAG, message, throwable) },
-    private val registrationAction: (() -> Unit)? = null
+    private val registrationAction: (() -> Unit)? = null,
+    private val isArmed: () -> Boolean = { true }
 ) {
     private val connectivityManager =
         context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

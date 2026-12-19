@@ -33,13 +33,16 @@ class SafetyNetReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION = "com.airgate.action.SAFETY_NET_CHECK"
 
+        /** Builds the manager each tick uses; replaced by tests. */
+        internal var managerFactory: (Context) -> DhizukuManager = { DhizukuManager(it) }
+
         /**
          * Runs one posture audit and closes the Device Owner manager it used, so
          * each tick's transaction thread ends with the tick.
          */
         internal fun runAudit(
             context: Context,
-            dhizukuManager: DhizukuManager = DhizukuManager(context)
+            dhizukuManager: DhizukuManager = managerFactory(context)
         ): Boolean = dhizukuManager.use {
             PostureAudit(context, dhizukuManager = it).executeCheck()
         }
