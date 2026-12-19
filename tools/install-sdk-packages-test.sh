@@ -26,24 +26,25 @@ pinned="$( (FAKE_CONTENT=genuine "$script" "platforms;android-1" || true) | sed 
 [[ -n "$pinned" ]] || { echo "FAIL: no hash printed for an unpinned package"; exit 1; }
 echo "platforms;android-1 any $pinned 3" >"$SDK_PACKAGES_LOCK"
 
+# expect <exit status> <name> <command>...
 expect() {
   local want="$1" name="$2" status=0
   shift 2
   "$@" >/dev/null 2>&1 || status=$?
-  if [[ "$want" == pass && "$status" -ne 0 ]] || [[ "$want" == fail && "$status" -eq 0 ]]; then
-    echo "FAIL: $name: expected $want"
+  if [[ "$status" -ne "$want" ]]; then
+    echo "FAIL: $name: expected exit $want, got $status"
     exit 1
   fi
 }
 
-expect pass "pinned content" env FAKE_CONTENT=genuine "$script" "platforms;android-1"
-expect pass "check of pinned content" env FAKE_CONTENT=genuine "$script" --check "platforms;android-1"
-expect fail "changed content" env FAKE_CONTENT=tampered "$script" "platforms;android-1"
+expect 0 "pinned content" env FAKE_CONTENT=genuine "$script" "platforms;android-1"
+expect 0 "check of pinned content" env FAKE_CONTENT=genuine "$script" --check "platforms;android-1"
+expect 1 "changed content" env FAKE_CONTENT=tampered "$script" "platforms;android-1"
 FAKE_CONTENT=genuine "$script" "platforms;android-1" >/dev/null
 echo extra >"$ANDROID_HOME/platforms/android-1/extra.jar"
-expect fail "extra file in an installed package" "$script" --check "platforms;android-1"
-expect fail "package without a pin" env FAKE_CONTENT=genuine "$script" "platforms;android-2"
-expect fail "failed install" env FAKE_FAIL=1 FAKE_CONTENT=genuine "$script" "platforms;android-1"
-expect fail "check of a missing package" "$script" --check "platforms;android-3"
+expect 1 "extra file in an installed package" "$script" --check "platforms;android-1"
+expect 1 "package without a pin" env FAKE_CONTENT=genuine "$script" "platforms;android-2"
+expect 3 "failed install" env FAKE_FAIL=1 FAKE_CONTENT=genuine "$script" "platforms;android-1"
+expect 1 "check of a missing package" "$script" --check "platforms;android-3"
 
 echo "install-sdk-packages tests passed"

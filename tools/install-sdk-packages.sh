@@ -5,6 +5,7 @@
 #
 # Usage: tools/install-sdk-packages.sh [--check] <package>...
 #   --check  verify already installed packages; install nothing
+# Exit status: 0 all verified, 1 a package is missing or does not match its pin, 3 sdkmanager failed (worth a retry).
 # Needs ANDROID_HOME. A package that is not pinned for this OS fails and prints the hash to pin: compute it from a
 # trusted install, review it, and add "<package> <os> <sha256> [channel]" to the lock file.
 set -euo pipefail
@@ -44,8 +45,8 @@ for pkg in "$@"; do
     channel="$(awk '{ print $4 }' <<<"$entry")"
     # Remove a preinstalled copy so the runner image cannot supply a different revision.
     rm -rf "$dir"
-    yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
-    "$sdkmanager" ${channel:+"--channel=$channel"} --install "$pkg" >/dev/null
+    yes 2>/dev/null | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+    "$sdkmanager" ${channel:+"--channel=$channel"} --install "$pkg" >/dev/null || { echo "$pkg: sdkmanager failed"; exit 3; }
   fi
   if [[ ! -d "$dir" ]]; then
     echo "$pkg: not installed"

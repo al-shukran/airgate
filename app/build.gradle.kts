@@ -13,8 +13,16 @@ dependencyLocking {
 
 // Robolectric would download its Android runtime jar itself, outside Gradle's dependency verification. Resolve it
 // through Gradle instead (so gradle/verification-metadata.xml checks it) and run Robolectric offline from that copy.
-val robolectricRuntime: Configuration by configurations.creating {
-    isTransitive = false
+// One configuration per SDK level: in a single configuration the three versions of the module would resolve to one.
+val robolectricRuntime = mapOf(
+    33 to libs.robolectric.android.all.sdk33,
+    34 to libs.robolectric.android.all.sdk34,
+    36 to libs.robolectric.android.all.sdk36,
+).map { (sdk, jar) ->
+    configurations.create("robolectricRuntimeSdk$sdk") {
+        isTransitive = false
+        dependencies.add(project.dependencies.create(jar.get()))
+    }
 }
 val robolectricJars = layout.buildDirectory.dir("robolectric-jars")
 val syncRobolectricJars by tasks.registering(Sync::class) {
@@ -148,7 +156,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
-    robolectricRuntime(libs.robolectric.android.all)
     testImplementation(libs.androidx.junit)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.asm)

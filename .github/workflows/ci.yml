@@ -105,11 +105,12 @@ jobs:
       - name: Install Android SDK components (pinned checksums)
         run: |
           for i in 1 2 3; do
-            if tools/install-sdk-packages.sh "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator \
-              "system-images;android-35;default;x86_64"; then
-              break
-            fi
-            [ "$i" -lt 3 ] || exit 1
+            status=0
+            tools/install-sdk-packages.sh "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator \
+              "system-images;android-35;default;x86_64" || status=$?
+            [ "$status" -eq 0 ] && break
+            # Only a failed download is worth a retry; a checksum mismatch (exit 1) is final.
+            [ "$status" -eq 3 ] && [ "$i" -lt 3 ] || exit "$status"
             echo "SDK install failed (attempt $i/3); clearing the SDK download cache and retrying..."
             rm -rf "$ANDROID_HOME/.temp"
             sleep 10

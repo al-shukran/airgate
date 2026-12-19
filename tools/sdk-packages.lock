@@ -1,4 +1,9 @@
 # Android SDK packages CI installs, with the SHA-256 tools/install-sdk-packages.sh computes over each installed
 # package (every file path and content). Columns: package, os (linux, macos or any), sha256, optional sdkmanager channel.
 # A new package revision fails CI until its checksum is reviewed and updated here.
-platforms;android-37.0 any 0000000000000000000000000000000000000000000000000000000000000000 3
+platforms;android-37.0 any 1e95c2872d6e405a08a447d70869a692ff70f9651b90aaece7bf76efba15ab64 3
+build-tools;36.0.0 linux a61f05da6235095132c642176c3b2d0bd9ca9fcb8ff17d6974bd5cf81b94ed0f
+build-tools;36.0.0 macos b8734db87550b7d58a3c552db8eed089e80ab7b9132b578fed9afcd29532f87d
+platform-tools linux fd232869560adb07ae24e03d7c6d96044b4e8ab213a10c26410fc5a0b830ff6b
+emulator linux 95b9fa8f335ad79b2ae3b6817820dc7d9953d382dae11e2b7a9aa3652d84c094
+system-images;android-35;default;x86_64 linux 7c183a742e8751d5f72584493ff4fc3035ca9835333bd5c24572fee4fa576bd3
