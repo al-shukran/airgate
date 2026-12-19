@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Audits a release APK: no INTERNET permission, and the APK is signed by the
+# one certificate whose SHA-256 is pinned in the build for self-defense.
+# Usage: tools/verify-release.sh <apk> <BuildConfig.java> [expected-cert-sha256]
+# The optional third argument (or EXPECTED_CERT_SHA256) is the known release
+# certificate; when given, both the signer and the pin must equal it.
+set -euo pipefail
+apk="$1"
+build_config="$2"
+expected="${3:-${EXPECTED_CERT_SHA256:-}}"
+sdk="${SDK:-${ANDROID_HOME:-}}"
+build_tools="$(ls -d "$sdk"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
+aapt="${AAPT:-$build_tools/aapt}"
+apksigner="${APKSIGNER:-$build_tools/apksigner}"
+lower() { tr '[:upper:]' '[:lower:]'; }
+
+echo "== permissions audit =="
+if "$aapt" dump permissions "$apk" | grep -i "android.permission.INTERNET"; then
+  echo "ERROR: INTERNET permission found in release APK"
+  exit 1
+fi
+echo "OK: no INTERNET permission"
+
+echo "== signing certificate audit =="
+signers="$("$apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | lower)"
+count="$(printf '%s\n' "$signers" | grep -c . || true)"
+if [[ "$count" -ne 1 ]]; then
+  echo "ERROR: expected exactly one signer, found $count"
+  exit 1
+fi
+pinned="$(sed -n 's/.*EXPECTED_SIGNATURE_HASH = "\([^"]*\)".*/\1/p' "$build_config" | lower)"
+if [[ -z "$pinned" ]]; then
+  echo "ERROR: no EXPECTED_SIGNATURE_HASH in $build_config"
+  exit 1
+fi
+if [[ "$signers" != "$pinned" ]]; then
+  echo "ERROR: APK signer $signers does not match the pinned hash $pinned"
+  exit 1
+fi
+if [[ -n "$expected" && "$pinned" != "$(printf '%s' "$expected" | lower)" ]]; then
+  echo "ERROR: signer $pinned is not the expected release certificate $expected"
+  exit 1
+fi
+echo "OK: signed by the pinned certificate $pinned"
