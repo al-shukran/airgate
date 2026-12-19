@@ -21,7 +21,8 @@ package com.airgate.service
  *
  * [tick] re-arms the network-callback registration, then runs the Wi-Fi
  * radio-state poll, the Bluetooth/airplane radio-state poll, the system-settings
- * poll, and the tamper-only check, in that order. Every step is isolated so a
+ * poll, and the tamper-only check, in that order, then checkpoints the monotonic
+ * clock so a reboot loses little countdown or scoring time. Every step is isolated so a
  * failing monitor — including one that throws an [Error] rather than an
  * [Exception] — never takes the rest of the tick down: a flaky Wi-Fi read must
  * not starve the settings poll, and neither may starve the security-critical
@@ -36,13 +37,15 @@ internal object AuditLoop {
         checkWifiRadioState: () -> Unit,
         checkRadioState: () -> Unit,
         checkSettingsState: () -> Unit,
-        checkTamperOnly: () -> Boolean
+        checkTamperOnly: () -> Boolean,
+        checkpointClock: () -> Unit = {}
     ) {
         runIsolated { ensureNetworkRegistration() }
         runIsolated { checkWifiRadioState() }
         runIsolated { checkRadioState() }
         runIsolated { checkSettingsState() }
         runIsolated { checkTamperOnly() }
+        runIsolated { checkpointClock() }
     }
 
     private fun runIsolated(step: () -> Unit) {

@@ -91,7 +91,8 @@ class WatchdogService : Service(), SignalListener {
                 checkWifiRadioState = { networkDetector.checkWifiRadioState() },
                 checkRadioState = { radioStateDetector.checkRadioState() },
                 checkSettingsState = { systemSettingsDetector.checkSettingsState() },
-                checkTamperOnly = { postureAudit.checkTamperOnly() }
+                checkTamperOnly = { postureAudit.checkTamperOnly() },
+                checkpointClock = { repository.checkpointClock() }
             )
             auditHandler?.postDelayed(this, POLL_INTERVAL_MS)
         }
