@@ -406,6 +406,32 @@ internal class ProtectedPrefsStore(
 
     private fun encodeManifest(keys: Set<String>): String = keys.sorted().joinToString(MANIFEST_SEPARATOR)
 
+    /**
+     * Run when a repository opens the store. An install from before the
+     * manifest gets one now, recording the protected values present, so a key
+     * deleted before the next write is still detected. A marker that could not
+     * be set when the manifest was first written is retried here (after a
+     * commit puts the manifest on disk), so one keystore failure does not leave
+     * a deleted file undetected for good. A missing manifest once the marker
+     * exists is deletion and is left for the reads to report.
+     */
+    fun ensureManifest() {
+        synchronized(manifestLock) {
+            if (readStoredString(KEY_MANIFEST) != null) {
+                if (!isAnchored() && prefs.edit().commit()) anchor()
+                return
+            }
+            val present = presentProtectedKeys()
+            if (present.isEmpty() || isAnchored()) return
+            val blob = try {
+                protectString(KEY_MANIFEST, encodeManifest(present))
+            } catch (e: IllegalStateException) {
+                return
+            }
+            if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) anchor()
+        }
+    }
+
     private fun isAnchored(): Boolean {
         if (anchorSeen) return true
         val anchored = runCatching { keystore?.isStateAnchored() == true }.getOrDefault(false)

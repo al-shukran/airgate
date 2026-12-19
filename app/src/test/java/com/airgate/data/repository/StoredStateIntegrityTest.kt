@@ -40,8 +40,13 @@ class StoredStateIntegrityTest {
     /** JVM crypto whose outside-the-file marker survives a prefs wipe, like a keystore alias. */
     private class AnchoringCrypto(private val delegate: JvmPrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by delegate {
         var anchored = false
+        var failingAnchorWrites = 0
         override fun isStateAnchored(): Boolean = anchored
         override fun anchorState() {
+            if (failingAnchorWrites > 0) {
+                failingAnchorWrites--
+                throw IllegalStateException("keystore unavailable")
+            }
             anchored = true
         }
     }
@@ -161,6 +166,38 @@ class StoredStateIntegrityTest {
         val reopened = repository()
         assertTrue(reopened.isPinSet())
         assertFalse(reopened.isPinUsable())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a key deleted after an upgrade but before any new write is detected`() {
+        savePin(repository())
+        // An install from before the manifest: values present, no manifest, no marker.
+        deleteKey("protected_key_manifest")
+        crypto.anchored = false
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        repository() // the upgraded app starts and only reads
+        deleteKey("pin_record")
+
+        val reopened = repository()
+        assertTrue(reopened.isPinSet())
+        assertFalse(reopened.isPinUsable())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a marker that failed to be set is retried`() {
+        crypto.failingAnchorWrites = 1
+        savePin(repository())
+        assertFalse("the first marker write failed", crypto.anchored)
+
+        repository()
+        assertTrue("opening the store again must retry the marker", crypto.anchored)
+
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs.edit().clear().apply()
+        assertTrue(repository().isPinSet())
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 

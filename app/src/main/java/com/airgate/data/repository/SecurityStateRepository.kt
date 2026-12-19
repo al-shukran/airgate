@@ -109,6 +109,10 @@ class SecurityStateRepository(
     private val violationTracker = ViolationTracker(prefs) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs)
 
+    init {
+        store.ensureManifest()
+    }
+
     fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()
 
     // --- PIN credentials & lockout ---
