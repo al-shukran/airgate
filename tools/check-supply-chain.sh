@@ -7,16 +7,46 @@ set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 fail=0
 
-for wf in "$root"/.github/workflows/*.yml; do
+# Workflows plus every local composite action they reach.
+shopt -s nullglob
+files=("$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml)
+seen=" "
+i=0
+while ((i < ${#files[@]})); do
+  wf="${files[i]}"
+  i=$((i + 1))
+  name="${wf#"$root"/}"
   # Parse the YAML so comments, quoting and flow style cannot hide a ref.
+  # A missing or failing yq must fail the check, not list no refs.
+  if ! refs="$(yq '.. | select(tag == "!!map" and has("uses")) | .uses' "$wf")"; then
+    echo "cannot parse $name with yq"
+    fail=1
+    continue
+  fi
   while IFS= read -r ref; do
     [[ -z "$ref" || "$ref" == "null" ]] && continue
-    [[ "$ref" == ./* ]] && continue
+    if [[ "$ref" == ./* ]]; then
+      local_path="$root/${ref#./}"
+      # A reusable workflow is scanned above; an action is its action file.
+      [[ "$ref" == ./.github/workflows/* && -f "$local_path" ]] && continue
+      action=""
+      for candidate in "$local_path/action.yml" "$local_path/action.yaml"; do
+        [[ -f "$candidate" ]] && action="$candidate"
+      done
+      if [[ -z "$action" ]]; then
+        echo "no action file for $ref in $name"
+        fail=1
+      elif [[ "$seen" != *" $action "* ]]; then
+        seen="$seen$action "
+        files+=("$action")
+      fi
+      continue
+    fi
     if ! [[ "$ref" =~ ^[^@[:space:]]+@[0-9a-f]{40}$ ]]; then
-      echo "unpinned action in ${wf##*/}: $ref"
+      echo "unpinned action in $name: $ref"
       fail=1
     fi
-  done < <(yq '.. | select(tag == "!!map" and has("uses")) | .uses' "$wf")
+  done <<<"$refs"
 done
 
 props="$root/gradle/wrapper/gradle-wrapper.properties"

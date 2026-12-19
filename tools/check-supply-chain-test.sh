@@ -34,5 +34,23 @@ d="$(copy)"; sed -i.bak "s#actions/checkout@[0-9a-f]\{40\}.*#'actions/checkout@v
 d="$(copy)"; sed -i.bak '/distributionSha256Sum/d' "$d/gradle/wrapper/gradle-wrapper.properties"; expect_fail "missing wrapper checksum" "$d"
 d="$(copy)"; rm "$d/gradle/verification-metadata.xml"; expect_fail "missing verification metadata" "$d"
 d="$(copy)"; rm "$d/buildSrc/gradle.lockfile"; expect_fail "missing buildSrc lock" "$d"
+d="$(copy)"; printf 'jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v6\n' >"$d/.github/workflows/extra.yaml"; expect_fail "tag-pinned action in a .yaml workflow" "$d"
+
+# A workflow calling a local composite action that calls another one.
+local_actions() {
+  local dir
+  dir="$(copy)"
+  mkdir -p "$dir/.github/actions/outer" "$dir/.github/actions/inner"
+  printf 'jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/outer\n' >"$dir/.github/workflows/extra.yml"
+  printf 'runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/inner\n' >"$dir/.github/actions/outer/action.yml"
+  printf 'runs:\n  using: composite\n  steps:\n    - uses: %s\n' "$1" >"$dir/.github/actions/inner/action.yaml"
+  echo "$dir"
+}
+
+d="$(local_actions "actions/checkout@$(printf '0%.0s' {1..40})")"; "$check" "$d" >/dev/null || { echo "FAIL: pinned local actions rejected"; exit 1; }; rm -rf "$d"
+d="$(local_actions actions/checkout@v6)"; expect_fail "tag-pinned action inside a local action" "$d"
+d="$(local_actions ./.github/actions/absent)"; expect_fail "local action without an action file" "$d"
+
+d="$(copy)"; mkdir "$d/bin"; printf '#!/bin/sh\nexit 1\n' >"$d/bin/yq"; chmod +x "$d/bin/yq"; PATH="$d/bin:$PATH" expect_fail "failing yq" "$d"
 
 echo "check-supply-chain tests passed"

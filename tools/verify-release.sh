@@ -15,7 +15,13 @@ apksigner="${APKSIGNER:-$build_tools/apksigner}"
 lower() { tr '[:upper:]' '[:lower:]'; }
 
 echo "== permissions audit =="
-if "$aapt" dump permissions "$apk" | grep -i "android.permission.INTERNET"; then
+# Read the dump first: a failing aapt must fail the audit, not look permission-free.
+perms="$("$aapt" dump permissions "$apk")" || { echo "ERROR: aapt could not dump the permissions"; exit 1; }
+if ! grep -q '^package:' <<<"$perms"; then
+  echo "ERROR: aapt printed no permission dump"
+  exit 1
+fi
+if grep -i "android.permission.INTERNET" <<<"$perms"; then
   echo "ERROR: INTERNET permission found in release APK"
   exit 1
 fi
@@ -25,7 +31,8 @@ echo "== signing certificate audit =="
 certs="$("$apksigner" verify --print-certs "$apk")"
 # apksigner labels signers per scheme or SDK range in newer versions ("Signer
 # #1 certificate ...", "V2 Signer: certificate ..."), so count distinct certificates.
-signers="$(printf '%s\n' "$certs" | sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: //p' | lower | sort -u)"
+# Source stamp and rotation lineage certificates are not APK signers.
+signers="$(printf '%s\n' "$certs" | sed -E '/^(Source Stamp Signer|Signer #[0-9]+ in lineage) /d' | sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: //p' | lower | sort -u)"
 count="$(printf '%s\n' "$signers" | grep -c . || true)"
 if [[ "$count" -ne 1 ]]; then
   echo "ERROR: expected exactly one signing certificate, found $count"
