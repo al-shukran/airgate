@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, verify and publish the signed APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Waits for the required reviewer; the signing secrets exist only in this environment.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the version and is on master
+        run: |
+          name="$(sed -n 's/^AG_VERSION_NAME=//p' gradle.properties)"
+          if [ "v$name" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match AG_VERSION_NAME=$name"
+            exit 1
+          fi
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq .status)"
+          case "$status" in
+            identical|behind) ;;
+            *) echo "tagged commit $GITHUB_SHA is not on master ($status)"; exit 1 ;;
+          esac
+
+      - name: Extract the release notes from CHANGELOG.md
+        run: |
+          heading="## [${GITHUB_REF_NAME#v}]"
+          awk -v h="$heading" 'index($0, h) == 1 { f = 1; print; next } f && (/^## \[/ || /^\[[^]]+\]: /) { exit } f' \
+            CHANGELOG.md >"$RUNNER_TEMP/notes.md"
+          if ! grep -q '^- ' "$RUNNER_TEMP/notes.md"; then
+            echo "CHANGELOG.md has no entries under $heading"
+            exit 1
+          fi
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK components (pinned checksums)
+        run: |
+          tools/install-sdk-packages.sh "platforms;android-37.0" "build-tools;36.0.0"
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/36.0.0" >>"$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+        with:
+          # A release build never reads or writes a cache another ref could have written.
+          cache-disabled: true
+
+      - name: Read the signing certificate of the previous release
+        id: previous
+        run: |
+          prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName,createdAt --jq '[.[] | select(.tagName != env.GITHUB_REF_NAME)] | sort_by(.createdAt) | last | .tagName // ""')"
+          if [ -z "$prev" ]; then
+            echo "no previous release to read the signing certificate from"
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/previous"
+          gh release download "$prev" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir "$RUNNER_TEMP/previous"
+          shopt -s nullglob
+          apks=("$RUNNER_TEMP"/previous/*.apk)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "$prev has ${#apks[@]} APK assets, expected 1"
+            exit 1
+          fi
+          # Same parsing as tools/verify-release.sh: one distinct signer, lineage and source stamp excluded.
+          certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "${apks[0]}" |
+            sed -E '/^(Source Stamp Signer|Signer #[0-9]+ in lineage) /d' |
+            sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]' | sort -u)"
+          if [ "$(printf '%s\n' "$certs" | grep -c .)" -ne 1 ] || ! [[ "$certs" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "$prev APK does not have exactly one signing certificate"
+            exit 1
+          fi
+          echo "$prev signing certificate SHA-256: $certs"
+          echo "cert=$certs" >>"$GITHUB_OUTPUT"
+
+      - name: Write the keystore
+        env:
+          AIRGATE_KEYSTORE_BASE64: ${{ secrets.AIRGATE_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$AIRGATE_KEYSTORE_BASE64" | base64 --decode >"$RUNNER_TEMP/release.keystore"
+
+      - name: Build the signed APK and verify it against the previous release certificate
+        env:
+          ORG_GRADLE_PROJECT_AG_RELEASE_STORE_FILE: ${{ runner.temp }}/release.keystore
+          ORG_GRADLE_PROJECT_AG_RELEASE_STORE_PASSWORD: ${{ secrets.AIRGATE_STORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_AG_RELEASE_KEY_ALIAS: ${{ secrets.AIRGATE_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_AG_RELEASE_KEY_PASSWORD: ${{ secrets.AIRGATE_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ steps.previous.outputs.cert }}
+        run: make verify-release SDK="$ANDROID_HOME" BUILD_TOOLS="$BUILD_TOOLS" EXPECTED_CERT_SHA256="$EXPECTED_CERT_SHA256"
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Create a draft release with the APK and checksums
+        env:
+          CERT: ${{ steps.previous.outputs.cert }}
+        run: |
+          mkdir "$RUNNER_TEMP/dist"
+          apk="airgate-$GITHUB_REF_NAME-release.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/dist/$apk"
+          (cd "$RUNNER_TEMP/dist" && sha256sum "$apk" >SHA256SUMS)
+          fence='```'
+          {
+            echo
+            echo "### Checksums"
+            echo
+            printf '%s%s%s SHA-256:\n\n' '`' "$apk" '`'
+            echo "$fence"
+            cut -d' ' -f1 "$RUNNER_TEMP/dist/SHA256SUMS"
+            echo "$fence"
+            echo
+            printf 'Signing certificate SHA-256: %s%s%s\n' '`' "$CERT" '`'
+          } >>"$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "Airgate $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$RUNNER_TEMP/dist/$apk#Airgate $GITHUB_REF_NAME release APK" "$RUNNER_TEMP/dist/SHA256SUMS"
+
+      - name: Verify the uploaded assets, then publish
+        env:
+          CERT: ${{ steps.previous.outputs.cert }}
+        run: |
+          mkdir "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+          sha256sum -c SHA256SUMS
+          cmp "airgate-$GITHUB_REF_NAME-release.apk" "$RUNNER_TEMP/dist/airgate-$GITHUB_REF_NAME-release.apk"
+          certs="$("$BUILD_TOOLS/apksigner" verify --print-certs "airgate-$GITHUB_REF_NAME-release.apk")"
+          grep -Fqi "certificate SHA-256 digest: $CERT" <<<"$certs"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
