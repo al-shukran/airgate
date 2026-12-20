@@ -19,6 +19,8 @@ package com.airgate.data.repository
 import android.content.SharedPreferences
 import android.os.SystemClock
 import androidx.core.content.edit
+import java.security.MessageDigest
+import java.util.Base64
 
 /**
  * A wall clock that the user cannot change and that keeps running across
@@ -49,12 +51,25 @@ import androidx.core.content.edit
  * Time between the last persisted anchor and a power-off is not seen; callers
  * bound it with [checkpoint].
  *
+ * With a [store] (always in the app), each persist also stores a keyed MAC
+ * of the three values ([KEY_MAC]), and the first one records in the store's
+ * manifest that MACs are in use ([KEY_MAC_ON]). An edited anchor (MAC
+ * mismatch) or a deleted MAC latches the store's tamper flag, so moving the
+ * timeline by a file edit reaches the tamper response. The values are still
+ * adopted: dropping them would restart the timeline at boot and stretch every
+ * running deadline. Only a definite mismatch or a missing MAC latches tamper;
+ * a keystore failure never does: a write whose MAC cannot be computed is
+ * skipped (the last anchor and its MAC stay), and a check that cannot run
+ * adopts the values. Installs from before the MAC keep their plain values
+ * and gain a MAC on the next persist.
+ *
  * The time sources are injectable so pure-JVM tests can simulate time passing
  * and a reboot by swapping in controllable providers.
  */
 internal class MonotonicClock(
     private val prefs: SharedPreferences,
     private val bootCountProvider: () -> Int? = { null },
+    private val store: ProtectedPrefsStore? = null,
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
 
@@ -62,6 +77,8 @@ internal class MonotonicClock(
         const val KEY_ANCHOR = "monotonic_clock_anchor"
         const val KEY_ANCHOR_ELAPSED = "monotonic_clock_anchor_elapsed"
         const val KEY_ANCHOR_BOOT = "monotonic_clock_anchor_boot"
+        const val KEY_MAC = "monotonic_clock_anchor_mac"
+        const val KEY_MAC_ON = "monotonic_clock_anchor_mac_on"
         const val NO_BOOT = -1
 
         /**
@@ -110,11 +127,58 @@ internal class MonotonicClock(
         anchor = reading
         anchorElapsed = elapsed
         lastPersistElapsed = elapsed
+        val boot = bootCountProvider() ?: NO_BOOT
+        if (store == null) {
+            prefs.edit {
+                putLong(KEY_ANCHOR, reading)
+                putLong(KEY_ANCHOR_ELAPSED, elapsed)
+                putInt(KEY_ANCHOR_BOOT, boot)
+            }
+            return
+        }
+        val mac = store.macOrNull(payload(reading, elapsed, boot)) ?: return
         prefs.edit {
             putLong(KEY_ANCHOR, reading)
             putLong(KEY_ANCHOR_ELAPSED, elapsed)
-            putInt(KEY_ANCHOR_BOOT, bootCountProvider() ?: NO_BOOT)
+            putInt(KEY_ANCHOR_BOOT, boot)
+            putString(KEY_MAC, Base64.getEncoder().encodeToString(mac))
         }
+        // Recorded after the first MAC'd anchor, once per install.
+        if (!macOn) macOn = store.wasWritten(KEY_MAC_ON) || store.protectedPutString(KEY_MAC_ON, "1")
+    }
+
+    private var macOn = false
+
+    private fun payload(anchor: Long, elapsed: Long, boot: Int) =
+        "$KEY_MAC|$anchor|$elapsed|$boot".toByteArray(Charsets.UTF_8)
+
+    /** The persisted (anchor, elapsed, boot) values. */
+    private data class Persisted(val anchor: Long, val elapsed: Long, val boot: Int, val mac: String?)
+
+    // The last persisted values checked, so a reading runs the MAC check only
+    // after they changed.
+    private var checked: Persisted? = null
+
+    private fun persisted(): Persisted {
+        val values = Persisted(
+            runCatching { prefs.getLong(KEY_ANCHOR, 0L) }.getOrDefault(0L),
+            runCatching { prefs.getLong(KEY_ANCHOR_ELAPSED, 0L) }.getOrDefault(0L),
+            runCatching { prefs.getInt(KEY_ANCHOR_BOOT, NO_BOOT) }.getOrDefault(NO_BOOT),
+            runCatching { prefs.getString(KEY_MAC, null) }.getOrNull()
+        )
+        if (store != null && values != checked) {
+            checked = values
+            if (isTampered(store, values)) ProtectedPrefsStore.markTampered()
+        }
+        return values
+    }
+
+    private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean {
+        // Once MACs are in use, every persisted anchor carries one.
+        if (values.mac == null) return store.wasWritten(KEY_MAC_ON)
+        val expected = store.macOrNull(payload(values.anchor, values.elapsed, values.boot)) ?: return false
+        val stored = runCatching { Base64.getDecoder().decode(values.mac) }.getOrNull() ?: return true
+        return !MessageDigest.isEqual(expected, stored)
     }
 
     /**
@@ -133,14 +197,14 @@ internal class MonotonicClock(
         var effAnchor = anchor
         var effElapsed = anchorElapsed
         var adopted = false
-        val persistedAnchor = prefs.getLong(KEY_ANCHOR, 0L)
-        if (persistedAnchor > effAnchor) {
-            effAnchor = persistedAnchor
-            effElapsed = prefs.getLong(KEY_ANCHOR_ELAPSED, 0L)
+        val persisted = persisted()
+        if (persisted.anchor > effAnchor) {
+            effAnchor = persisted.anchor
+            effElapsed = persisted.elapsed
             adopted = true
         }
         val elapsed = elapsedRealtimeProvider()
-        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed)) {
+        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed, persisted.boot)) {
             write(effAnchor, 0L)
             effElapsed = 0L
         }
@@ -150,9 +214,8 @@ internal class MonotonicClock(
         (effAnchor + (elapsed - effElapsed)) to elapsed
     }
 
-    private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long): Boolean {
+    private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long, persistedBoot: Int): Boolean {
         if (elapsed < persistedElapsed) return true
-        val persistedBoot = runCatching { prefs.getInt(KEY_ANCHOR_BOOT, NO_BOOT) }.getOrDefault(NO_BOOT)
         val currentBoot = bootCountProvider() ?: return false
         return persistedBoot != NO_BOOT && persistedBoot != currentBoot
     }

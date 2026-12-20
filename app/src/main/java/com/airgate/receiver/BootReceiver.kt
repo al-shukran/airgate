@@ -23,7 +23,12 @@ import com.airgate.service.WatchdogService
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_USER_UNLOCKED) {
+        // After an update too: the watchdog reads the config on start, so stored
+        // state from an earlier version is migrated without waiting for the app
+        // to be opened.
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_USER_UNLOCKED ||
+            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+        ) {
             WatchdogService.startService(context)
         }
     }
