@@ -67,6 +67,9 @@ class AlarmActivity : ComponentActivity() {
     private var breachCategory by mutableStateOf("SECURITY BREACH")
     private var breachDescription by mutableStateOf("Unauthorized activity detected")
     private var isCountdown by mutableStateOf(false)
+    // The PIN was verified and the disarm is queued: an activity recreated before
+    // it closes (rotation) must not ring again.
+    private var disarmVerified = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,6 +90,10 @@ class AlarmActivity : ComponentActivity() {
 
         if (repository.getSecurityState() == SecurityState.WIPING) {
             // Once phone is wiped, immediately dismiss AlarmActivity so SimulatedWipeScreen takes priority
+            finish()
+            return
+        }
+        if (savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true) {
             finish()
             return
         }
@@ -126,6 +133,7 @@ class AlarmActivity : ComponentActivity() {
                         onDismiss = { showPinDialog = false },
                         onVerified = {
                             showPinDialog = false
+                            disarmVerified = true
                             // Cancel any scheduled grace-window wipe: the owner disarmed in time.
                             // The accumulated threat score is intentionally preserved; PIN-gating
                             // dismissal must not zero the streak. The owner's PIN also clears the
@@ -154,6 +162,16 @@ class AlarmActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_DISARM_VERIFIED, disarmVerified)
+    }
+
+    private companion object {
+        const val STATE_DISARM_VERIFIED = "disarm_verified"
     }
 
     /**

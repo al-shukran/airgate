@@ -279,7 +279,8 @@ fun AuthPinScreen(
                                     upgradePinRecord(repository, pinManager, pinToVerify, it)
                                 }
                             }
-                            isSubmitting = false
+                            // The button stays disabled until the attempt is recorded, so no
+                            // further guess starts before a lockout is in force.
                             when (outcome) {
                                 is AuthPinSubmitDecision.NoPinConfigured,
                                 is AuthPinSubmitDecision.PinUnreadable -> {
@@ -301,6 +302,7 @@ fun AuthPinScreen(
                                     onAuthenticated()
                                 }
                             }
+                            isSubmitting = false
                         }
                     }
                 },

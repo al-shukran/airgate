@@ -27,6 +27,7 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ViolationType
 import java.util.UUID
+import kotlinx.coroutines.Deferred
 import kotlin.math.abs
 
 class SystemSettingsDetector(
@@ -66,22 +67,27 @@ class SystemSettingsDetector(
                 val currentOffsetMs = clockOffsetProvider()
                 val skewMs = abs(currentOffsetMs - clockBaselineMs)
 
-                if (skewMs > toleranceMs) {
+                // Keeps the process up until the baseline is stored.
+                val pending = goAsync()
+                val stored = if (skewMs > toleranceMs) {
                     clockBaselineMs = currentOffsetMs
-                    saveClockBaseline(0L)
-                    listener.onBreachDetected(
-                        breachOf(
-                            ViolationType.SYSTEM_CLOCK_CHANGED,
-                            mapOf(
-                                "action" to intent.action.orEmpty(),
-                                "skewMs" to skewMs.toString(),
-                                "toleranceMs" to toleranceMs.toString()
+                    saveClockBaseline(0L).also {
+                        listener.onBreachDetected(
+                            breachOf(
+                                ViolationType.SYSTEM_CLOCK_CHANGED,
+                                mapOf(
+                                    "action" to intent.action.orEmpty(),
+                                    "skewMs" to skewMs.toString(),
+                                    "toleranceMs" to toleranceMs.toString()
+                                )
                             )
                         )
-                    )
+                    }
                 } else {
                     saveClockBaseline(currentOffsetMs - clockBaselineMs)
                 }
+                // Null when called outside a broadcast.
+                stored.invokeOnCompletion { pending?.finish() }
             }
             "android.intent.action.SIM_STATE_CHANGED" -> {
                 // An air-gapped device must have NO SIM. Only raise a breach when a SIM
@@ -119,15 +125,12 @@ class SystemSettingsDetector(
         return restored
     }
 
-    private fun saveClockBaseline(driftMs: Long) {
+    private fun saveClockBaseline(driftMs: Long): Deferred<Unit> =
         storeClockBaseline("${repository.currentBootCount()}:$clockBaselineMs:$driftMs")
-    }
 
     // The detector is built and receives its broadcasts on the main thread, and a
     // protected write does keystore work: it runs on the write thread, in order.
-    private fun storeClockBaseline(record: String) {
-        SecurityStateRepository.writeAsync { repository.setClockBaseline(record) }
-    }
+    private fun storeClockBaseline(record: String): Deferred<Unit> = repository.queueClockBaseline(record)
 
     fun getIntentFilter(): IntentFilter {
         return IntentFilter().apply {
