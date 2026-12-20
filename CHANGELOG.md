@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
+### Security
+
+- The clock that times countdowns, scoring windows and PIN lockouts keeps a floor in the Android Keystore. An older clock record put back is detected and starts the tamper response, and the clock never moves back below the floor, so a running wipe countdown is no longer postponed.
+- A deleted or unreadable threat score reads as the highest Threat Limit and starts the tamper response (it read as 0, which reset the accumulated score). After a transient Keystore error the stored score is read again.
+
+### Documentation
+
+- SECURITY.md lists the limits of the clock floor: an older clock record from less than one floor step earlier (15 minutes, or 1 minute once a deadline is set) is not detected.
+
 ## [0.1.1] - 2026-12-20
 
 ### Security
@@ -55,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/heyaibi/airgate/releases/tag/v0.1.2
 [0.1.1]: https://github.com/heyaibi/airgate/releases/tag/v0.1.1
 [0.1.0]: https://github.com/heyaibi/airgate/releases/tag/v0.1.0
