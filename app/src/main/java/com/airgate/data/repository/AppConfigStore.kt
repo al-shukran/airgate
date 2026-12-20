@@ -85,11 +85,11 @@ internal class AppConfigStore(
     /** Serializes the live-armed marker with the config writes and reads it follows. */
     private val markerLock = AppConfigStore::class.java
 
-    @Volatile
-    private var configCache: AppConfig? = null
+    /** A built config with the raw prefs snapshot it was built from, published as one value. */
+    private class CachedConfig(val config: AppConfig, val raw: List<String?>)
 
     @Volatile
-    private var configRawCache: List<String?>? = null
+    private var configCache: CachedConfig? = null
 
     fun getConfig(): AppConfig = readConfig(repair = true)!!
 
@@ -111,12 +111,11 @@ internal class AppConfigStore(
         }
         val raw = configKeys.map { key -> store.rawToString(snapshot[key]) }
         val cached = configCache
-        if (cached != null && configRawCache == raw) {
-            return cached
+        if (cached != null && cached.raw == raw) {
+            return cached.config
         }
         val config = buildConfig(repair) ?: return null
-        configCache = config
-        configRawCache = raw
+        configCache = CachedConfig(config, raw)
         return config
     }
 
@@ -186,7 +185,6 @@ internal class AppConfigStore(
         val live = config.isEnabled && !config.dryRunMode
         if (!live && !store.recordLiveArmed(false)) {
             configCache = null
-            configRawCache = null
             return
         }
         val committed = store.protectedPutAll(
@@ -217,16 +215,14 @@ internal class AppConfigStore(
         // state instead of serving values that never landed.
         if (committed && buildConfig() == config) {
             if (live) store.recordLiveArmed(true)
-            configCache = config
             val snapshot = try {
                 prefs.all
             } catch (e: Exception) {
                 emptyMap<String, Any?>()
             }
-            configRawCache = configKeys.map { key -> store.rawToString(snapshot[key]) }
+            configCache = CachedConfig(config, configKeys.map { key -> store.rawToString(snapshot[key]) })
         } else {
             configCache = null
-            configRawCache = null
         }
     }
 }
