@@ -61,7 +61,7 @@ internal class ViolationTracker(
         private const val PREFIX_VT_TIMESTAMP = "protected_vt_last_timestamp_"
         private const val PREFIX_VT_COUNT = "protected_vt_count_"
         private const val PREFIX_SCORING_GROUP_DATE = "protected_sg_date_"
-        private const val PREFIX_VT_REASON = "vt_reason_"
+        private const val PREFIX_VT_REASON = "protected_vt_reason_"
 
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
@@ -74,7 +74,8 @@ internal class ViolationTracker(
             PREFIX_VT_COUNT to "vt_count_",
             PREFIX_SCORING_GROUP_DATE to "sg_date_",
             ALERT_COUNT_PREFIX to "alert_count_",
-            ALERT_TIMESTAMP_PREFIX to "alert_timestamp_"
+            ALERT_TIMESTAMP_PREFIX to "alert_timestamp_",
+            PREFIX_VT_REASON to "vt_reason_"
         )
 
         /** Written with the first protected records: from then on plain records are never read. */
@@ -209,11 +210,12 @@ internal class ViolationTracker(
      * Also recorded for suppressed alarms so owners can review what was blocked.
      */
     fun recordVtReason(violationType: ViolationType, reason: String) {
-        prefs.edit { putString("$PREFIX_VT_REASON${violationType.name}", reason) }
+        synchronized(counterLock) { write(listOf("$PREFIX_VT_REASON${violationType.name}" to reason)) }
     }
 
     fun getVtReason(violationType: ViolationType): String? {
-        return prefs.getString("$PREFIX_VT_REASON${violationType.name}", null)
+        val key = "$PREFIX_VT_REASON${violationType.name}"
+        return if (migrated()) store.readProtectedValueOrNull(key) else prefs.all[legacyKeyOf(key)] as? String
     }
 
     fun getAllVtCounts(): Map<ViolationType, Int> {
@@ -233,10 +235,10 @@ internal class ViolationTracker(
             // The protected records leave the store's manifest in the same write,
             // so their absence is not read as deletion. Not yet migrated plain
             // records go too, so none can come back as a protected value.
-            if (migrateLocked()) store.removeProtected(*recordKeys().toTypedArray())
+            val pending = pendingMigration()
+            if (pending == null || store.protectedPutAll(pending.entries)) store.removeProtected(*recordKeys().toTypedArray())
             prefs.edit {
                 legacyKeys().forEach { remove(it) }
-                ViolationType.values().forEach { vt -> remove("$PREFIX_VT_REASON${vt.name}") }
             }
         }
     }
@@ -250,26 +252,42 @@ internal class ViolationTracker(
      * by the next write.
      */
     fun migrate() {
-        synchronized(counterLock) { migrateLocked() }
+        synchronized(counterLock) {
+            val pending = pendingMigration() ?: return
+            // A failed move is retried at the next open or write; it is not tamper.
+            val moved = ProtectedPrefsStore.withoutTamperLatch { store.protectedPutAll(pending.entries) }
+            if (moved) prefs.edit { pending.legacy.forEach { remove(it) } }
+        }
     }
 
-    private fun migrated(): Boolean = prefs.contains(KEY_MIGRATED) || store.wasWritten(KEY_MIGRATED)
+    /**
+     * True once the marker was written through the store (it is in the
+     * manifest). A plain value under the marker's name is not trusted.
+     */
+    private fun migrated(): Boolean = store.wasWritten(KEY_MIGRATED)
 
-    private fun migrateLocked(): Boolean {
-        if (migrated()) return true
+    private class Migration(val entries: List<Pair<String, String>>, val legacy: List<String>)
+
+    /** The plain records still to move and the marker, or null once moved. */
+    private fun pendingMigration(): Migration? {
+        if (migrated()) return null
         val all = runCatching { prefs.all }.getOrDefault(emptyMap())
         val legacy = legacyKeys().filter { it in all }
         val moved = legacy.mapNotNull { key ->
-            (all[key] as? Number)?.let { protectedKeyOf(key) to it.toString() }
+            when (val value = all[key]) {
+                is Number -> protectedKeyOf(key) to value.toString()
+                is String -> protectedKeyOf(key) to value
+                else -> null
+            }
         }
-        if (!store.protectedPutAll(moved + (KEY_MIGRATED to "1"))) return false
-        prefs.edit { legacy.forEach { remove(it) } }
-        return true
+        return Migration(moved + (KEY_MIGRATED to "1"), legacy)
     }
 
-    /** Persists [changes] as protected values, after moving any plain records over. */
+    /** Persists [changes] as protected values, in one write with any plain records still to move. */
     private fun write(changes: List<Pair<String, String>>) {
-        if (migrateLocked()) store.protectedPutAll(changes)
+        val pending = pendingMigration()
+        val written = store.protectedPutAll(pending?.entries.orEmpty() + changes)
+        if (written && pending != null) prefs.edit { pending.legacy.forEach { remove(it) } }
     }
 
     /** A protected record, or plain records until they were moved over. Absent or unreadable is [NONE]. */
@@ -301,7 +319,7 @@ internal class ViolationTracker(
     private fun recordKeys(): List<String> =
         ScoringGroup.values().map { "$PREFIX_SCORING_GROUP_DATE${it.name}" } +
             ViolationType.values().flatMap { vt ->
-                listOf(PREFIX_VT_COUNT, PREFIX_VT_TIMESTAMP, ALERT_COUNT_PREFIX, ALERT_TIMESTAMP_PREFIX).map { it + vt.name }
+                listOf(PREFIX_VT_COUNT, PREFIX_VT_TIMESTAMP, ALERT_COUNT_PREFIX, ALERT_TIMESTAMP_PREFIX, PREFIX_VT_REASON).map { it + vt.name }
             }
 
     private fun legacyKeys(): List<String> = recordKeys().map(::legacyKeyOf)

@@ -822,6 +822,7 @@ class SecurityStateRepositoryTest {
         // Fresh preferences: a healthy repository opened on [prefs] already
         // stored its protected records.
         val broken = SecurityStateRepository(InMemorySharedPreferences(), FailingPrefsCrypto())
+        ProtectedPrefsStore.consumeProcessTamperFlag()
 
         broken.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
 

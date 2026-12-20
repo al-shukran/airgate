@@ -230,24 +230,29 @@ internal class PinStore(
      * Moves the legacy plain counter and deadline into the protected keys not
      * written yet, values unchanged, and then drops the plain keys: once moved,
      * editing or deleting them is detected instead of clearing a lockout. With
-     * no plain value stored there is nothing to move. A move that fails keeps
-     * the plain values (still read as before) and is retried at the next open.
+     * no plain value stored the protected keys are written with no failures, so
+     * a plain value written later is never read. A move that fails keeps the
+     * plain values (still read as before) and is retried at the next open,
+     * without latching tamper.
      */
     fun migrateLegacyLockout() {
         synchronized(lockoutLock) {
             val all = runCatching { prefs.all }.getOrDefault(emptyMap())
             val attempts = all[LEGACY_KEY_PIN_FAILED_ATTEMPTS]
             val deadline = all[LEGACY_KEY_PIN_LOCKOUT_UNTIL]
-            if (attempts == null && deadline == null) return
+            // Only a protected value in the manifest counts as moved: a plain value
+            // under a protected name is overwritten, never trusted.
             val moved = buildList {
-                if (!isMigrated(KEY_PIN_FAILED_ATTEMPTS)) {
+                if (!store.wasWritten(KEY_PIN_FAILED_ATTEMPTS)) {
                     add(KEY_PIN_FAILED_ATTEMPTS to ((attempts as? Number)?.toInt() ?: 0).coerceAtLeast(0).toString())
                 }
-                if (!isMigrated(KEY_PIN_LOCKOUT_UNTIL)) {
+                if (!store.wasWritten(KEY_PIN_LOCKOUT_UNTIL)) {
                     add(KEY_PIN_LOCKOUT_UNTIL to ((deadline as? Number)?.toLong() ?: 0L).toString())
                 }
             }
-            if (moved.isNotEmpty() && !store.protectedPutAll(moved)) return
+            // A failed move keeps the plain values and is retried at the next open; it is not tamper.
+            if (moved.isNotEmpty() && !ProtectedPrefsStore.withoutTamperLatch { store.protectedPutAll(moved) }) return
+            if (attempts == null && deadline == null) return
             prefs.edit {
                 remove(LEGACY_KEY_PIN_FAILED_ATTEMPTS)
                 remove(LEGACY_KEY_PIN_LOCKOUT_UNTIL)

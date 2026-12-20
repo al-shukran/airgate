@@ -132,6 +132,8 @@ class ProtectedViolationRecordsTest {
         val repository = repository()
 
         assertEquals(5, repository.getVtCount(vt))
+        repository.recordVtBreach(vt)
+        assertEquals("the moved occurrence time keeps the window open", 6, repository.getVtCount(vt))
         assertFalse("the claimed point stays claimed", repository.claimScoringGroupPoint(vt))
         assertFalse("the alert cap still holds", repository.shouldTriggerAlarmAlert(vt, 2, 60))
         assertEquals(3, repository.getPinFailedAttempts())
@@ -167,6 +169,90 @@ class ProtectedViolationRecordsTest {
 
         assertTrue(repository.claimScoringGroupPoint(vt))
         assertTrue(repository.shouldTriggerAlarmAlert(vt, 2, 60))
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `plain PIN failures written after a clean upgrade are ignored`() {
+        val repository = repository()
+        prefs.edit().putInt("pin_failed_attempts", 4).putLong("pin_lockout_until", elapsed + 3_600_000L).apply()
+
+        assertEquals(0, repository.getPinFailedAttempts())
+        assertEquals(0L, repository.getPinLockoutUntil())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a violation reason is protected and moves over`() {
+        prefs.edit().putString("vt_reason_${vt.name}", "Missing: wifi").apply()
+        val repository = repository()
+        assertEquals("Missing: wifi", repository.getVtReason(vt))
+        assertFalse(prefs.contains("vt_reason_${vt.name}"))
+
+        repository.recordVtReason(vt, "Missing: bluetooth")
+        prefs.edit().putString("protected_vt_reason_${vt.name}", "benign").commit()
+
+        assertEquals(null, repository.getVtReason(vt))
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a plain marker is not trusted`() {
+        prefs.edit()
+            .putString("violation_records_protected", "1")
+            .putLong("sg_date_$group", elapsed - 1_000L)
+            .apply()
+
+        assertFalse("the plain claim is moved, not dropped", repository().claimScoringGroupPoint(vt))
+
+        // Removing the marker and planting an expired plain date does not reopen the point.
+        prefs.edit().remove("violation_records_protected").putLong("sg_date_$group", -86_400_000L).apply()
+        assertFalse(repository().claimScoringGroupPoint(vt))
+    }
+
+    @Test
+    fun `a plain value under a protected PIN name does not stop the lockout moving`() {
+        prefs.edit()
+            .putInt("pin_failed_attempts", 5)
+            .putLong("pin_lockout_until", elapsed + 60_000L)
+            .putString("pin_failed_attempts_protected", "0")
+            .putString("pin_lockout_until_protected", "0")
+            .apply()
+
+        val repository = repository()
+
+        assertEquals(5, repository.getPinFailedAttempts())
+        assertEquals(elapsed + 60_000L, repository.getPinLockoutUntil())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a move that fails at open raises no tamper and is retried`() {
+        prefs.edit()
+            .putInt("vt_count_${vt.name}", 5)
+            .putInt("pin_failed_attempts", 3)
+            .apply()
+        val crypto = object : com.airgate.data.crypto.PrefsCrypto {
+            val delegate = JvmPrefsCrypto()
+            var failing = true
+            override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> =
+                if (failing) throw IllegalStateException("keystore busy") else delegate.encrypt(data, aad)
+            override fun decrypt(ciphertext: ByteArray, iv: ByteArray, aad: ByteArray): ByteArray =
+                delegate.decrypt(ciphertext, iv, aad)
+            override fun hmac(data: ByteArray): ByteArray = delegate.hmac(data)
+        }
+
+        val failed = SecurityStateRepository(prefs, crypto) { elapsed }
+        assertFalse("a failed move is not tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        assertEquals(5, failed.getVtCount(vt))
+        assertEquals(3, failed.getPinFailedAttempts())
+
+        crypto.failing = false
+        val retried = SecurityStateRepository(prefs, crypto) { elapsed }
+        assertEquals(5, retried.getVtCount(vt))
+        assertEquals(3, retried.getPinFailedAttempts())
+        assertFalse(prefs.contains("vt_count_${vt.name}"))
+        assertFalse(prefs.contains("pin_failed_attempts"))
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
