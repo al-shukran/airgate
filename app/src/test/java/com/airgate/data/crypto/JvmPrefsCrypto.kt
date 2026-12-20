@@ -80,7 +80,11 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
 
     override fun wipeDeadline(): Long? = recordedWipeDeadline
 
+    @Volatile
+    var failWipeDeadline = false
+
     override fun recordWipeDeadline(deadline: Long) {
+        if (failWipeDeadline) throw IllegalStateException("keystore unavailable")
         recordedWipeDeadline = deadline.takeIf { it > 0L }
     }
 }

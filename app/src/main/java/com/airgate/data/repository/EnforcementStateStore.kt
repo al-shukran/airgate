@@ -71,6 +71,12 @@ internal class EnforcementStateStore(
         private val streakLock = Any()
 
         /**
+         * Keeps the two copies of the wipe deadline from being read between a
+         * writer's two writes, which would look like tampering.
+         */
+        private val deadlineLock = Any()
+
+        /**
          * Process-wide observable mirror of the persisted security state. The
          * repository is constructed independently by several components that run
          * concurrently (the watchdog service, the audit loop, schedulers, broadcast
@@ -201,29 +207,27 @@ internal class EnforcementStateStore(
      * wipe still fires on time. A plain deadline from an earlier version is
      * moved over on the first read.
      */
-    fun getWipeDeadline(): Long {
+    fun getWipeDeadline(): Long = synchronized(deadlineLock) {
         val outside = store.wipeDeadline()
         if (outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
             val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
             if (plain > 0L) setWipeDeadline(plain)
-            return plain
+            return@synchronized plain
         }
         val stored = store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull()
         if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
-        return outside ?: stored ?: 0L
+        outside ?: stored ?: 0L
     }
 
-    fun setWipeDeadline(deadline: Long) {
-        // The outside record is removed first and set last, so no interruption
-        // leaves it disagreeing with the stored value. A cancel that cannot
-        // remove it keeps the stored value too: the two stay consistent, and a
-        // deadline is only acted on while a countdown is running.
-        if (!store.recordWipeDeadline(0L) && deadline <= 0L) return
-        val stored = store.protectedPutString(KEY_WIPE_DEADLINE, deadline.toString())
-        prefs.edit {
-            if (stored) remove(KEY_PLAIN_WIPE_DEADLINE) else putLong(KEY_PLAIN_WIPE_DEADLINE, deadline)
+    fun setWipeDeadline(deadline: Long): Unit = synchronized(deadlineLock) {
+        // A new deadline is recorded outside the file first, so it holds even if
+        // the file write fails. A cancel removes that record first, and keeps the
+        // stored value when it cannot: the two stay consistent, and a deadline is
+        // only acted on while a countdown is running.
+        if (!store.recordWipeDeadline(deadline) && deadline <= 0L) return@synchronized
+        if (store.protectedPutString(KEY_WIPE_DEADLINE, deadline.toString())) {
+            prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
         }
-        if (deadline > 0L) store.recordWipeDeadline(deadline)
     }
 
     /**

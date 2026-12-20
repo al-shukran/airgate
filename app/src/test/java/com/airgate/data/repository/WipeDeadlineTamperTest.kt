@@ -58,14 +58,17 @@ class WipeDeadlineTamperTest {
     @Test
     fun `an edited deadline still fires on time`() {
         val deadline = startCountdown()
-        prefs.edit().putString("wipe_deadline_protected", "enc:broken").commit()
+        prefs.edit()
+            .putString("wipe_deadline_protected", "enc:broken")
+            .putLong("wipe_deadline", deadline + 1_000_000L)
+            .commit()
         assertDeadlineHeld(deadline)
     }
 
     @Test
     fun `a deleted deadline still fires on time`() {
         val deadline = startCountdown()
-        prefs.edit().remove("wipe_deadline_protected").commit()
+        prefs.edit().remove("wipe_deadline_protected").remove("wipe_deadline").commit()
         assertDeadlineHeld(deadline)
     }
 
@@ -76,6 +79,32 @@ class WipeDeadlineTamperTest {
         val deadline = startCountdown()
         prefs.edit().putString("wipe_deadline_protected", older).commit()
         assertDeadlineHeld(deadline)
+    }
+
+    @Test
+    fun `a cancel that cannot remove the outside record does not read as tampering`() {
+        val deadline = startCountdown()
+        crypto.failWipeDeadline = true
+
+        repository().setWipeDeadline(0L)
+
+        assertEquals(deadline, repository().getWipeDeadline())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `reads during cancels and new countdowns never latch tamper`() {
+        startCountdown()
+        val writer = repository()
+        val reader = repository()
+        val reads = kotlin.concurrent.thread { repeat(2_000) { reader.getWipeDeadline() } }
+        repeat(200) {
+            writer.setWipeDeadline(0L)
+            writer.setWipeDeadline(90_000L + it)
+        }
+        reads.join()
+
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test

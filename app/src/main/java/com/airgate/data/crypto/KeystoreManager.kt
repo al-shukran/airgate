@@ -161,8 +161,7 @@ class KeystoreManager(
 
     /** The deadline is carried in an alias name, like the generation below. */
     override fun wipeDeadline(): Long? = wipeDeadlineAliases()
-        .mapNotNull { it.removePrefix(wipeDeadlinePrefix).toLongOrNull() }
-        .maxOrNull()
+        .maxOfOrNull { it.removePrefix(wipeDeadlinePrefix).toLong() }
 
     override fun recordWipeDeadline(deadline: Long) {
         wipeDeadlineAliases().forEach { keyStore.deleteEntry(it) }
@@ -170,7 +169,10 @@ class KeystoreManager(
     }
 
     private fun wipeDeadlineAliases(): List<String> =
-        keyStore.aliases().toList().filter { it.startsWith(wipeDeadlinePrefix) }
+        // A numeric rest only: the default prefix also starts the other stores' names.
+        keyStore.aliases().toList().filter {
+            it.startsWith(wipeDeadlinePrefix) && it.removePrefix(wipeDeadlinePrefix).toLongOrNull() != null
+        }
 
     /**
      * The generation is carried in an alias name, so it lives in the keystore
