@@ -84,29 +84,30 @@ fun PinManagementScreen(
     var verifyingCurrentPin by remember { mutableStateOf(false) }
 
     fun saveNewPin() {
-        // PBKDF2 (120k rounds) takes ~100-300ms; never block the UI thread.
+        // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
         val newPin = newPinText
         val pinManager = PinManager()
         isSubmitting = true
         scope.launch {
             val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-            val hash = withContext(Dispatchers.Default) { pinManager.hashPin(newPin, salt) }
+            val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt) }.getOrNull() }
             // Re-derive the hash from the typed PIN and confirm it matches
             // before anything is persisted: never commit a credential that
             // cannot verify the PIN it is meant to represent.
-            val saved = withContext(Dispatchers.Default) {
+            // A keystore failure leaves no hash: "Could not save PIN", never a crash.
+            val saved = hash != null && withContext(Dispatchers.Default) {
                 pinManager.verifyPin(
                     newPin,
                     salt,
                     hash,
-                    PinManager.DEFAULT_ITERATIONS,
-                    PinManager.DEFAULT_ALGORITHM
+                    PinManager.CURRENT_ITERATIONS,
+                    PinManager.KEYED_ALGORITHM
                 )
             } && repository.savePin(
                 hash,
                 salt,
-                PinManager.DEFAULT_ITERATIONS,
-                PinManager.DEFAULT_ALGORITHM
+                PinManager.CURRENT_ITERATIONS,
+                PinManager.KEYED_ALGORITHM
             )
 
             isSubmitting = false
@@ -222,7 +223,7 @@ fun PinManagementScreen(
             }
 
             InfoIconRow(
-                text = "Stored as a PBKDF2-HMAC-SHA256 hash (120,000 rounds). Your old PIN stops working immediately."
+                text = "Keyed by this phone's keystore, then stored as a PBKDF2-HMAC-SHA256 hash (600,000 rounds). Your old PIN stops working immediately."
             )
 
             if (successMessage.isNotEmpty()) {

@@ -23,6 +23,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
+import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
@@ -47,6 +48,7 @@ class SecurityStateRepository(
     private val bluetoothConnectAllowedProvider: () -> Boolean = { true },
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
     private val bootCountProvider: () -> Int? = { null },
+    private val pinKeyAvailable: () -> Boolean = PinManager::isPinKeyAvailable,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -60,6 +62,9 @@ class SecurityStateRepository(
 
     companion object {
         private const val PREFS_NAME = "airgate_secure_prefs"
+
+        /** Serializes every PIN record write across repository instances. */
+        private val pinWriteLock = Any()
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
         /** Longest stretch of monotonic time a reboot can lose while no countdown is pending. */
@@ -112,7 +117,7 @@ class SecurityStateRepository(
     }
 
     private val store = ProtectedPrefsStore(prefs, crypto)
-    private val clock = MonotonicClock(prefs, bootCountProvider, elapsedRealtimeProvider)
+    private val clock = MonotonicClock(prefs, bootCountProvider, store, elapsedRealtimeProvider)
     private val pinStore = PinStore(prefs, store, clock)
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)
@@ -137,8 +142,17 @@ class SecurityStateRepository(
      */
     fun isPinUsable(): Boolean {
         if (!isPinSet()) return false
-        return getPinData() != null
+        return usablePinData() != null
     }
+
+    /**
+     * The stored PIN record when it can be verified: readable, and for a
+     * keystore-keyed record ([PinManager.KEYED_ALGORITHM]) its keystore key
+     * still exists. A keyed record whose key is gone is unreadable, never a
+     * wrong PIN, so it cannot feed the lockout.
+     */
+    fun usablePinData(): PinData? =
+        getPinData()?.takeIf { it.algorithm != PinManager.KEYED_ALGORITHM || pinKeyAvailable() }
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
@@ -148,7 +162,23 @@ class SecurityStateRepository(
      *   any) remains usable.
      */
     fun savePin(pinHash: ByteArray, salt: ByteArray, iterations: Int, algorithm: String): Boolean =
-        pinStore.savePin(pinHash, salt, iterations, algorithm)
+        synchronized(pinWriteLock) { pinStore.savePin(pinHash, salt, iterations, algorithm) }
+
+    /**
+     * Saves the PIN record only while the stored hash is still [expectedHash]
+     * (one step under the lock every PIN save takes), so an upgrade of an old
+     * record never overwrites a PIN changed meanwhile.
+     */
+    fun replacePinIfUnchanged(
+        expectedHash: ByteArray,
+        pinHash: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        algorithm: String
+    ): Boolean = synchronized(pinWriteLock) {
+        getPinData()?.hash?.contentEquals(expectedHash) == true &&
+            pinStore.savePin(pinHash, salt, iterations, algorithm)
+    }
 
     fun getPinData(): PinData? = pinStore.getPinData()
 
