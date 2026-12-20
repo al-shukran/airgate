@@ -102,21 +102,32 @@ internal class AppConfigStore(
     fun getConfigWithoutRepair(): AppConfig? = readConfig(repair = false)
 
     private fun readConfig(repair: Boolean): AppConfig? {
-        // Snapshot prefs once: prefs.all returns a full map copy; reading it
-        // per-key would make 17 copies for the fingerprint alone on every getConfig().
+        val cached = configCache
+        if (cached != null && cached.raw == rawConfig()) {
+            return cached.config
+        }
+        // Every config write holds markerLock, so the values snapshotted under it
+        // are the ones the config is built from. A snapshot taken before a
+        // concurrent save would pair the saved config with the older values.
+        synchronized(markerLock) {
+            val raw = rawConfig()
+            val config = buildConfig(repair) ?: return null
+            configCache = CachedConfig(config, raw)
+            return config
+        }
+    }
+
+    /**
+     * The raw stored config values. prefs.all is snapshotted once: it returns a
+     * full map copy, and reading it per key would make 17 copies.
+     */
+    private fun rawConfig(): List<String?> {
         val snapshot = try {
             prefs.all
         } catch (e: Exception) {
             emptyMap<String, Any?>()
         }
-        val raw = configKeys.map { key -> store.rawToString(snapshot[key]) }
-        val cached = configCache
-        if (cached != null && cached.raw == raw) {
-            return cached.config
-        }
-        val config = buildConfig(repair) ?: return null
-        configCache = CachedConfig(config, raw)
-        return config
+        return configKeys.map { key -> store.rawToString(snapshot[key]) }
     }
 
     /**
@@ -215,12 +226,7 @@ internal class AppConfigStore(
         // state instead of serving values that never landed.
         if (committed && buildConfig() == config) {
             if (live) store.recordLiveArmed(true)
-            val snapshot = try {
-                prefs.all
-            } catch (e: Exception) {
-                emptyMap<String, Any?>()
-            }
-            configCache = CachedConfig(config, configKeys.map { key -> store.rawToString(snapshot[key]) })
+            configCache = CachedConfig(config, rawConfig())
         } else {
             configCache = null
         }
