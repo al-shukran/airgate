@@ -35,6 +35,13 @@ import com.airgate.domain.model.ViolationType
  * the alert cap are scarce, enforcement-critical resources: a lost update there
  * means a double-claimed point or a doubled alert.
  *
+ * The scoring-point claim dates, occurrence counts and alert limits are
+ * protected values ([ProtectedPrefsStore]): an edited, deleted or unreadable one
+ * latches tamper and reads as absent, which never suppresses a point or an
+ * alert. Installs from earlier builds kept them as plain preferences; [migrate]
+ * moves those values over unchanged, and once it has run plain values are never
+ * read again.
+ *
  * Windows are measured on the [MonotonicClock], not the wall clock: moving the
  * device clock (itself a monitored breach) must neither re-open a group's daily
  * point nor freeze it. A claim persists the clock anchor so its window survives
@@ -45,20 +52,34 @@ import com.airgate.domain.model.ViolationType
  */
 internal class ViolationTracker(
     private val prefs: SharedPreferences,
+    private val store: ProtectedPrefsStore,
     private val clock: MonotonicClock,
     private val wallClock: () -> Long = { System.currentTimeMillis() },
     private val streakProvider: () -> Int
 ) {
     companion object {
-        private const val PREFIX_VT_TIMESTAMP = "vt_last_timestamp_"
-        private const val PREFIX_VT_COUNT = "vt_count_"
-        private const val PREFIX_SCORING_GROUP_DATE = "sg_date_"
-        private const val PREFIX_VT_REASON = "vt_reason_"
+        private const val PREFIX_VT_TIMESTAMP = "protected_vt_last_timestamp_"
+        private const val PREFIX_VT_COUNT = "protected_vt_count_"
+        private const val PREFIX_SCORING_GROUP_DATE = "protected_sg_date_"
+        private const val PREFIX_VT_REASON = "protected_vt_reason_"
 
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
-        private const val ALERT_COUNT_PREFIX = "alert_count_"
-        private const val ALERT_TIMESTAMP_PREFIX = "alert_timestamp_"
+        private const val ALERT_COUNT_PREFIX = "protected_alert_count_"
+        private const val ALERT_TIMESTAMP_PREFIX = "protected_alert_timestamp_"
+
+        /** Plain keys of earlier builds, by the protected prefix that replaces each. */
+        private val LEGACY_PREFIXES = mapOf(
+            PREFIX_VT_TIMESTAMP to "vt_last_timestamp_",
+            PREFIX_VT_COUNT to "vt_count_",
+            PREFIX_SCORING_GROUP_DATE to "sg_date_",
+            ALERT_COUNT_PREFIX to "alert_count_",
+            ALERT_TIMESTAMP_PREFIX to "alert_timestamp_",
+            PREFIX_VT_REASON to "vt_reason_"
+        )
+
+        /** Written with the first protected records: from then on plain records are never read. */
+        private const val KEY_MIGRATED = "violation_records_protected"
 
         /** No monotonic reading reaches this (about 31 years of uptime); wall-clock timestamps since 2001 are above it. */
         private const val LEGACY_WALL_CLOCK_FLOOR = 1_000_000_000_000L
@@ -87,20 +108,16 @@ internal class ViolationTracker(
             // Track occurrence count within the current scoring window.
             // The counter is reset when the window elapses and saturates at Int.MAX_VALUE,
             // so it can never grow without bound across many 10s polls.
-            val currentCount = prefs.getInt("$PREFIX_VT_COUNT$vtKey", 0)
-            val lastTimestamp = prefs.getLong("$PREFIX_VT_TIMESTAMP$vtKey", NONE)
+            val currentCount = readInt("$PREFIX_VT_COUNT$vtKey")
+            val lastTimestamp = readLong("$PREFIX_VT_TIMESTAMP$vtKey")
 
-            val editor = prefs.edit()
             val isVtDebounced = ageMs(lastTimestamp, now) < windowMs
             val newCount = if (isVtDebounced) {
                 if (currentCount == Int.MAX_VALUE) Int.MAX_VALUE else currentCount + 1
             } else 1
-            editor.putInt("$PREFIX_VT_COUNT$vtKey", newCount)
-            if (!isVtDebounced) {
-                editor.putLong("$PREFIX_VT_TIMESTAMP$vtKey", now)
-            }
-
-            editor.apply()
+            val changes = mutableListOf("$PREFIX_VT_COUNT$vtKey" to newCount.toString())
+            if (!isVtDebounced) changes += "$PREFIX_VT_TIMESTAMP$vtKey" to now.toString()
+            write(changes)
         }
     }
 
@@ -115,12 +132,12 @@ internal class ViolationTracker(
         synchronized(counterLock) {
             val now = clock.now()
             val sgKey = violationType.scoringGroup.name
-            val lastSgDate = prefs.getLong("$PREFIX_SCORING_GROUP_DATE$sgKey", NONE)
+            val lastSgDate = readLong("$PREFIX_SCORING_GROUP_DATE$sgKey")
             val isSgDebounced = ageMs(lastSgDate, now) < windowMs
             if (!isSgDebounced) {
                 // The claim's window must survive a reboot: anchor the clock at it.
                 clock.persistNow()
-                prefs.edit().putLong("$PREFIX_SCORING_GROUP_DATE$sgKey", now).apply()
+                write(listOf("$PREFIX_SCORING_GROUP_DATE$sgKey" to now.toString()))
                 return true
             }
             return false
@@ -138,25 +155,19 @@ internal class ViolationTracker(
             val alertTimestampKey = "$ALERT_TIMESTAMP_PREFIX$vtKey"
             val now = clock.now()
 
-            val lastAlertTime = prefs.getLong(alertTimestampKey, NONE)
-            val currentAlerts = prefs.getInt(alertCountKey, 0)
+            val lastAlertTime = readLong(alertTimestampKey)
+            val currentAlerts = readInt(alertCountKey)
             val tailMs = tailMinutes * 60 * 1000L
 
             // If this is the first alert or tail window has elapsed, reset counter to 1 and fire
             if (lastAlertTime == NONE || ageMs(lastAlertTime, now) > tailMs) {
-                prefs.edit {
-                    putInt(alertCountKey, 1)
-                    putLong(alertTimestampKey, now)
-                }
+                write(listOf(alertCountKey to "1", alertTimestampKey to now.toString()))
                 return true
             }
 
             // If under maxAlerts limit, increment counter and fire
             if (currentAlerts < maxAlerts) {
-                prefs.edit {
-                    putInt(alertCountKey, currentAlerts + 1)
-                    putLong(alertTimestampKey, now)
-                }
+                write(listOf(alertCountKey to (currentAlerts + 1).toString(), alertTimestampKey to now.toString()))
                 return true
             }
 
@@ -167,7 +178,7 @@ internal class ViolationTracker(
 
     fun isScoringGroupClaimedToday(scoringGroup: ScoringGroup, windowMs: Long = ONE_DAY_MS): Boolean {
         if (streakProvider() == 0) return false
-        val lastSgDate = prefs.getLong("$PREFIX_SCORING_GROUP_DATE${scoringGroup.name}", NONE)
+        val lastSgDate = readLong("$PREFIX_SCORING_GROUP_DATE${scoringGroup.name}")
         return ageMs(lastSgDate, clock.now()) < windowMs
     }
 
@@ -184,13 +195,11 @@ internal class ViolationTracker(
         else -> (now - stored).coerceAtLeast(0L)
     }
 
-    fun getVtCount(violationType: ViolationType): Int {
-        return prefs.getInt("$PREFIX_VT_COUNT${violationType.name}", 0)
-    }
+    fun getVtCount(violationType: ViolationType): Int = readInt("$PREFIX_VT_COUNT${violationType.name}")
 
     fun setVtCount(violationType: ViolationType, count: Int) {
         synchronized(counterLock) {
-            prefs.edit { putInt("$PREFIX_VT_COUNT${violationType.name}", count.coerceIn(0, Int.MAX_VALUE)) }
+            write(listOf("$PREFIX_VT_COUNT${violationType.name}" to count.coerceIn(0, Int.MAX_VALUE).toString()))
         }
     }
 
@@ -201,11 +210,12 @@ internal class ViolationTracker(
      * Also recorded for suppressed alarms so owners can review what was blocked.
      */
     fun recordVtReason(violationType: ViolationType, reason: String) {
-        prefs.edit { putString("$PREFIX_VT_REASON${violationType.name}", reason) }
+        synchronized(counterLock) { write(listOf("$PREFIX_VT_REASON${violationType.name}" to reason)) }
     }
 
     fun getVtReason(violationType: ViolationType): String? {
-        return prefs.getString("$PREFIX_VT_REASON${violationType.name}", null)
+        val key = "$PREFIX_VT_REASON${violationType.name}"
+        return if (migrated()) store.readProtectedValueOrNull(key) else prefs.all[legacyKeyOf(key)] as? String
     }
 
     fun getAllVtCounts(): Map<ViolationType, Int> {
@@ -222,18 +232,95 @@ internal class ViolationTracker(
     /** Clears all scoring group timestamps, VT count records, and alert rate limiters. */
     fun reset() {
         synchronized(counterLock) {
+            // The protected records leave the store's manifest in the same write,
+            // so their absence is not read as deletion. Not yet migrated plain
+            // records go too, so none can come back as a protected value.
+            val pending = pendingMigration()
+            if (pending == null || store.protectedPutAll(pending.entries)) store.removeProtected(*recordKeys().toTypedArray())
             prefs.edit {
-                ScoringGroup.values().forEach { sg ->
-                    remove("$PREFIX_SCORING_GROUP_DATE${sg.name}")
-                }
-                ViolationType.values().forEach { vt ->
-                    remove("$PREFIX_VT_COUNT${vt.name}")
-                    remove("$PREFIX_VT_TIMESTAMP${vt.name}")
-                    remove("$PREFIX_VT_REASON${vt.name}")
-                    remove("$ALERT_COUNT_PREFIX${vt.name}")
-                    remove("$ALERT_TIMESTAMP_PREFIX${vt.name}")
-                }
+                legacyKeys().forEach { remove(it) }
             }
         }
     }
+
+    /**
+     * Moves the plain records of earlier builds into protected ones, values
+     * unchanged, together with the marker after which plain records are never
+     * read. Runs once the store's integrity checks have run
+     * ([ProtectedPrefsStore.ensureManifest]), so a write here never seals a
+     * changed file. A move that fails keeps the plain records and is retried
+     * by the next write.
+     */
+    fun migrate() {
+        synchronized(counterLock) {
+            val pending = pendingMigration() ?: return
+            // A failed move is retried at the next open or write; it is not tamper.
+            val moved = ProtectedPrefsStore.withoutTamperLatch { store.protectedPutAll(pending.entries) }
+            if (moved) prefs.edit { pending.legacy.forEach { remove(it) } }
+        }
+    }
+
+    /**
+     * True once the marker was written through the store (it is in the
+     * manifest). A plain value under the marker's name is not trusted.
+     */
+    private fun migrated(): Boolean = store.wasWritten(KEY_MIGRATED)
+
+    private class Migration(val entries: List<Pair<String, String>>, val legacy: List<String>)
+
+    /** The plain records still to move and the marker, or null once moved. */
+    private fun pendingMigration(): Migration? {
+        if (migrated()) return null
+        val all = runCatching { prefs.all }.getOrDefault(emptyMap())
+        val legacy = legacyKeys().filter { it in all }
+        val moved = legacy.mapNotNull { key ->
+            when (val value = all[key]) {
+                is Number -> protectedKeyOf(key) to value.toString()
+                is String -> protectedKeyOf(key) to value
+                else -> null
+            }
+        }
+        return Migration(moved + (KEY_MIGRATED to "1"), legacy)
+    }
+
+    /** Persists [changes] as protected values, in one write with any plain records still to move. */
+    private fun write(changes: List<Pair<String, String>>) {
+        val pending = pendingMigration()
+        val written = store.protectedPutAll(pending?.entries.orEmpty() + changes)
+        if (written && pending != null) prefs.edit { pending.legacy.forEach { remove(it) } }
+    }
+
+    /** A protected record, or plain records until they were moved over. Absent or unreadable is [NONE]. */
+    private fun readLong(key: String): Long =
+        if (migrated()) {
+            store.readProtectedValueOrNull(key)?.toLongOrNull() ?: NONE
+        } else {
+            (prefs.all[legacyKeyOf(key)] as? Number)?.toLong() ?: NONE
+        }
+
+    private fun readInt(key: String): Int =
+        if (migrated()) {
+            store.readProtectedValueOrNull(key)?.toIntOrNull() ?: 0
+        } else {
+            (prefs.all[legacyKeyOf(key)] as? Number)?.toInt() ?: 0
+        }
+
+    private fun legacyKeyOf(key: String): String {
+        val prefix = LEGACY_PREFIXES.keys.first { key.startsWith(it) }
+        return LEGACY_PREFIXES.getValue(prefix) + key.removePrefix(prefix)
+    }
+
+    private fun protectedKeyOf(legacyKey: String): String {
+        val (prefix, legacyPrefix) = LEGACY_PREFIXES.entries.first { legacyKey.startsWith(it.value) }.toPair()
+        return prefix + legacyKey.removePrefix(legacyPrefix)
+    }
+
+    /** Every protected record key: one per violation type, or per scoring group for the claim date. */
+    private fun recordKeys(): List<String> =
+        ScoringGroup.values().map { "$PREFIX_SCORING_GROUP_DATE${it.name}" } +
+            ViolationType.values().flatMap { vt ->
+                listOf(PREFIX_VT_COUNT, PREFIX_VT_TIMESTAMP, ALERT_COUNT_PREFIX, ALERT_TIMESTAMP_PREFIX, PREFIX_VT_REASON).map { it + vt.name }
+            }
+
+    private fun legacyKeys(): List<String> = recordKeys().map(::legacyKeyOf)
 }

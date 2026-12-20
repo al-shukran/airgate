@@ -90,6 +90,9 @@ class CounterConcurrencyTest {
     private val prefs = ThreadSafePrefs()
     private val repository = SecurityStateRepository(prefs, JvmPrefsCrypto()) { 0L }
 
+    private fun alertCount(vt: ViolationType): Int =
+        ProtectedPrefsStore(prefs, JvmPrefsCrypto()).protectedGetInt("protected_alert_count_${vt.name}", 0)
+
     private val dayMs = 86_400_000L
 
     private fun runConcurrently(threads: Int, iterations: Int, action: () -> Unit) {
@@ -301,7 +304,7 @@ class CounterConcurrencyTest {
         }
 
         assertEquals(4, outcomes.sum())
-        assertEquals(4, prefs.getInt("alert_count_${vt.name}", 0))
+        assertEquals(4, alertCount(vt))
     }
 
     @Test
@@ -312,7 +315,7 @@ class CounterConcurrencyTest {
         }
 
         assertEquals(8, outcomes.sum())
-        assertEquals(8, prefs.getInt("alert_count_${vt.name}", 0))
+        assertEquals(8, alertCount(vt))
     }
 
     // --- Dhizuku consecutive failures (SelfDefenseStateStore) ---
@@ -473,17 +476,19 @@ class CounterConcurrencyTest {
         // the cap and an old timestamp. The tail-elapse reset branch must discard
         // the stale count (otherwise the cap would rate-limit every call to
         // false), so a fresh episode is counted from 1 under concurrency.
-        prefs.edit()
-            .putInt("alert_count_${vt.name}", 99)
-            .putLong("alert_timestamp_${vt.name}", System.currentTimeMillis() - tailMs - 1000L)
-            .apply()
+        ProtectedPrefsStore(prefs, JvmPrefsCrypto()).protectedPutAll(
+            listOf(
+                "protected_alert_count_${vt.name}" to "99",
+                "protected_alert_timestamp_${vt.name}" to (System.currentTimeMillis() - tailMs - 1000L).toString()
+            )
+        )
 
         val outcomes = collectConcurrently(10, 1) {
             if (repository.shouldTriggerAlarmAlert(vt, maxAlerts = 10, tailMinutes = tailMinutes)) 1 else 0
         }
 
         assertEquals(10, outcomes.sum())
-        assertEquals(10, prefs.getInt("alert_count_${vt.name}", 0))
+        assertEquals(10, alertCount(vt))
     }
 
     @Test
@@ -505,6 +510,6 @@ class CounterConcurrencyTest {
         workers.forEach { it.join() }
 
         assertEquals(4, outcomes.count { it })
-        assertEquals(4, prefs.getInt("alert_count_${vt.name}", 0))
+        assertEquals(4, alertCount(vt))
     }
 }
