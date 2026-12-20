@@ -211,6 +211,26 @@ class ArmedWeakeningSettingsUiTest {
         assertEquals(armed, repository.getConfig())
     }
 
+    @Test
+    fun undoingAStricterChangeStillOnTheWriteThread_waitsForThePin() {
+        val start = AppConfig(isEnabled = true)
+        showSettings(start)
+        val release = java.util.concurrent.CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            click("paranoid_mode_switch")
+            composeRule.waitForIdle()
+            composeRule.mainClock.advanceTimeBy(1_000)
+            // Paranoid Mode is on its way to storage; turning it off weakens it.
+            click("paranoid_mode_switch")
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("Weaken Protection").assertExists()
+        } finally {
+            release.countDown()
+        }
+    }
+
     private companion object {
         const val PIN = "246810"
     }

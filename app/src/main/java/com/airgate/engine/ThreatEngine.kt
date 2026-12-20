@@ -128,10 +128,7 @@ class ThreatEngine(
             }
             ResponseTier.ALARM -> {
                 reactiveHardener.harden()
-                raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
-                if (canLaunchAlert()) {
-                    alarmNotifier.launch(event)
-                }
+                raiseBreachAlarm(event, canLaunchAlert)
             }
             ResponseTier.ALARM_STREAK -> {
                 reactiveHardener.harden()
@@ -160,10 +157,7 @@ class ThreatEngine(
                             repository.setSecurityState(SecurityState.ALARM_ACTIVE)
                         }
                     }
-                    raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
-                    if (canLaunchAlert()) {
-                        alarmNotifier.launch(event)
-                    }
+                    raiseBreachAlarm(event, canLaunchAlert)
                 }
             }
             ResponseTier.INSTANT_WIPE -> {
@@ -433,6 +427,15 @@ class ThreatEngine(
         }
         // The scheduled wipe is no longer pending once it fired (or was refused).
         repository.setWipeDeadline(0L)
+    }
+
+    /** A breach after an executed wipe keeps the wipe's alarm record and opens no alarm. */
+    private fun raiseBreachAlarm(event: BreachEvent, canLaunchAlert: () -> Boolean) {
+        if (repository.getSecurityState() == SecurityState.WIPING) return
+        raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
+        if (canLaunchAlert()) {
+            alarmNotifier.launch(event)
+        }
     }
 
     /**

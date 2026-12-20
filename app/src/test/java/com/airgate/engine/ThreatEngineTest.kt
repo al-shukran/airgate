@@ -535,11 +535,16 @@ class ThreatEngineTest {
 
     @Test
     fun `a streak breach below the threshold after the wipe leaves it executed`() {
-        repository.setSecurityState(SecurityState.WIPING)
+        threatEngine.executeWipeState()
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        val wipeAlarm = repository.getPendingAlarm()
 
         threatEngine.processBreach(breach(ViolationType.WIFI_TRANSCEIVER_ENABLED, ResponseTier.ALARM_STREAK))
+        threatEngine.processBreach(breach(ViolationType.WIFI_TRANSCEIVER_ENABLED, ResponseTier.ALARM))
 
         assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("the wipe's alarm record stays", wipeAlarm, repository.getPendingAlarm())
+        assertEquals(0, notifier.alarmLaunches)
     }
 
     @Test
