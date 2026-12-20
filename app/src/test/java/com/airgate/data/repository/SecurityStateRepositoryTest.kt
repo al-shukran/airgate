@@ -259,7 +259,7 @@ class SecurityStateRepositoryTest {
         assertFalse(repository.isPinUsable())
 
         // Toggling an unrelated setting with isEnabled still true must disarm.
-        val updated = repository.saveConfig(AppConfig(isEnabled = true, wipeThreshold = 5))
+        val updated = repository.saveConfig(AppConfig(isEnabled = true, wipeThreshold = 2))
         assertFalse(updated.isEnabled)
         assertFalse(repository.getConfig().isEnabled)
     }
@@ -501,9 +501,9 @@ class SecurityStateRepositoryTest {
 
         val revoked = SecurityStateRepository(prefs, JvmPrefsCrypto(), notificationsAllowedProvider = { false })
         // Toggling an unrelated setting with isEnabled still true does not disarm.
-        val updated = revoked.saveConfig(AppConfig(isEnabled = true, wipeThreshold = 5))
+        val updated = revoked.saveConfig(AppConfig(isEnabled = true, wipeThreshold = 2))
         assertTrue(updated.isEnabled)
-        assertEquals(5, updated.wipeThreshold)
+        assertEquals(2, updated.wipeThreshold)
         assertTrue(revoked.getConfig().isEnabled)
     }
 
@@ -575,9 +575,9 @@ class SecurityStateRepositoryTest {
 
         val revoked = SecurityStateRepository(prefs, JvmPrefsCrypto(), bluetoothConnectAllowedProvider = { false })
         // Toggling an unrelated setting with isEnabled still true does not disarm.
-        val updated = revoked.saveConfig(AppConfig(isEnabled = true, wipeThreshold = 5))
+        val updated = revoked.saveConfig(AppConfig(isEnabled = true, wipeThreshold = 2))
         assertTrue(updated.isEnabled)
-        assertEquals(5, updated.wipeThreshold)
+        assertEquals(2, updated.wipeThreshold)
         assertTrue(revoked.getConfig().isEnabled)
     }
 

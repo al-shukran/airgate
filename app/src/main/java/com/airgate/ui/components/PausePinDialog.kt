@@ -21,20 +21,26 @@ import com.airgate.data.repository.SecurityStateRepository
 
 /**
  * PIN gate for pausing the watchdog (the protection switches and a reset to
- * defaults while armed). [onVerified] runs the pause only after the Armed PIN
- * is verified.
+ * defaults while armed) and, with [pauses] false, for any other setting change
+ * that weakens an armed watchdog. [onVerified] runs the change only after the
+ * Armed PIN is verified.
  */
 @Composable
 fun PausePinDialog(
     repository: SecurityStateRepository,
+    pauses: Boolean = true,
     onDismiss: () -> Unit,
     onVerified: () -> Unit
 ) {
     PinVerifyDialog(
         repository = repository,
-        title = "Pause Protection",
-        description = "Pausing the watchdog requires your Armed PIN. A running wipe countdown keeps running; cancel it from the alarm banner.",
-        confirmLabel = "Pause",
+        title = if (pauses) "Pause Protection" else "Weaken Protection",
+        description = if (pauses) {
+            "Pausing the watchdog requires your Armed PIN. A running wipe countdown keeps running; cancel it from the alarm banner."
+        } else {
+            "This change weakens the armed watchdog, so it requires your Armed PIN."
+        },
+        confirmLabel = if (pauses) "Pause" else "Apply",
         onDismiss = onDismiss,
         onVerified = onVerified
     )

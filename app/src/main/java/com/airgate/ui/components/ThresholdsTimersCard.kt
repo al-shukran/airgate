@@ -39,7 +39,8 @@ fun ThresholdsTimersCard(
             value = config.wipeThreshold.toFloat(),
             valueRange = 1f..10f,
             steps = 8,
-            onValueChange = { onConfigChange(config.copy(wipeThreshold = it.toInt())) }
+            onValueChange = { onConfigChange(config.copy(wipeThreshold = it.toInt())) },
+            testTag = "threat_limit_slider"
         )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -78,7 +79,8 @@ fun ThresholdsTimersCard(
             value = config.graceWindowSeconds.toFloat(),
             valueRange = 0f..3600f,
             steps = (3600 / 30) - 1,
-            onValueChange = { onConfigChange(config.copy(graceWindowSeconds = it.toInt())) }
+            onValueChange = { onConfigChange(config.copy(graceWindowSeconds = it.toInt())) },
+            testTag = "grace_window_slider"
         )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -91,7 +93,8 @@ fun ThresholdsTimersCard(
             value = config.safetyNetIntervalMinutes.toFloat(),
             valueRange = 1f..60f,
             steps = 58,
-            onValueChange = { onConfigChange(config.copy(safetyNetIntervalMinutes = it.toInt())) }
+            onValueChange = { onConfigChange(config.copy(safetyNetIntervalMinutes = it.toInt())) },
+            testTag = "safety_net_slider"
         )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
@@ -104,7 +107,8 @@ fun ThresholdsTimersCard(
             value = config.clockSkewToleranceMinutes.toFloat(),
             valueRange = 1f..60f,
             steps = 58,
-            onValueChange = { onConfigChange(config.copy(clockSkewToleranceMinutes = it.toInt())) }
+            onValueChange = { onConfigChange(config.copy(clockSkewToleranceMinutes = it.toInt())) },
+            testTag = "clock_skew_slider"
         )
     }
 }
