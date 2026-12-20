@@ -31,6 +31,7 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.ResponseTier
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -188,6 +189,46 @@ class ArmedWeakeningSettingsUiTest {
         composeRule.waitUntil(15_000) { repository.getConfig().wipeThreshold < armed.wipeThreshold }
 
         composeRule.onNodeWithText("Weaken Protection").assertDoesNotExist()
+    }
+
+    @Test
+    fun restoringAChangeNotSavedYet_needsNoPin() {
+        val repository = showSettings(armed)
+
+        // Lower the limit, then put it back before the change is saved: the
+        // saved config never changed, so nothing is weakened.
+        val slider = composeRule.onNodeWithTag("threat_limit_slider").performScrollTo()
+        composeRule.mainClock.autoAdvance = false
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(2f) }
+        composeRule.mainClock.advanceTimeByFrame()
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(3f) }
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithText("Weaken Protection").assertDoesNotExist()
+        composeRule.mainClock.autoAdvance = true
+        composeRule.mainClock.advanceTimeBy(1_000)
+        drainProtectedWrites()
+        assertEquals(armed, repository.getConfig())
+    }
+
+    @Test
+    fun undoingAStricterChangeStillOnTheWriteThread_waitsForThePin() {
+        val start = AppConfig(isEnabled = true)
+        showSettings(start)
+        val release = java.util.concurrent.CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            click("paranoid_mode_switch")
+            composeRule.waitForIdle()
+            composeRule.mainClock.advanceTimeBy(1_000)
+            // Paranoid Mode is on its way to storage; turning it off weakens it.
+            click("paranoid_mode_switch")
+            composeRule.waitForIdle()
+
+            composeRule.onNodeWithText("Weaken Protection").assertExists()
+        } finally {
+            release.countDown()
+        }
     }
 
     private companion object {

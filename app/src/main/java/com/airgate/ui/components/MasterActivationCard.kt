@@ -33,6 +33,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -58,6 +60,7 @@ fun MasterActivationCard(
     onConfigChange: (AppConfig) -> Unit,
     onVerifiedConfigChange: (AppConfig) -> Unit
 ) {
+    val latestConfig by rememberUpdatedState(config)
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -108,7 +111,8 @@ fun MasterActivationCard(
                         // only after the PIN is verified.
                         if (!isChecked) {
                             onPauseRequested {
-                                onVerifiedConfigChange(config.copy(isEnabled = false))
+                                // The config as it is once the PIN is verified.
+                                onVerifiedConfigChange(latestConfig.copy(isEnabled = false))
                                 SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                             }
                             return@Switch

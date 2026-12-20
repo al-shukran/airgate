@@ -219,4 +219,12 @@ class AuthPinSubmitDecisionTest {
             decideAuthPinSubmit(repository, pinManager::verifyPin, "12")
         )
     }
+
+    @Test
+    fun `a pin that could not be checked is neither an unlock nor a wrong pin`() {
+        setReadablePin()
+        val cannotCheck: (String, ByteArray, ByteArray, Int, String) -> Boolean? = { _, _, _, _, _ -> null }
+
+        assertEquals(AuthPinSubmitDecision.CheckFailed, decideAuthPinSubmit(repository, cannotCheck, "123456"))
+    }
 }

@@ -105,7 +105,8 @@ fun SettingsScreen(
     var config by remember { mutableStateOf(repository.getConfig()) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var weakeningConfirm by remember { mutableStateOf<AppConfig?>(null) }
+    // The config the weakening change was made on, and the changed config.
+    var weakeningConfirm by remember { mutableStateOf<Pair<AppConfig, AppConfig>?>(null) }
     var unblockDebuggingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showDryRunDisableDialog by remember { mutableStateOf(false) }
     var showPinRequiredDialog by remember { mutableStateOf(false) }
@@ -137,12 +138,20 @@ fun SettingsScreen(
     // plain remember (not a state) so re-assigning it never triggers recomposition.
     val saveJobHolder = remember { arrayOfNulls<Job>(1) }
     val dirtyHolder = remember { arrayOf(false) }
+    // The last config handed to the write thread, which may not have landed yet.
+    val queuedHolder = remember { arrayOfNulls<AppConfig>(1) }
     fun saveConfig(newConfig: AppConfig) {
         // While armed, a change that weakens enforcement waits for the Armed
         // PIN; the config stays untouched until it is verified. An unusable PIN
         // cannot be verified: the change goes on to the disarm below instead.
-        if (config.isWeakenedBy(newConfig) && repository.isPinUsable()) {
-            weakeningConfirm = newConfig
+        // Judged against the saved config and any config still on the write
+        // thread (armed as shown here, since an arm or pause is saved at once),
+        // so undoing a change not handed to the write thread yet needs no PIN.
+        val saved = repository.getConfig().copy(isEnabled = config.isEnabled)
+        val queued = queuedHolder[0]?.copy(isEnabled = config.isEnabled)
+        val weakens = saved.isWeakenedBy(newConfig) || queued?.isWeakenedBy(newConfig) == true
+        if (weakens && repository.isPinUsable()) {
+            weakeningConfirm = config to newConfig
             return
         }
         // The watchdog must never be enabled without a usable Armed PIN.
@@ -159,6 +168,7 @@ fun SettingsScreen(
         saveJobHolder[0] = settingsScope.launch {
             delay(300)
             val pending = config
+            queuedHolder[0] = pending
             SecurityStateRepository.write { repository.saveConfig(pending) }
             dirtyHolder[0] = false
         }
@@ -170,6 +180,7 @@ fun SettingsScreen(
     fun flushConfigNow() {
         saveJobHolder[0]?.cancel()
         val pending = config
+        queuedHolder[0] = pending
         SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
         dirtyHolder[0] = false
     }
@@ -179,6 +190,7 @@ fun SettingsScreen(
         saveJobHolder[0]?.cancel()
         dirtyHolder[0] = false
         config = newConfig
+        queuedHolder[0] = newConfig
         val saved = SecurityStateRepository.writeAsync { repository.saveConfig(newConfig, armedPinVerified = true) }
         settingsScope.launch {
             val effective = saved.await()
@@ -268,14 +280,16 @@ fun SettingsScreen(
         )
     }
 
-    weakeningConfirm?.let { pending ->
+    weakeningConfirm?.let { (base, pending) ->
         PausePinDialog(
             repository = repository,
             pauses = !pending.isEnabled,
             onDismiss = { weakeningConfirm = null },
             onVerified = {
                 weakeningConfirm = null
-                saveVerifiedConfig(pending)
+                // Only the settings this change made: one saved while the PIN
+                // was asked for (Block Debugging Features) is kept.
+                saveVerifiedConfig(pending.rebase(base, onto = config))
             }
         )
     }

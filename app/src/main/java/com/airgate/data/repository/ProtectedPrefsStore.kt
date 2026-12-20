@@ -383,6 +383,13 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * True when the readable manifest lists [key]. Unlike [wasWritten], false
+     * when the manifest cannot be read: for state whose presence alone starts an
+     * irreversible action.
+     */
+    fun isRecorded(key: String): Boolean = readManifest()?.contains(key) == true
+
+    /**
      * True when [key] was written through this store and not removed through it
      * since, so its absence means it was deleted outside the app. Also true for
      * every key when the manifest itself is missing (after the marker was set)

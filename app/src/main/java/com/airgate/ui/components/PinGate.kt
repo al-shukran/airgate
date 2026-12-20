@@ -92,6 +92,9 @@ internal sealed class AuthPinSubmitDecision {
 
     /** A PIN is configured but its material cannot be read; entry is blocked and nothing is counted. */
     data object PinUnreadable : AuthPinSubmitDecision()
+
+    /** The typed PIN could not be checked (a keystore error); nothing is counted. */
+    data object CheckFailed : AuthPinSubmitDecision()
 }
 
 /**
@@ -102,7 +105,7 @@ internal sealed class AuthPinSubmitDecision {
  */
 internal fun decideAuthPinSubmit(
     repository: SecurityStateRepository,
-    verifyPin: (String, ByteArray, ByteArray, Int, String) -> Boolean,
+    verifyPin: (String, ByteArray, ByteArray, Int, String) -> Boolean?,
     typedPin: String,
     onVerified: (PinGateDecision.Verify) -> Unit = {}
 ): AuthPinSubmitDecision {
@@ -110,11 +113,13 @@ internal fun decideAuthPinSubmit(
         is PinGateDecision.NoPinConfigured -> AuthPinSubmitDecision.NoPinConfigured
         is PinGateDecision.PinUnreadable -> AuthPinSubmitDecision.PinUnreadable
         is PinGateDecision.Verify ->
-            if (verifyPin(typedPin, decision.salt, decision.expectedHash, decision.iterations, decision.algorithm)) {
-                onVerified(decision)
-                AuthPinSubmitDecision.Unlock
-            } else {
-                AuthPinSubmitDecision.IncorrectPin
+            when (verifyPin(typedPin, decision.salt, decision.expectedHash, decision.iterations, decision.algorithm)) {
+                true -> {
+                    onVerified(decision)
+                    AuthPinSubmitDecision.Unlock
+                }
+                false -> AuthPinSubmitDecision.IncorrectPin
+                null -> AuthPinSubmitDecision.CheckFailed
             }
     }
 }

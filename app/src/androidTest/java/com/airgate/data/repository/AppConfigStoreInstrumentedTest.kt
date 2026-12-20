@@ -157,8 +157,8 @@ class AppConfigStoreInstrumentedTest {
 
         val config = repository.getConfig()
         assertEquals(
-            "a write that does not read back must not be cached",
-            AppConfig().wipeThreshold,
+            "a write that does not read back must not be cached: the unreadable limit reads as the strictest",
+            AppConfig.aggressivePreset().wipeThreshold,
             config.wipeThreshold
         )
     }

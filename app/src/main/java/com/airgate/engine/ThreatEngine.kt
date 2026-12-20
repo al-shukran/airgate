@@ -128,10 +128,7 @@ class ThreatEngine(
             }
             ResponseTier.ALARM -> {
                 reactiveHardener.harden()
-                raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
-                if (canLaunchAlert()) {
-                    alarmNotifier.launch(event)
-                }
+                raiseBreachAlarm(event, canLaunchAlert)
             }
             ResponseTier.ALARM_STREAK -> {
                 reactiveHardener.harden()
@@ -152,10 +149,16 @@ class ThreatEngine(
                 if (newStreak >= config.wipeThreshold) {
                     executeWipeState()
                 } else {
-                    repository.setSecurityState(SecurityState.ALARM_ACTIVE)
-                    raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
-                    if (canLaunchAlert()) {
-                        alarmNotifier.launch(event)
+                    // A running countdown ends only at its deadline or a PIN-verified
+                    // disarm, and an executed wipe is final: neither becomes a plain alarm.
+                    synchronized(wipeTransitionLock) {
+                        val state = repository.getSecurityState()
+                        if (state != SecurityState.COUNTDOWN_WIPE && state != SecurityState.WIPING) {
+                            repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+                        }
+                        // Decided with the state, so a disarm in between does not leave
+                        // an alarm without its state.
+                        raiseBreachAlarm(event, canLaunchAlert)
                     }
                 }
             }
@@ -426,6 +429,15 @@ class ThreatEngine(
         }
         // The scheduled wipe is no longer pending once it fired (or was refused).
         repository.setWipeDeadline(0L)
+    }
+
+    /** A breach after an executed wipe keeps the wipe's alarm record and opens no alarm. */
+    private fun raiseBreachAlarm(event: BreachEvent, canLaunchAlert: () -> Boolean) {
+        if (repository.getSecurityState() == SecurityState.WIPING) return
+        raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
+        if (canLaunchAlert()) {
+            alarmNotifier.launch(event)
+        }
     }
 
     /**

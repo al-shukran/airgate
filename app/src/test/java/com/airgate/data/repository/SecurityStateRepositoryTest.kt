@@ -308,8 +308,9 @@ class SecurityStateRepositoryTest {
         // repository must coerce the legacy typed value instead of crashing. But
         // a plaintext value carries no integrity or key binding and is
         // indistinguishable from tampering, so it must fail closed and latch the
-        // tamper flag rather than be trusted. Fail closed means the defaults;
-        // an unreadable dry-run flag reads as dry, so it never leads to a real wipe.
+        // tamper flag rather than be trusted. Fail closed means the strictest
+        // limit; an unreadable dry-run flag reads as dry, so it never leads to a
+        // real wipe.
         prefs.edit()
             .putInt("streak", 1)
             .putInt("config_wipe_threshold", 5)
@@ -318,7 +319,7 @@ class SecurityStateRepositoryTest {
 
         assertEquals(0, repository.getStreak())
         val config = repository.getConfig()
-        assertEquals(3, config.wipeThreshold)
+        assertEquals(AppConfig.aggressivePreset().wipeThreshold, config.wipeThreshold)
         assertTrue(config.dryRunMode)
         assertTrue("legacy plaintext must be treated as tampering", repository.consumeStateTamperFlag())
     }
@@ -813,6 +814,28 @@ class SecurityStateRepositoryTest {
         val reloaded = SecurityStateRepository(prefs, JvmPrefsCrypto())
         assertEquals("the refused streak write must not reach disk", 3, reloaded.getStreak())
         assertFalse(reloaded.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun `a deleted refused-wipe marker still reads as pending`() {
+        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        repository.setWipeRetryPending(true)
+        prefs.edit().remove("wipe_retry_pending").commit()
+
+        assertTrue("a refused wipe is not dropped", SecurityStateRepository(prefs, JvmPrefsCrypto()).isWipeRetryPending())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `an unreadable manifest does not invent a refused wipe`() {
+        SecurityStateRepository(prefs, JvmPrefsCrypto()).setStreak(1)
+        prefs.edit().putString("protected_key_manifest", "enc:damaged").commit()
+
+        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
+
+        // A pending marker starts a real wipe on the next audit.
+        assertFalse(repository.isWipeRetryPending())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test

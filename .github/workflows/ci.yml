@@ -20,6 +20,10 @@ on:
       - 'tools/sdk-packages.lock'
       - '.github/workflows/**'
       - '.github/actions/**'
+      # Read by SignaturePinLimitDocTest.
+      - 'README.md'
+      - 'SECURITY.md'
+      - 'user-guide.md'
   pull_request:
     paths:
       - 'gradlew'
@@ -38,6 +42,10 @@ on:
       - 'tools/sdk-packages.lock'
       - '.github/workflows/**'
       - '.github/actions/**'
+      # Read by SignaturePinLimitDocTest.
+      - 'README.md'
+      - 'SECURITY.md'
+      - 'user-guide.md'
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

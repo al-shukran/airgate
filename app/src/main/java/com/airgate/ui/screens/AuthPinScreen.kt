@@ -275,7 +275,7 @@ fun AuthPinScreen(
                         scope.launch {
                             // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
                             val outcome = withContext(Dispatchers.Default) {
-                                decideAuthPinSubmit(repository, pinManager::verifyPin, pinToVerify) {
+                                decideAuthPinSubmit(repository, pinManager::checkPin, pinToVerify) {
                                     upgradePinRecord(repository, pinManager, pinToVerify, it)
                                 }
                             }
@@ -296,6 +296,9 @@ fun AuthPinScreen(
                                     val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
                                     if (deadline != null) lockoutUntil = deadline
                                     errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                }
+                                is AuthPinSubmitDecision.CheckFailed -> {
+                                    errorMessage = "The PIN could not be checked. Try again."
                                 }
                                 is AuthPinSubmitDecision.Unlock -> {
                                     SecurityStateRepository.write { repository.clearPinFailures() }

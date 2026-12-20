@@ -91,7 +91,9 @@ fun MasterControlsCard(
                 // Pausing needs the Armed PIN; [confirm] runs once it is verified.
                 if (!enabled) {
                     onPauseRequested {
-                        onVerifiedConfigChange(config.copy(isEnabled = false))
+                        // The config as it is once the PIN is verified: a change saved
+                        // meanwhile (Block Debugging Features) is kept.
+                        onVerifiedConfigChange(latestConfig.copy(isEnabled = false))
                         SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                     }
                     return@SettingToggleRow

@@ -33,6 +33,9 @@ tasks.withType<Test>().configureEach {
     dependsOn(syncRobolectricJars)
     // Without this a changed jar leaves the tests up to date.
     inputs.files(robolectricRuntime).withPropertyName("robolectricRuntime").withPathSensitivity(PathSensitivity.NAME_ONLY)
+    // SignaturePinLimitDocTest reads these: a docs-only change must rerun it.
+    inputs.files(rootProject.files("README.md", "SECURITY.md", "user-guide.md"))
+        .withPropertyName("designLimitDocs").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJars.get().asFile.absolutePath)
 }

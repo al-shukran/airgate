@@ -75,8 +75,11 @@ class DebugBlockToggleTest {
     private val enforcer = SlowEnforcer(context)
     private var config by mutableStateOf(AppConfig(isEnabled = true, blockDebuggingFeatures = true))
     private var commits = 0
+    private var ordinaryCommits = 0
+    private var verifiedCommits = 0
     private var pinRequests = 0
     private var confirm: (() -> Unit)? = null
+    private var pauseConfirm: (() -> Unit)? = null
 
     private fun showCard() {
         composeRule.setContent {
@@ -85,11 +88,13 @@ class DebugBlockToggleTest {
                 onConfigChange = {
                     config = it
                     commits++
+                    ordinaryCommits++
                 },
                 onConfigFlush = {},
                 onVerifiedConfigChange = {
                     config = it
                     commits++
+                    verifiedCommits++
                 },
                 context = context,
                 blockEnforcer = enforcer,
@@ -102,7 +107,7 @@ class DebugBlockToggleTest {
                 bluetoothConnectGranted = true,
                 exactAlarmGranted = true,
                 onEnableBlocked = {},
-                onPauseRequested = {},
+                onPauseRequested = { pauseConfirm = it },
                 onUnblockDebuggingRequested = {
                     pinRequests++
                     confirm = it
@@ -133,6 +138,33 @@ class DebugBlockToggleTest {
 
         assertEquals(AppConfig(isEnabled = true, blockDebuggingFeatures = false), config)
         assertFalse(enforcer.selfProtectionLifted)
+    }
+
+    @Test
+    fun pauseVerifiedAfterAnUnblockLanded_keepsTheUnblock() {
+        showCard()
+        startUnblock()
+        // The pause PIN is asked while the unblock is still being enforced.
+        composeRule.onNodeWithTag("enable_watchdog_switch").performClick()
+        composeRule.waitForIdle()
+        finishEnforcement()
+        composeRule.waitForIdle()
+
+        composeRule.runOnIdle { pauseConfirm!!.invoke() }
+        composeRule.waitForIdle()
+
+        assertFalse("paused", config.isEnabled)
+        assertFalse("the unblock saved meanwhile is kept", config.blockDebuggingFeatures)
+    }
+
+    @Test
+    fun verifiedUnblock_commitsOnlyThroughTheVerifiedCallback() {
+        showCard()
+        startUnblock()
+        finishEnforcement()
+
+        assertEquals(1, verifiedCommits)
+        assertEquals(0, ordinaryCommits)
     }
 
     @Test
