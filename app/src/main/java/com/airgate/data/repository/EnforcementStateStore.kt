@@ -18,6 +18,7 @@ package com.airgate.data.repository
 
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -178,9 +179,17 @@ internal class EnforcementStateStore(
         if (cached != null && streakRawCache == raw) {
             return@synchronized cached
         }
-        val streak = store.protectedGetInt(KEY_STREAK, 0)
-        streakCache = streak
-        streakRawCache = raw
+        // Written but now deleted or unreadable (tamper is latched) reads as
+        // the highest Threat Limit: damaging the stored score never lowers it.
+        val stored = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
+        val streak = stored
+            ?: if (prefs.contains(KEY_STREAK) || store.wasWritten(KEY_STREAK)) AppConfig.MAX_WIPE_THRESHOLD else 0
+        // That limit is not cached: after a transient keystore error the stored
+        // score is read again instead of staying at the limit.
+        if (stored != null || streak == 0) {
+            streakCache = streak
+            streakRawCache = raw
+        }
         streak
     }
 

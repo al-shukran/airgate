@@ -317,7 +317,7 @@ class SecurityStateRepositoryTest {
             .putBoolean("config_dry_run_mode", false)
             .apply()
 
-        assertEquals(0, repository.getStreak())
+        assertEquals(AppConfig.MAX_WIPE_THRESHOLD, repository.getStreak())
         val config = repository.getConfig()
         assertEquals(AppConfig.aggressivePreset().wipeThreshold, config.wipeThreshold)
         assertTrue(config.dryRunMode)

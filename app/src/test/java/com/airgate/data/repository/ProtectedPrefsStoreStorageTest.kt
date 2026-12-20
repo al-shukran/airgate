@@ -22,6 +22,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
+import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -236,7 +237,11 @@ class ProtectedPrefsStoreStorageTest {
             .putString("security_state", streakBlob)
             .commit()
 
-        assertEquals("a swapped streak must fail closed to 0", 0, repository.getStreak())
+        assertEquals(
+            "a swapped streak must fail closed to the highest Threat Limit",
+            AppConfig.MAX_WIPE_THRESHOLD,
+            repository.getStreak()
+        )
         assertTrue("a swapped value must set the tamper flag", repository.consumeStateTamperFlag())
         assertEquals(
             "a swapped state must fail closed to an alarm, never compliant",

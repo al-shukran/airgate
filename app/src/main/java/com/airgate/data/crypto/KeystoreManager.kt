@@ -49,6 +49,7 @@ class KeystoreManager(
         private const val LIVE_ARMED_ALIAS = "AirgateLiveArmed"
         private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
         private const val WIPE_DEADLINE_PREFIX = "AirgateWipeDeadline."
+        private const val CLOCK_FLOOR_PREFIX = "AirgateClockFloor."
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
@@ -182,18 +183,31 @@ class KeystoreManager(
     private val generationPrefix =
         if (hmacKeyAlias == HMAC_KEY_ALIAS) STATE_GENERATION_PREFIX else "$STATE_GENERATION_PREFIX$hmacKeyAlias."
 
-    override fun stateGeneration(): Long? = generationAliases().maxOfOrNull { it.second }
+    override fun stateGeneration(): Long? = highest(generationPrefix)
 
-    override fun recordStateGeneration(generation: Long) {
-        val existing = generationAliases()
-        if (existing.any { it.second >= generation }) return
-        generateMasterKey(generationPrefix + generation)
+    override fun recordStateGeneration(generation: Long) = raise(generationPrefix, generation)
+
+    /** The clock floor is carried in an alias name, like the generation. */
+    private val clockFloorPrefix =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) CLOCK_FLOOR_PREFIX else "$CLOCK_FLOOR_PREFIX$hmacKeyAlias."
+
+    override fun clockFloor(): Long? = highest(clockFloorPrefix)
+
+    override fun recordClockFloor(floor: Long) = raise(clockFloorPrefix, floor)
+
+    private fun highest(prefix: String): Long? = numberedAliases(prefix).maxOfOrNull { it.second }
+
+    /** Raises the number carried by the [prefix] alias to [value], keeping one alias. */
+    private fun raise(prefix: String, value: Long) {
+        val existing = numberedAliases(prefix)
+        if (existing.any { it.second >= value }) return
+        generateMasterKey(prefix + value)
         existing.forEach { runCatching { keyStore.deleteEntry(it.first) } }
     }
 
-    private fun generationAliases(): List<Pair<String, Long>> =
+    private fun numberedAliases(prefix: String): List<Pair<String, Long>> =
         keyStore.aliases().toList().mapNotNull { alias ->
-            alias.removePrefix(generationPrefix).takeIf { alias.startsWith(generationPrefix) }
+            alias.removePrefix(prefix).takeIf { alias.startsWith(prefix) }
                 ?.toLongOrNull()?.let { alias to it }
         }
 

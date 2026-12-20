@@ -37,7 +37,7 @@ fun ThresholdsTimersCard(
             hint = "Total accumulated breach weight that triggers device wipe execution.",
             valueText = "${config.wipeThreshold} points",
             value = config.wipeThreshold.toFloat(),
-            valueRange = 1f..10f,
+            valueRange = 1f..AppConfig.MAX_WIPE_THRESHOLD.toFloat(),
             steps = 8,
             onValueChange = { onConfigChange(config.copy(wipeThreshold = it.toInt())) },
             testTag = "threat_limit_slider"
