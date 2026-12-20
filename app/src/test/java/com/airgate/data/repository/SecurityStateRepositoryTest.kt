@@ -827,6 +827,18 @@ class SecurityStateRepositoryTest {
     }
 
     @Test
+    fun `an unreadable manifest does not invent a refused wipe`() {
+        SecurityStateRepository(prefs, JvmPrefsCrypto()).setStreak(1)
+        prefs.edit().putString("protected_key_manifest", "enc:damaged").commit()
+
+        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
+
+        // A pending marker starts a real wipe on the next audit.
+        assertFalse(repository.isWipeRetryPending())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
     fun `a refused pin write leaves the PIN unset`() {
         // The crown-jewel case: when the keystore is broken, savePin must not
         // persist anything — a plaintext PIN hash/salt would be the worst leak.

@@ -238,7 +238,9 @@ internal class EnforcementStateStore(
         // Written but deleted or unreadable (tamper is latched) reads as pending:
         // a refused wipe is never dropped by damaging its marker.
         store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING)?.toBooleanStrictOrNull()
-            ?: store.wasWritten(KEY_WIPE_RETRY_PENDING)
+            // Only on a manifest that lists it: an unreadable manifest must not
+            // start a wipe that was never decided.
+            ?: store.isRecorded(KEY_WIPE_RETRY_PENDING)
 
     fun setWipeRetryPending(pending: Boolean) {
         if (pending) {
