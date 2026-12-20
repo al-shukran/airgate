@@ -75,6 +75,7 @@ import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.RequiredPermissionsCard
 import com.airgate.ui.components.SettingToggleRow
 import com.airgate.ui.components.ThresholdsTimersCard
+import com.airgate.ui.components.rememberStoredConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -102,7 +103,9 @@ fun SettingsScreen(
         context.getSystemService(Context.POWER_SERVICE) as PowerManager
     }
 
-    var config by remember { mutableStateOf(repository.getConfig()) }
+    // Nothing is shown until the stored config is read (see rememberStoredConfig).
+    val storedConfig = rememberStoredConfig(repository) ?: return
+    var config by remember { mutableStateOf(storedConfig) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     // The config the weakening change was made on, and the changed config.
@@ -147,7 +150,9 @@ fun SettingsScreen(
         // Judged against the saved config and any config still on the write
         // thread (armed as shown here, since an arm or pause is saved at once),
         // so undoing a change not handed to the write thread yet needs no PIN.
-        val saved = repository.getConfig().copy(isEnabled = config.isEnabled)
+        // A read that would store the live-armed marker falls back to the
+        // config shown; the repository refuses an unverified weakening anyway.
+        val saved = (repository.getConfigWithoutRepair() ?: config).copy(isEnabled = config.isEnabled)
         val queued = queuedHolder[0]?.copy(isEnabled = config.isEnabled)
         val weakens = saved.isWeakenedBy(newConfig) || queued?.isWeakenedBy(newConfig) == true
         if (weakens && repository.isPinUsable()) {
@@ -197,14 +202,14 @@ fun SettingsScreen(
             if (config == newConfig) config = effective
         }
     }
+    // Hands the last change to the write thread if the debounce timer hadn't fired yet.
+    fun flushIfDirty() {
+        if (dirtyHolder[0]) flushConfigNow()
+    }
     DisposableEffect(Unit) {
         onDispose {
             saveJobHolder[0]?.cancel()
-            // Flush the last change if the debounce timer hadn't fired yet.
-            if (dirtyHolder[0]) {
-                val pending = config
-                SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
-            }
+            flushIfDirty()
         }
     }
 
@@ -433,6 +438,9 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            // Leaving the app pauses the screen without disposing it, and the
+            // process can end before a later dispose: the last change is saved now.
+            if (event == Lifecycle.Event.ON_PAUSE) flushIfDirty()
             if (event == Lifecycle.Event.ON_RESUME) {
                 // Bounded Dhizuku availability read (see the initial value above).
                 dhizukuGranted = dhizukuManager.isDhizukuAvailable()

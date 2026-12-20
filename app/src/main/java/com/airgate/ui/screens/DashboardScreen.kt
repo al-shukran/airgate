@@ -75,6 +75,7 @@ import com.airgate.ui.components.PendingAlarmBanner
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.ShieldStatusCard
+import com.airgate.ui.components.rememberStoredConfig
 
 /**
  * [onClearStreakRequested] runs on the protected-write thread
@@ -90,7 +91,10 @@ fun DashboardScreen(
     val context = LocalContext.current
     var streak by remember { mutableIntStateOf(repository.getStreak()) }
     var securityState by remember { mutableStateOf(repository.getSecurityState()) }
-    val config = repository.getConfig()
+    // Nothing is shown until the stored config is read (see rememberStoredConfig);
+    // later compositions read it again on the main thread when that stores nothing.
+    val storedConfig = rememberStoredConfig(repository) ?: return
+    val config = repository.getConfigWithoutRepair() ?: storedConfig
     var currentConfig by remember { mutableStateOf(config) }
     // A change made just before this screen opened (Settings saves on leaving)
     // may still be on the write thread: read the config again once it landed,

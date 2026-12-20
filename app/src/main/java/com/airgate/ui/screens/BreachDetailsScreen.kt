@@ -42,6 +42,7 @@ import com.airgate.ui.components.BreachDetailsEmptyState
 import com.airgate.ui.components.SectionLabel
 import com.airgate.ui.components.ThreatScoreHeroCard
 import com.airgate.ui.components.ViolationGroupCard
+import com.airgate.ui.components.rememberStoredConfig
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,7 +53,8 @@ fun BreachDetailsScreen(
 ) {
     val vtCounts = repository.getAllVtCounts()
     val streak = repository.getStreak()
-    val config = repository.getConfig()
+    val storedConfig = rememberStoredConfig(repository) ?: return
+    val config = repository.getConfigWithoutRepair() ?: storedConfig
 
     val isViolated = streak > 0
     val statusColor = when {

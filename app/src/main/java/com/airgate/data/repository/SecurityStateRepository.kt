@@ -401,6 +401,13 @@ class SecurityStateRepository(
     fun getConfig(): AppConfig = configStore.getConfig()
 
     /**
+     * The config, or null when reading it would first store the live-armed
+     * marker. Screens read with this on the main thread and fall back to
+     * [getConfig] on the write thread.
+     */
+    fun getConfigWithoutRepair(): AppConfig? = configStore.getConfigWithoutRepair()
+
+    /**
      * True when the app is currently allowed to post the alarm's full-screen
      * notifications (the owner granted POST_NOTIFICATIONS on Android 13+ and has
      * not blocked notifications or full-screen intents in system settings). The

@@ -17,6 +17,7 @@
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -88,6 +89,8 @@ class ClockAnchorTamperTest {
     @Test
     fun `a keystore failure never latches tamper`() {
         repository().checkpointClock()
+        // The MAC marker is stored on the write thread; it lands before the outage.
+        drainProtectedWrites()
         ProtectedPrefsStore.consumeProcessTamperFlag()
         val anchorBefore = prefs.getLong("monotonic_clock_anchor", -1L)
 
