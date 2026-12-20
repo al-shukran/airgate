@@ -134,4 +134,14 @@ class WipeDeadlineTamperTest {
 
         assertEquals(deadline, repository().getWipeDeadline())
     }
+
+    @Test
+    fun `a plain deadline written after the upgrade is ignored without any countdown before`() {
+        val opened = repository()
+        prefs.edit().putLong("wipe_deadline", 500L).commit()
+
+        assertEquals(0L, opened.getWipeDeadline())
+        assertEquals(0L, repository().getWipeDeadline())
+        assertEquals(null, crypto.recordedWipeDeadline)
+    }
 }

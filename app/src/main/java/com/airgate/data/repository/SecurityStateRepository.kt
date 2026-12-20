@@ -176,6 +176,7 @@ class SecurityStateRepository(
         // a changed file.
         pinStore.migrateLegacyLockout()
         violationTracker.migrate()
+        enforcementStateStore.migrateLegacyWipeDeadline()
     }
 
     fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()

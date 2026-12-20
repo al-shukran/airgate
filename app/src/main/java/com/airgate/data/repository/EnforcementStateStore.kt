@@ -205,7 +205,7 @@ internal class EnforcementStateStore(
      * deadline is also held outside the preferences file: that record wins, so
      * editing, deleting or restoring the file latches the tamper flag and the
      * wipe still fires on time. A plain deadline from an earlier version is
-     * moved over on the first read.
+     * moved over at open ([migrateLegacyWipeDeadline]).
      */
     fun getWipeDeadline(): Long = synchronized(deadlineLock) {
         val outside = store.wipeDeadline()
@@ -217,6 +217,24 @@ internal class EnforcementStateStore(
         val stored = store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull()
         if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
         outside ?: stored ?: 0L
+    }
+
+    /**
+     * Moves a plain deadline of an earlier version into the protected key, value
+     * unchanged; with none stored, 0 is written, so a plain deadline written
+     * later is never read. A move that fails keeps the plain value and is
+     * retried at the next open, without latching tamper.
+     */
+    fun migrateLegacyWipeDeadline(): Unit = synchronized(deadlineLock) {
+        if (store.wipeDeadline() != null || store.wasWritten(KEY_WIPE_DEADLINE)) return@synchronized
+        val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
+        ProtectedPrefsStore.withoutTamperLatch {
+            if (plain > 0L) {
+                setWipeDeadline(plain)
+            } else if (store.protectedPutString(KEY_WIPE_DEADLINE, "0")) {
+                prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
+            }
+        }
     }
 
     fun setWipeDeadline(deadline: Long): Unit = synchronized(deadlineLock) {
