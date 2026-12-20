@@ -143,15 +143,15 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    @Volatile
-    private var manifestRawCache: String? = null
-
     /** Set once the outside-the-file marker is known to exist; it is never removed. */
     @Volatile
     private var anchorSeen = false
 
+    /** A decoded manifest with the raw stored value it was decoded from, published as one value. */
+    private class CachedManifest(val raw: String, val keys: Set<String>)
+
     @Volatile
-    private var manifestCache: Set<String>? = null
+    private var manifestCache: CachedManifest? = null
 
     /**
      * True when a previously integrity-protected value failed to verify/decrypt.
@@ -415,14 +415,13 @@ internal class ProtectedPrefsStore(
             }
             return emptySet()
         }
-        if (raw == manifestRawCache) manifestCache?.let { return it }
+        manifestCache?.let { if (it.raw == raw) return it.keys }
         val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
             markTampered()
             return null
         }
         val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
-        manifestCache = keys
-        manifestRawCache = raw
+        manifestCache = CachedManifest(raw, keys)
         return keys
     }
 

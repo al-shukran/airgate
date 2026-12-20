@@ -71,6 +71,12 @@ internal class EnforcementStateStore(
         private val streakLock = Any()
 
         /**
+         * Serializes every security-state write with the rebuild of its cache, so a
+         * rebuild snapshots the raw value under the lock the writes hold.
+         */
+        private val securityStateLock = Any()
+
+        /**
          * Keeps the two copies of the wipe deadline from being read between a
          * writer's two writes, which would look like tampering.
          */
@@ -104,22 +110,26 @@ internal class EnforcementStateStore(
     @Volatile
     private var streakRawCache: String? = null
 
-    @Volatile
-    private var securityStateCache: SecurityState? = null
+    /** A decoded security state with the raw stored value it was decoded from, published as one value. */
+    private class CachedSecurityState(val state: SecurityState, val raw: String?)
 
     @Volatile
-    private var securityStateRawCache: String? = null
+    private var securityStateCache: CachedSecurityState? = null
 
     fun getSecurityState(): SecurityState {
         val raw = store.readRawPref(KEY_SECURITY_STATE)
         val cached = securityStateCache
-        val state = if (cached != null && securityStateRawCache == raw) {
-            cached
+        val state = if (cached != null && cached.raw == raw) {
+            cached.state
         } else {
-            val s = readSecurityStateOrFailClosed(raw)
-            securityStateCache = s
-            securityStateRawCache = raw
-            s
+            // Snapshot the raw value under the write lock, so the decode and the
+            // cached raw value describe the same stored value.
+            synchronized(securityStateLock) {
+                val locked = store.readRawPref(KEY_SECURITY_STATE)
+                val s = readSecurityStateOrFailClosed(locked)
+                securityStateCache = CachedSecurityState(s, locked)
+                s
+            }
         }
         // Re-sync the process-wide flow on every read so it converges to the
         // persisted value even when the state changed without a setSecurityState
@@ -155,10 +165,11 @@ internal class EnforcementStateStore(
     }
 
     fun setSecurityState(state: SecurityState) {
-        store.protectedPutString(KEY_SECURITY_STATE, state.name)
-        securityStateCache = state
-        securityStateRawCache = store.readRawPref(KEY_SECURITY_STATE)
-        _securityStateFlow.value = state
+        synchronized(securityStateLock) {
+            store.protectedPutString(KEY_SECURITY_STATE, state.name)
+            securityStateCache = CachedSecurityState(state, store.readRawPref(KEY_SECURITY_STATE))
+            _securityStateFlow.value = state
+        }
     }
 
     fun getStreak(): Int = synchronized(streakLock) {
