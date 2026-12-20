@@ -152,7 +152,14 @@ class ThreatEngine(
                 if (newStreak >= config.wipeThreshold) {
                     executeWipeState()
                 } else {
-                    repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+                    // A running countdown ends only at its deadline or a PIN-verified
+                    // disarm, and an executed wipe is final: neither becomes a plain alarm.
+                    synchronized(wipeTransitionLock) {
+                        val state = repository.getSecurityState()
+                        if (state != SecurityState.COUNTDOWN_WIPE && state != SecurityState.WIPING) {
+                            repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+                        }
+                    }
                     raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
                     if (canLaunchAlert()) {
                         alarmNotifier.launch(event)

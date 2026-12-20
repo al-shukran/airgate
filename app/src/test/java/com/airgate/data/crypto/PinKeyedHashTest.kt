@@ -14,7 +14,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */package com.airgate.data.crypto
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import javax.crypto.Mac
@@ -67,5 +69,16 @@ class PinKeyedHashTest {
         assertTrue(PinManager.needsUpgrade(PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM))
         assertTrue(PinManager.needsUpgrade(PinManager.DEFAULT_ITERATIONS, PinManager.KEYED_ALGORITHM))
         assertFalse(PinManager.needsUpgrade(PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+    }
+
+    @Test
+    fun `a check the device key cannot run is not a wrong pin`() {
+        val salt = ByteArray(16) { it.toByte() }
+        val hash = PinManager(keyedMac = mac(1)).hashPin("246810", salt, 1_000, PinManager.KEYED_ALGORITHM)
+        val broken = PinManager(keyedMac = { throw IllegalStateException("keystore unavailable") })
+
+        assertNull(broken.checkPin("246810", salt, hash, 1_000, PinManager.KEYED_ALGORITHM))
+        assertEquals(false, PinManager(keyedMac = mac(1)).checkPin("135790", salt, hash, 1_000, PinManager.KEYED_ALGORITHM))
+        assertEquals(true, PinManager(keyedMac = mac(1)).checkPin("246810", salt, hash, 1_000, PinManager.KEYED_ALGORITHM))
     }
 }

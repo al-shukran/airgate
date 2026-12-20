@@ -148,9 +148,22 @@ class PinManager(
         expectedHash: ByteArray,
         iterations: Int = this.iterations,
         algorithm: String = DEFAULT_ALGORITHM
-    ): Boolean {
+    ): Boolean = checkPin(pin, salt, expectedHash, iterations, algorithm) == true
+
+    /**
+     * Like [verifyPin], but null when the PIN could not be checked (the hash
+     * could not be computed, for example a keystore error on a keyed record):
+     * such a failure is not a wrong PIN and must not count as an attempt.
+     */
+    fun checkPin(
+        pin: String,
+        salt: ByteArray,
+        expectedHash: ByteArray,
+        iterations: Int = this.iterations,
+        algorithm: String = DEFAULT_ALGORITHM
+    ): Boolean? {
         if (pin.length < 6) return false
-        val computedHash = runCatching { hashPin(pin, salt, iterations, algorithm) }.getOrNull() ?: return false
+        val computedHash = runCatching { hashPin(pin, salt, iterations, algorithm) }.getOrNull() ?: return null
         return MessageDigest.isEqual(computedHash, expectedHash)
     }
 }

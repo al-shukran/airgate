@@ -181,6 +181,52 @@ class PinVerifyDialogTest {
         assertFalse(verified.value)
     }
 
+    @Test
+    fun cancelIsDisabledWhileThePinIsChecked() {
+        val repository = freshRepository()
+        setPin(repository, PIN)
+        val dismissed = mutableStateOf(false)
+        val verified = mutableStateOf(false)
+        launchDialog(repository, onDismiss = { dismissed.value = true }) { verified.value = true }
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+
+        // PBKDF2 at the default rounds runs for a while on a worker thread.
+        composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
+        composeRule.waitUntil(timeoutMillis = 15_000) { verified.value }
+        assertFalse(dismissed.value)
+    }
+
+    @Test
+    fun keystoreErrorWhileChecking_isNotCountedAsAWrongAttempt() {
+        val repository = freshRepository()
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(pinManager.hashNewPin(PIN, salt), salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        // The PIN key is still present but the keystore cannot use it.
+        java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            .setKeyEntry("AirgatePinKey", UnusableKey, null, null)
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("could not be checked", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(0, repository.getPinFailedAttempts())
+        assertFalse(verified.value)
+    }
+
+    private object UnusableKey : javax.crypto.SecretKey {
+        private fun readResolve(): Any = UnusableKey
+        override fun getAlgorithm() = "HmacSHA256"
+        override fun getFormat(): String? = null
+        override fun getEncoded(): ByteArray? = null
+    }
+
     private fun freshPrefs(): SharedPreferences {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -197,14 +243,14 @@ class PinVerifyDialogTest {
         repository.savePin(hash, salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
     }
 
-    private fun launchDialog(repository: SecurityStateRepository, onVerified: () -> Unit) {
+    private fun launchDialog(repository: SecurityStateRepository, onDismiss: () -> Unit = {}, onVerified: () -> Unit) {
         composeRule.setContent {
             PinVerifyDialog(
                 repository = repository,
                 title = "Confirm Action",
                 description = "Enter your Armed PIN.",
                 confirmLabel = "Verify",
-                onDismiss = {},
+                onDismiss = onDismiss,
                 onVerified = onVerified
             )
         }

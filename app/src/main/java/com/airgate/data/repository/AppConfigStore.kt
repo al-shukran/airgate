@@ -110,8 +110,24 @@ internal class AppConfigStore(
         return config
     }
 
+    /**
+     * The stored value, or [default] when it was never written. One that was
+     * written but is now missing or unreadable (tamper is latched) reads as
+     * [strictest]: the default can be weaker than what was stored.
+     */
+    private fun intOrStrictest(key: String, default: Int, strictest: Int): Int =
+        store.readProtectedValueOrNull(key)?.toIntOrNull() ?: if (wasWritten(key)) strictest else default
+
+    private fun booleanOrStrictest(key: String, default: Boolean, strictest: Boolean): Boolean =
+        store.readProtectedValueOrNull(key)?.toBooleanStrictOrNull() ?: if (wasWritten(key)) strictest else default
+
+    private fun wasWritten(key: String): Boolean = prefs.contains(key) || store.wasWritten(key)
+
     private fun buildConfig(): AppConfig = synchronized(markerLock) {
         val defaultConfig = AppConfig()
+        // The strictest value of each limit the settings offer. A missing or
+        // unreadable self-tamper tier already reads as the strictest (the default).
+        val strictest = AppConfig.aggressivePreset()
         // Armed and Dry-Run decide whether a wipe is real. The live-armed marker
         // held in the keystore, outside this file, is set only once a live
         // config is stored and cleared before any other config is: while it is
@@ -132,18 +148,18 @@ internal class AppConfigStore(
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(
             isEnabled = live || (enabled ?: false),
-            wipeThreshold = store.protectedGetInt(KEY_WIPE_THRESHOLD, defaultConfig.wipeThreshold),
+            wipeThreshold = intOrStrictest(KEY_WIPE_THRESHOLD, defaultConfig.wipeThreshold, strictest.wipeThreshold),
             notificationsPerBreach = store.protectedGetInt(KEY_NOTIF_PER_BREACH, defaultConfig.notificationsPerBreach),
             notificationTailMinutes = store.protectedGetInt(KEY_NOTIF_TAIL_MINS, defaultConfig.notificationTailMinutes),
-            graceWindowSeconds = store.protectedGetInt(KEY_GRACE_WINDOW_SECS, defaultConfig.graceWindowSeconds),
-            safetyNetIntervalMinutes = store.protectedGetInt(KEY_SAFETY_NET_MINS, defaultConfig.safetyNetIntervalMinutes),
-            clockSkewToleranceMinutes = store.protectedGetInt(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes),
-            includeFRPData = store.protectedGetBoolean(KEY_INCLUDE_FRP, defaultConfig.includeFRPData),
-            aggressiveMode = store.protectedGetBoolean(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode),
+            graceWindowSeconds = intOrStrictest(KEY_GRACE_WINDOW_SECS, defaultConfig.graceWindowSeconds, strictest.graceWindowSeconds),
+            safetyNetIntervalMinutes = intOrStrictest(KEY_SAFETY_NET_MINS, defaultConfig.safetyNetIntervalMinutes, strictest.safetyNetIntervalMinutes),
+            clockSkewToleranceMinutes = intOrStrictest(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes, strictest.clockSkewToleranceMinutes),
+            includeFRPData = booleanOrStrictest(KEY_INCLUDE_FRP, defaultConfig.includeFRPData, strictest = true),
+            aggressiveMode = booleanOrStrictest(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode, strictest = true),
             dryRunMode = !live && (dryRun ?: true),
             selfTamperTier = selfTamperTier,
-            deviceProtectionAlarmEnabled = store.protectedGetBoolean(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled),
-            blockDebuggingFeatures = store.protectedGetBoolean(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures)
+            deviceProtectionAlarmEnabled = booleanOrStrictest(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled, strictest = true),
+            blockDebuggingFeatures = booleanOrStrictest(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures, strictest = true)
         )
     }
 

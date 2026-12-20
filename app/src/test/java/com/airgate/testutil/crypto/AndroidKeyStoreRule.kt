@@ -41,6 +41,8 @@ class AndroidKeyStoreRule : TestRule {
                 drainProtectedWrites()
                 FakeAndroidKeyStore.install()
                 FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
+                // The PIN key goes with the PIN record, as on a device whose app data is cleared.
+                FakeAndroidKeyStore.Registry.keys.remove("AirgatePinKey")
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }

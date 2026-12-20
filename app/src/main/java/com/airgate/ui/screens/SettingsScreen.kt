@@ -105,7 +105,8 @@ fun SettingsScreen(
     var config by remember { mutableStateOf(repository.getConfig()) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var weakeningConfirm by remember { mutableStateOf<AppConfig?>(null) }
+    // The config the weakening change was made on, and the changed config.
+    var weakeningConfirm by remember { mutableStateOf<Pair<AppConfig, AppConfig>?>(null) }
     var unblockDebuggingConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showDryRunDisableDialog by remember { mutableStateOf(false) }
     var showPinRequiredDialog by remember { mutableStateOf(false) }
@@ -141,8 +142,12 @@ fun SettingsScreen(
         // While armed, a change that weakens enforcement waits for the Armed
         // PIN; the config stays untouched until it is verified. An unusable PIN
         // cannot be verified: the change goes on to the disarm below instead.
-        if (config.isWeakenedBy(newConfig) && repository.isPinUsable()) {
-            weakeningConfirm = newConfig
+        // Judged against the saved config (armed as shown here, since an arm or
+        // pause is saved at once), so undoing a change that is not saved yet
+        // needs no PIN.
+        val saved = repository.getConfig().copy(isEnabled = config.isEnabled)
+        if (saved.isWeakenedBy(newConfig) && repository.isPinUsable()) {
+            weakeningConfirm = config to newConfig
             return
         }
         // The watchdog must never be enabled without a usable Armed PIN.
@@ -268,14 +273,16 @@ fun SettingsScreen(
         )
     }
 
-    weakeningConfirm?.let { pending ->
+    weakeningConfirm?.let { (base, pending) ->
         PausePinDialog(
             repository = repository,
             pauses = !pending.isEnabled,
             onDismiss = { weakeningConfirm = null },
             onVerified = {
                 weakeningConfirm = null
-                saveVerifiedConfig(pending)
+                // Only the settings this change made: one saved while the PIN
+                // was asked for (Block Debugging Features) is kept.
+                saveVerifiedConfig(pending.rebase(base, onto = config))
             }
         )
     }

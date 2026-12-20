@@ -143,6 +143,30 @@ data class AppConfig(
             (blockDebuggingFeatures && !next.blockDebuggingFeatures)
         )
 
+    /**
+     * [onto] with the settings this config changed from [base]: a setting this
+     * config left as in [base] keeps its value in [onto], so a change saved
+     * meanwhile to another setting is not undone.
+     */
+    fun rebase(base: AppConfig, onto: AppConfig): AppConfig {
+        fun <T> pick(mine: T, before: T, latest: T) = if (mine != before) mine else latest
+        return AppConfig(
+            isEnabled = pick(isEnabled, base.isEnabled, onto.isEnabled),
+            wipeThreshold = pick(wipeThreshold, base.wipeThreshold, onto.wipeThreshold),
+            notificationsPerBreach = pick(notificationsPerBreach, base.notificationsPerBreach, onto.notificationsPerBreach),
+            notificationTailMinutes = pick(notificationTailMinutes, base.notificationTailMinutes, onto.notificationTailMinutes),
+            graceWindowSeconds = pick(graceWindowSeconds, base.graceWindowSeconds, onto.graceWindowSeconds),
+            safetyNetIntervalMinutes = pick(safetyNetIntervalMinutes, base.safetyNetIntervalMinutes, onto.safetyNetIntervalMinutes),
+            clockSkewToleranceMinutes = pick(clockSkewToleranceMinutes, base.clockSkewToleranceMinutes, onto.clockSkewToleranceMinutes),
+            selfTamperTier = pick(selfTamperTier, base.selfTamperTier, onto.selfTamperTier),
+            includeFRPData = pick(includeFRPData, base.includeFRPData, onto.includeFRPData),
+            aggressiveMode = pick(aggressiveMode, base.aggressiveMode, onto.aggressiveMode),
+            deviceProtectionAlarmEnabled = pick(deviceProtectionAlarmEnabled, base.deviceProtectionAlarmEnabled, onto.deviceProtectionAlarmEnabled),
+            blockDebuggingFeatures = pick(blockDebuggingFeatures, base.blockDebuggingFeatures, onto.blockDebuggingFeatures),
+            dryRunMode = pick(dryRunMode, base.dryRunMode, onto.dryRunMode)
+        )
+    }
+
     companion object {
         // The preset only enforces strict limits. It deliberately leaves
         // dryRunMode and deviceProtectionAlarmEnabled untouched: those are owner

@@ -308,8 +308,9 @@ class SecurityStateRepositoryTest {
         // repository must coerce the legacy typed value instead of crashing. But
         // a plaintext value carries no integrity or key binding and is
         // indistinguishable from tampering, so it must fail closed and latch the
-        // tamper flag rather than be trusted. Fail closed means the defaults;
-        // an unreadable dry-run flag reads as dry, so it never leads to a real wipe.
+        // tamper flag rather than be trusted. Fail closed means the strictest
+        // limit; an unreadable dry-run flag reads as dry, so it never leads to a
+        // real wipe.
         prefs.edit()
             .putInt("streak", 1)
             .putInt("config_wipe_threshold", 5)
@@ -318,7 +319,7 @@ class SecurityStateRepositoryTest {
 
         assertEquals(0, repository.getStreak())
         val config = repository.getConfig()
-        assertEquals(3, config.wipeThreshold)
+        assertEquals(AppConfig.aggressivePreset().wipeThreshold, config.wipeThreshold)
         assertTrue(config.dryRunMode)
         assertTrue("legacy plaintext must be treated as tampering", repository.consumeStateTamperFlag())
     }

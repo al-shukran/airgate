@@ -75,6 +75,8 @@ class DebugBlockToggleTest {
     private val enforcer = SlowEnforcer(context)
     private var config by mutableStateOf(AppConfig(isEnabled = true, blockDebuggingFeatures = true))
     private var commits = 0
+    private var ordinaryCommits = 0
+    private var verifiedCommits = 0
     private var pinRequests = 0
     private var confirm: (() -> Unit)? = null
 
@@ -85,11 +87,13 @@ class DebugBlockToggleTest {
                 onConfigChange = {
                     config = it
                     commits++
+                    ordinaryCommits++
                 },
                 onConfigFlush = {},
                 onVerifiedConfigChange = {
                     config = it
                     commits++
+                    verifiedCommits++
                 },
                 context = context,
                 blockEnforcer = enforcer,
@@ -133,6 +137,16 @@ class DebugBlockToggleTest {
 
         assertEquals(AppConfig(isEnabled = true, blockDebuggingFeatures = false), config)
         assertFalse(enforcer.selfProtectionLifted)
+    }
+
+    @Test
+    fun verifiedUnblock_commitsOnlyThroughTheVerifiedCallback() {
+        showCard()
+        startUnblock()
+        finishEnforcement()
+
+        assertEquals(1, verifiedCommits)
+        assertEquals(0, ordinaryCommits)
     }
 
     @Test

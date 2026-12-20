@@ -515,6 +515,34 @@ class ThreatEngineTest {
     }
 
     @Test
+    fun `a streak breach below the threshold during a countdown keeps the countdown and its wipe`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
+        val binder = MockDhizukuBinder()
+        val engine = ThreatEngine(
+            context, repository, DhizukuManager(context, binder),
+            customWindowMs = 0L, alarmNotifier = notifier,
+            graceWipeScheduler = RecordingGraceWipeScheduler()
+        )
+        engine.executeWipeState()
+
+        engine.processBreach(breach(ViolationType.WIFI_TRANSCEIVER_ENABLED, ResponseTier.ALARM_STREAK))
+        assertTrue("the breach stays below the threshold", repository.getStreak() < repository.getConfig().wipeThreshold)
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+
+        engine.executeWipeState(graceElapsed = true)
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+    }
+
+    @Test
+    fun `a streak breach below the threshold after the wipe leaves it executed`() {
+        repository.setSecurityState(SecurityState.WIPING)
+
+        threatEngine.processBreach(breach(ViolationType.WIFI_TRANSCEIVER_ENABLED, ResponseTier.ALARM_STREAK))
+
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+    }
+
+    @Test
     fun `INSTANT_WIPE breach with an accepted wipe ends in WIPING`() {
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder()

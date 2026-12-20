@@ -87,8 +87,10 @@ fun PinVerifyDialog(
 
     val remainingSeconds = (remainingLockedMs / 1000L).coerceAtLeast(1L)
 
+    // While a PIN is being checked the dialog cannot be cancelled: the change
+    // would still apply after a Cancel.
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isVerifying) onDismiss() },
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -145,23 +147,28 @@ fun PinVerifyDialog(
                             isVerifying = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.Default) {
-                                    pinManager.verifyPin(
+                                    pinManager.checkPin(
                                         pinToVerify,
                                         decision.salt,
                                         decision.expectedHash,
                                         decision.iterations,
                                         decision.algorithm
-                                    ).also { if (it) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
+                                    ).also { if (it == true) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
+                                }
+                                when (ok) {
+                                    true -> {
+                                        SecurityStateRepository.write { repository.clearPinFailures() }
+                                        onVerified()
+                                    }
+                                    false -> {
+                                        val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
+                                        if (deadline != null) lockoutUntil = deadline
+                                        errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                    }
+                                    // The keystore could not check the PIN: not a wrong attempt.
+                                    null -> errorMessage = "The PIN could not be checked. Try again."
                                 }
                                 isVerifying = false
-                                if (ok) {
-                                    SecurityStateRepository.write { repository.clearPinFailures() }
-                                    onVerified()
-                                } else {
-                                    val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
-                                    if (deadline != null) lockoutUntil = deadline
-                                    errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
-                                }
                             }
                         }
                     }
@@ -178,7 +185,7 @@ fun PinVerifyDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isVerifying) {
                 Text("Cancel")
             }
         }

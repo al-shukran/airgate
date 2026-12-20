@@ -128,4 +128,57 @@ class DeletedConfigKeyFallbackTest {
 
         assertFalse(store().getConfig().dryRunMode)
     }
+
+    private val enforcementKeys = arrayOf(
+        "config_wipe_threshold", "config_grace_window_secs", "config_safety_net_mins", "config_clock_skew_mins",
+        "config_include_frp", "config_device_protection_alarm", "config_aggressive_mode", "config_block_debugging_features"
+    )
+
+    private val lenient = AppConfig(
+        isEnabled = false,
+        wipeThreshold = 7,
+        graceWindowSeconds = 300,
+        safetyNetIntervalMinutes = 30,
+        clockSkewToleranceMinutes = 10,
+        includeFRPData = false,
+        deviceProtectionAlarmEnabled = false,
+        aggressiveMode = false,
+        blockDebuggingFeatures = false
+    )
+
+    private fun assertStrictest(read: AppConfig) {
+        assertEquals(1, read.wipeThreshold)
+        assertEquals(0, read.graceWindowSeconds)
+        assertEquals(1, read.safetyNetIntervalMinutes)
+        assertEquals(1, read.clockSkewToleranceMinutes)
+        assertTrue(read.includeFRPData)
+        assertTrue(read.deviceProtectionAlarmEnabled)
+        assertTrue(read.aggressiveMode)
+        assertTrue(read.blockDebuggingFeatures)
+        assertTrue("the damage latches tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `deleted enforcement settings read as the strictest values`() {
+        store().saveConfig(lenient)
+        damage(*enforcementKeys, corrupt = false)
+
+        assertStrictest(store().getConfig())
+    }
+
+    @Test
+    fun `corrupted enforcement settings read as the strictest values`() {
+        store().saveConfig(lenient)
+        damage(*enforcementKeys, corrupt = true)
+
+        assertStrictest(store().getConfig())
+    }
+
+    @Test
+    fun `enforcement settings never written read as the defaults`() {
+        val read = store().getConfig()
+
+        assertEquals(AppConfig(), read)
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
 }

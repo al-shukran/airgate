@@ -14,6 +14,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */package com.airgate.domain.model
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -91,5 +92,22 @@ class ArmedWeakeningTest {
             "Self-Tamper Response",
             "Block Debugging Features"
         ).forEach { assertTrue("user guide must list $it", section.substringBefore("\n## ").contains(it)) }
+    }
+
+    @Test
+    fun `rebase keeps a setting saved meanwhile and applies only the change's own settings`() {
+        val base = AppConfig(isEnabled = true, blockDebuggingFeatures = false)
+        val pending = base.copy(dryRunMode = true)
+        val latest = base.copy(blockDebuggingFeatures = true, wipeThreshold = 2)
+
+        assertEquals(latest.copy(dryRunMode = true), pending.rebase(base, onto = latest))
+    }
+
+    @Test
+    fun `rebase onto an unchanged config is the change itself`() {
+        val base = AppConfig(isEnabled = true)
+        val pending = base.copy(graceWindowSeconds = 300, includeFRPData = false)
+
+        assertEquals(pending, pending.rebase(base, onto = base))
     }
 }
