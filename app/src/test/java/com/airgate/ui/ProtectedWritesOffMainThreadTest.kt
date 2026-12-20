@@ -23,6 +23,8 @@ import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -44,12 +46,16 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.screens.AuthPinScreen
 import com.airgate.ui.screens.DashboardScreen
+import com.airgate.ui.screens.PinManagementScreen
 import com.airgate.ui.screens.SettingsScreen
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.drainProtectedWrites
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,7 +94,9 @@ class ProtectedWritesOffMainThreadTest {
         val keystore = KeystoreManager()
         repeat(3) { streak ->
             val before = keystore.stateGeneration() ?: 0L
-            runBlocking { SecurityStateRepository.write { repository.setStreak(streak + 1) } }
+            var ranOn: Thread? = null
+            runBlocking { SecurityStateRepository.write { ranOn = Thread.currentThread(); repository.setStreak(streak + 1) } }
+            assertTrue("the write must run on the write thread, not the caller's", ranOn != null && ranOn != Thread.currentThread())
             assertTrue("the outside generation must be raised before the write returns", (keystore.stateGeneration() ?: 0L) > before)
         }
     }
@@ -260,6 +268,79 @@ class ProtectedWritesOffMainThreadTest {
         assertWritesOffMainThread()
     }
 
+    @Test
+    fun pinChange_savesOffTheMainThread() {
+        val repository = freshRepository()
+        setPin(repository)
+        composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
+
+        composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
+        composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
+        composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        composeRule.onNode(hasText("Armed PIN")).performTextReplacement(PIN)
+        FakeAndroidKeyStore.clearGeneratedOn()
+        composeRule.onNodeWithText("Replace").performClick()
+        composeRule.waitUntil(15_000) {
+            composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+
+        assertWritesOffMainThread()
+    }
+
+    @Test
+    fun settings_resetSavesOffTheMainThread() {
+        val repository = freshRepository()
+        setPin(repository)
+        repository.saveConfig(AppConfig(wipeThreshold = 2))
+        FakeAndroidKeyStore.clearGeneratedOn()
+        composeRule.setContent {
+            SettingsScreen(
+                repository = repository,
+                onNavigateToPinManagement = {},
+                onBack = {},
+                useSystemColors = false,
+                onUseSystemColorsChange = {}
+            )
+        }
+
+        composeRule.onNodeWithText("Reset to factory defaults").performScrollTo().performClick()
+        composeRule.onNodeWithText("Reset Defaults").performClick()
+        composeRule.waitUntil(15_000) { repository.getConfig() == AppConfig() }
+
+        assertWritesOffMainThread()
+    }
+
+    @Test
+    fun enablingTheWatchdogStartsItOnlyAfterTheConfigWriteLands() {
+        val repository = freshRepository()
+        setPin(repository)
+        val shadowApp = shadowOf(context as android.app.Application)
+        // Hold the write thread so the enable write cannot land yet.
+        val release = java.util.concurrent.CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        composeRule.setContent {
+            SettingsScreen(
+                repository = repository,
+                onNavigateToPinManagement = {},
+                onBack = {},
+                useSystemColors = false,
+                onUseSystemColorsChange = {}
+            )
+        }
+
+        composeRule.onNodeWithTag("enable_watchdog_switch").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertNull("the watchdog must not start before its config write lands", shadowApp.peekNextStartedService())
+        assertFalse(repository.getConfig().isEnabled)
+
+        release.countDown()
+        drainProtectedWrites()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNotNull("the watchdog must start once the config write has landed", shadowApp.peekNextStartedService())
+        assertTrue(repository.getConfig().isEnabled)
+    }
+
     private fun assertWritesOffMainThread() {
         drainProtectedWrites()
         val generated = FakeAndroidKeyStore.generatedOn()
@@ -285,5 +366,6 @@ class ProtectedWritesOffMainThreadTest {
     private companion object {
         const val PREFS_NAME = "protected_writes_thread_test_prefs"
         const val PIN = "246810"
+        const val NEW_PIN = "135791"
     }
 }

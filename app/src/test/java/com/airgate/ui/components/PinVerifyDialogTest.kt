@@ -18,6 +18,7 @@ package com.airgate.ui.components
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -39,6 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 
 /**
@@ -199,6 +201,30 @@ class PinVerifyDialogTest {
         composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
         composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
         assertFalse(dismissed.value)
+    }
+
+    @Test
+    fun backPressIsIgnoredWhileThePinIsChecked() {
+        val repository = freshRepository()
+        setSlowPin(repository)
+        val dismissed = mutableStateOf(false)
+        val verified = mutableStateOf(false)
+        launchDialog(repository, onDismiss = { dismissed.value = true }) { verified.value = true }
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
+
+        val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+        composeRule.runOnIdle { dialog.onBackPressed() }
+        composeRule.waitForIdle()
+        assertFalse("back must not dismiss while the PIN is checked", dismissed.value)
+
+        composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
+        // Control: once no check runs, back reaches onDismiss, so the guard above is what kept it open.
+        composeRule.runOnIdle { dialog.onBackPressed() }
+        composeRule.waitForIdle()
+        assertTrue("back must dismiss once no PIN check runs", dismissed.value)
     }
 
     /** A PIN record whose check takes seconds, so the check is still running when the test acts. */
