@@ -92,6 +92,10 @@ fun DashboardScreen(
     var securityState by remember { mutableStateOf(repository.getSecurityState()) }
     val config = repository.getConfig()
     var currentConfig by remember { mutableStateOf(config) }
+    // A change made just before this screen opened (Settings saves on leaving)
+    // may still be on the write thread: read the config again once it landed,
+    // so a change made here never starts from the older copy.
+    LaunchedEffect(Unit) { currentConfig = SecurityStateRepository.write { repository.getConfig() } }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showClearStreakPinDialog by remember { mutableStateOf(false) }

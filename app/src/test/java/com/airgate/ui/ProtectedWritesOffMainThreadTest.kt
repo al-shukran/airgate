@@ -54,6 +54,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlinx.coroutines.runBlocking
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 
 /**
@@ -86,9 +88,31 @@ class ProtectedWritesOffMainThreadTest {
         val keystore = KeystoreManager()
         repeat(3) { streak ->
             val before = keystore.stateGeneration() ?: 0L
-            repository.setStreak(streak + 1)
+            runBlocking { SecurityStateRepository.write { repository.setStreak(streak + 1) } }
             assertTrue("the outside generation must be raised before the write returns", (keystore.stateGeneration() ?: 0L) > before)
         }
+    }
+
+    @Test
+    fun afterWritesRunsOnTheMainThreadOnceTheQueuedWritesLanded() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        var landed = false
+        var ranAfterTheWrite: Boolean? = null
+        var ranOnMain = false
+        SecurityStateRepository.writeAsync {
+            release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            landed = true
+        }
+        SecurityStateRepository.afterWrites {
+            ranAfterTheWrite = landed
+            ranOnMain = Looper.myLooper() == Looper.getMainLooper()
+        }
+        release.countDown()
+        drainProtectedWrites()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(true, ranAfterTheWrite)
+        assertTrue(ranOnMain)
     }
 
     @Test
@@ -194,6 +218,31 @@ class ProtectedWritesOffMainThreadTest {
         composeRule.waitUntil(15_000) { repository.getStreak() == 0 }
 
         assertWritesOffMainThread()
+    }
+
+    @Test
+    fun dashboard_changesStartFromAConfigSavedJustBeforeItOpened() {
+        val repository = freshRepository()
+        setPin(repository)
+        val armed = AppConfig(isEnabled = true, dryRunMode = true, wipeThreshold = 3)
+        assertEquals(armed, repository.saveConfig(armed))
+        // A save still on the write thread when the screen opens (Settings saves on leaving).
+        val release = java.util.concurrent.CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        SecurityStateRepository.writeAsync { repository.saveConfig(armed.copy(wipeThreshold = 1)) }
+        composeRule.setContent {
+            DashboardScreen(repository = repository, onNavigateToBreaches = {}, onClearStreakRequested = {})
+        }
+        release.countDown()
+        drainProtectedWrites()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("master_activation_switch").performScrollTo().performClick()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Pause").performClick()
+        composeRule.waitUntil(15_000) { !repository.getConfig().isEnabled }
+
+        assertEquals("the pause keeps the threshold saved before", 1, repository.getConfig().wipeThreshold)
     }
 
     @Test

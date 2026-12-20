@@ -28,6 +28,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 
 @RunWith(AndroidJUnit4::class)
 class SystemSettingsDetectorTest {
@@ -122,6 +124,28 @@ class SystemSettingsDetectorTest {
         }
 
         assertEquals(listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
+    }
+
+    @Test
+    fun `a detector built while a baseline is still being stored starts from it`() {
+        // Within one boot a restart keeps the stored baseline.
+        val booted = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto(), bootCountProvider = { 7 })
+        val first = SystemSettingsDetector(context, listener, booted) { clockOffsetMs }
+        drainProtectedWrites()
+        val release = CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(5, TimeUnit.SECONDS) }
+        try {
+            clockOffsetMs = 6 * 60_000L
+            first.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+            // A restart while the new baseline is still on the write thread.
+            val second = SystemSettingsDetector(context, listener, booted) { clockOffsetMs }
+            clockOffsetMs = 7 * 60_000L
+            second.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+        } finally {
+            release.countDown()
+        }
+
+        assertEquals("one shift past the tolerance is one breach", listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
     }
 
     @Test

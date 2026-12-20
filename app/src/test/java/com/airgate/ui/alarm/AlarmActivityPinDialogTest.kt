@@ -209,6 +209,14 @@ class AlarmActivityPinDialogTest {
     private fun setState(state: SecurityState) =
         SecurityStateRepository(ApplicationProvider.getApplicationContext<Context>()).setSecurityState(state)
 
+    @Test
+    fun aRecreatedAlarmAfterAVerifiedDisarmClosesWithoutRinging() {
+        val saved = android.os.Bundle().apply { putBoolean("disarm_verified", true) }
+        val activity = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = false)).create(saved).get()
+
+        assertTrue(activity.isFinishing)
+    }
+
     private fun launch(isCountdown: Boolean): ActivityScenario<AlarmActivity> =
         ActivityScenario.launch(alarmIntent(isCountdown))
 

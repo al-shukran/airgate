@@ -97,6 +97,8 @@ class SecurityStateRepository(
         /** Starts [block] on the write thread now; its result arrives once the write has landed. */
         fun <T> writeAsync(block: () -> T): Deferred<T> = writeScope.async { block() }
 
+        private val queuedClockBaselines = java.util.WeakHashMap<SharedPreferences, String>()
+
         /** Runs [block] on the write thread and waits for it without blocking the calling thread. */
         suspend fun <T> write(block: () -> T): T = writeAsync(block).await()
 
@@ -338,7 +340,24 @@ class SecurityStateRepository(
     /** This boot's count, or null when the device does not report one. */
     fun currentBootCount(): Int? = bootCountProvider()
 
-    fun getClockBaseline(): String? = selfDefenseStateStore.getClockBaseline()
+    /** The clock baseline, including one queued on the write thread and not stored yet. */
+    fun getClockBaseline(): String? =
+        synchronized(queuedClockBaselines) { queuedClockBaselines[prefs] } ?: selfDefenseStateStore.getClockBaseline()
+
+    /**
+     * Stores [record] on the write thread. Until it is stored, [getClockBaseline]
+     * on any repository over the same preferences returns it, so a detector built
+     * meanwhile does not start from the older baseline.
+     */
+    fun queueClockBaseline(record: String): Deferred<Unit> {
+        synchronized(queuedClockBaselines) { queuedClockBaselines[prefs] = record }
+        return writeAsync {
+            setClockBaseline(record)
+            synchronized(queuedClockBaselines) {
+                if (queuedClockBaselines[prefs] == record) queuedClockBaselines.remove(prefs)
+            }
+        }
+    }
 
     fun setClockBaseline(record: String) = selfDefenseStateStore.setClockBaseline(record)
 
