@@ -27,7 +27,7 @@ Why you'd want this: the Armed PIN is the single key to the app. It guards:
 - pausing the watchdog and every other change that weakens it while armed (see "Changes that need the Armed PIN" in step 6),
 - changing the PIN itself.
 
-How it is stored: the PIN is never kept in plaintext. It is run through PBKDF2-HMAC-SHA256 (120,000 rounds) with a random per-install salt, and only that scrambled value is stored. If the phone ever falls into someone else's hands, they cannot read the PIN back out of the stored data.
+How it is stored: the PIN is never kept in plaintext. It is first keyed with a secret key that stays inside this phone's Android Keystore, then run through PBKDF2-HMAC-SHA256 (600,000 rounds) with a random salt, and only that scrambled value is stored. A copy of the stored data cannot be guessed away from this phone: every guess needs the phone's keystore. A PIN set with an earlier version (120,000 rounds, no keystore key) keeps working and is moved to the new form the next time you enter it correctly.
 
 After 5 wrong attempts the PIN locks out with an **exponential backoff** — 30 s, then 60 s, then 120 s, and so on, up to a maximum of 24 hours. Think of a door that freezes shut a little longer after every failed guess: slow enough that an attacker cannot hammer through it, but harmless if you simply mistyped.
 
@@ -85,7 +85,7 @@ The other Guide tab explains the *defence* side of the shield, as opposed to the
 - **Network & Connectivity** — monitors real-time path attempts (Wi-Fi, mobile data, VPN, ethernet) so nothing can exfiltrate. If the monitor's own connectivity listener cannot be registered, it retries automatically with backoff and raises a "Network monitor registration failed" violation instead of failing silently — detection never quietly goes dark.
 - **Wireless Transceiver Blockade** — enforces airplane mode plus Wi-Fi, Bluetooth, Bluetooth-sharing, tethering, mobile-network, and NFC-beam restrictions. FM radio is not represented by this status row.
 - **USB & ADB Prevention** — blocks USB data transfers and ADB debugging so nothing can be pulled off by cable.
-- **Self-Defense Audit** — verifies Device Owner authority and pins the app's own signature. It runs on every periodic audit while the watchdog is armed and once each time the watchdog service starts; while paused, only the check of Airgate's own stored state keeps running. Once the watchdog has enforced its policies, Android also blocks uninstalling, force stopping and clearing the storage of Airgate itself (force stop and clear storage need Android 11), so the watchdog cannot be silenced from Settings. Other apps stay under your control. Pausing the watchdog or resetting to defaults lifts these blocks; the device restrictions stay in place while paused. A block that the Device Owner refuses is reported as Device Protection Bypassed.
+- **Self-Defense Audit** — verifies Device Owner authority and pins the app's own signature. The pinned value is built into the app itself, so it catches a copy re-signed with another key but not one whose code was also rewritten (see "Design limits" in `SECURITY.md`); install only the published release. It runs on every periodic audit while the watchdog is armed and once each time the watchdog service starts; while paused, only the check of Airgate's own stored state keeps running. Once the watchdog has enforced its policies, Android also blocks uninstalling, force stopping and clearing the storage of Airgate itself (force stop and clear storage need Android 11), so the watchdog cannot be silenced from Settings. Other apps stay under your control. Pausing the watchdog or resetting to defaults lifts these blocks; the device restrictions stay in place while paused. A block that the Device Owner refuses is reported as Device Protection Bypassed.
 
 When you'd use it: before arming, to confirm you understand what the app is enforcing, and afterwards as a quick "are all four layers up?" check. The layer list is the conceptual companion to the three-row Shield Status card on the dashboard.
 
@@ -120,7 +120,7 @@ This alarm is **off by default** to avoid wake-up false alarms. It is still dete
 
 ### PIN Security & Authentication
 
-Explains how your Armed PIN is stored (PBKDF2-HMAC-SHA256, 120,000 rounds — see step 1) and opens **Manage / Reset Armed PIN** (step 7).
+Explains how your Armed PIN is stored (keyed by the phone's keystore, then PBKDF2-HMAC-SHA256 with 600,000 rounds — see step 1) and opens **Manage / Reset Armed PIN** (step 7).
 
 ### Thresholds & Timers
 
@@ -195,7 +195,9 @@ When you'd experience this: during your own testing (via the simulation harness)
 
 - Airgate never touches the network and holds no `INTERNET` permission — everything runs and stays on the device.
 - The wipe path is gated: Dry-Run mode is the default, and turning it off requires a confirmation dialog that spells out the consequence.
-- The Armed PIN is stored as a PBKDF2-HMAC-SHA256 hash (120,000 rounds, per-install salt) and is not recoverable.
+- The Armed PIN is keyed by a key held in the phone's Android Keystore, then stored as a PBKDF2-HMAC-SHA256 hash (600,000 rounds, random salt), and is not recoverable.
+- The Keystore keys that protect the PIN, the settings and the enforcement state need no screen-lock authentication: the watchdog reads its state while the phone sits locked and unattended, and the PIN must verify on the alarm screen over the lock screen. They are bound to this phone's keystore instead, so a copy of the app's files is useless elsewhere.
+- The clock that times PIN lockouts and wipe countdowns keeps its reboot anchor in a protected record; an edited or deleted anchor is reported as tampering and never shortens a lockout.
 - The app watches itself: Device Owner authority and its own signature are both monitored. A tampered signature routes to the wipe path; lost Device Owner authority raises an alarm.
 - Dark theme screenshots of every screen above live alongside the light ones in `art/screens/` (e.g. `art/screens/mockups/screen-dark.png`).
 

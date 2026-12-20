@@ -32,6 +32,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -47,6 +48,10 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PinManagementScreenTest {
+
+    // A new PIN is keyed by the keystore PIN key.
+    @get:Rule
+    val androidKeyStoreRule = AndroidKeyStoreRule()
 
     @get:Rule
     val composeRule = createComposeRule()
