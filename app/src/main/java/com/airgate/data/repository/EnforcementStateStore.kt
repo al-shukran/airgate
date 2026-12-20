@@ -181,10 +181,15 @@ internal class EnforcementStateStore(
         }
         // Written but now deleted or unreadable (tamper is latched) reads as
         // the highest Threat Limit: damaging the stored score never lowers it.
-        val streak = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
+        val stored = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
+        val streak = stored
             ?: if (prefs.contains(KEY_STREAK) || store.wasWritten(KEY_STREAK)) AppConfig.MAX_WIPE_THRESHOLD else 0
-        streakCache = streak
-        streakRawCache = raw
+        // That limit is not cached: after a transient keystore error the stored
+        // score is read again instead of staying at the limit.
+        if (stored != null || streak == 0) {
+            streakCache = streak
+            streakRawCache = raw
+        }
         streak
     }
 
