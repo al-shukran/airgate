@@ -46,6 +46,7 @@ class KeystoreManager(
         private const val KEY_ALIAS = "AirgateMasterKey"
         private const val HMAC_KEY_ALIAS = "AirgateHmacKey"
         private const val STATE_ANCHOR_ALIAS = "AirgateStateAnchor"
+        private const val LIVE_ARMED_ALIAS = "AirgateLiveArmed"
         private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
@@ -138,6 +139,19 @@ class KeystoreManager(
 
     override fun anchorState() {
         if (!keyStore.containsAlias(STATE_ANCHOR_ALIAS)) generateMasterKey(STATE_ANCHOR_ALIAS)
+    }
+
+    // Stores using other keys (tests) keep their own marker.
+    private val liveArmedAlias =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) LIVE_ARMED_ALIAS else "$LIVE_ARMED_ALIAS.$hmacKeyAlias"
+
+    /** The marker is a keystore alias: an app-data file edit cannot delete it. */
+    override fun isLiveArmed(): Boolean = keyStore.containsAlias(liveArmedAlias)
+
+    override fun recordLiveArmed(live: Boolean) {
+        val present = keyStore.containsAlias(liveArmedAlias)
+        if (live && !present) generateMasterKey(liveArmedAlias)
+        if (!live && present) keyStore.deleteEntry(liveArmedAlias)
     }
 
     /**

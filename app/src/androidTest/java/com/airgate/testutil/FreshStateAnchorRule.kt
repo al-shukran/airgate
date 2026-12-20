@@ -29,6 +29,7 @@ class FreshStateAnchorRule : ExternalResource() {
     override fun before() {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.run {
             deleteEntry("AirgateStateAnchor")
+            aliases().toList().filter { it.startsWith("AirgateLiveArmed") }.forEach { deleteEntry(it) }
             aliases().toList().filter { it.startsWith("AirgateStateGen.") }.forEach { deleteEntry(it) }
         }
     }

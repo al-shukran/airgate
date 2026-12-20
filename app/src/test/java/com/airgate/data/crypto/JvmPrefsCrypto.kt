@@ -59,4 +59,19 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
         mac.init(hmacKey)
         return mac.doFinal(data)
     }
+
+    /** The live-armed marker; it lives in this object, not in the preferences. */
+    @Volatile
+    var liveArmed = false
+
+    override fun isLiveArmed(): Boolean = liveArmed
+
+    /** Makes clearing the marker fail, like a keystore error. */
+    @Volatile
+    var failClear = false
+
+    override fun recordLiveArmed(live: Boolean) {
+        if (!live && failClear) throw IllegalStateException("keystore unavailable")
+        liveArmed = live
+    }
 }

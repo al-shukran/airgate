@@ -93,7 +93,7 @@ class StoredStateIntegrityTest {
     }
 
     @Test
-    fun `deleting the dry-run and enabled flags latches tamper and keeps the device dry`() {
+    fun `deleting the dry-run and enabled flags latches tamper and keeps a live device armed and live`() {
         val repository = repository()
         savePin(repository)
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false))
@@ -104,7 +104,9 @@ class StoredStateIntegrityTest {
 
         val config = repository().getConfig()
         assertTrue("deleted config must latch tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
-        assertTrue("a deleted dry-run flag must never lead to a real wipe", config.dryRunMode)
+        // The tamper response must not turn into a simulated wipe or a disarm.
+        assertFalse("a deleted dry-run flag must not make a live device dry", config.dryRunMode)
+        assertTrue("a deleted enabled flag must not disarm", config.isEnabled)
     }
 
     @Test
@@ -151,7 +153,7 @@ class StoredStateIntegrityTest {
 
         val reopened = repository()
         assertTrue("a wiped file must not read as a fresh install", reopened.isPinSet())
-        assertTrue("a wiped file must read as dry, never live", reopened.getConfig().dryRunMode)
+        assertFalse("a wiped file must not make a live device dry", reopened.getConfig().dryRunMode)
         assertTrue(reopened.consumeStateTamperFlag())
     }
 

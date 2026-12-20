@@ -547,6 +547,15 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * The live-armed marker held outside the preferences file
+     * ([PrefsCrypto.isLiveArmed]); false when no keystore can be reached.
+     */
+    fun isLiveArmed(): Boolean = runCatching { keystore?.isLiveArmed() == true }.getOrDefault(false)
+
+    /** Sets or clears the live-armed marker; returns false when that failed. */
+    fun recordLiveArmed(live: Boolean): Boolean = runCatching { keystore?.recordLiveArmed(live) != null }.getOrDefault(false)
+
+    /**
      * Keyed MAC of [data] under the store's keystore MAC key, or null when no
      * keystore can be reached or it failed.
      */

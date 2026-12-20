@@ -1,0 +1,131 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */package com.airgate.data.repository
+
+import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.domain.model.AppConfig
+import com.airgate.testutil.InMemorySharedPreferences
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Deleting or corrupting the stored Armed or Dry-Run value cannot disarm a
+ * live watchdog or turn its tamper response into a simulated wipe; on a device
+ * that was not live, it never makes a wipe real.
+ */
+class DeletedConfigKeyFallbackTest {
+
+    private val prefs = InMemorySharedPreferences()
+    private val crypto = JvmPrefsCrypto()
+    private val live = AppConfig(isEnabled = true, dryRunMode = false)
+
+    private fun store() = AppConfigStore(prefs, ProtectedPrefsStore(prefs, crypto))
+
+    @Before
+    fun clearLatch() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    private fun damage(vararg keys: String, corrupt: Boolean) {
+        val editor = prefs.edit()
+        keys.forEach { if (corrupt) editor.putString(it, "enc:broken") else editor.remove(it) }
+        editor.commit()
+    }
+
+    @Test
+    fun `deleting the keys of a live armed config keeps it armed and live`() {
+        store().saveConfig(live)
+        damage("config_is_enabled", "config_dry_run_mode", corrupt = false)
+
+        val read = store().getConfig()
+        assertTrue("still armed", read.isEnabled)
+        assertFalse("still live", read.dryRunMode)
+        assertTrue("the deletion latches tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `corrupting the keys of a live armed config keeps it armed and live`() {
+        store().saveConfig(live)
+        damage("config_is_enabled", "config_dry_run_mode", corrupt = true)
+
+        val read = store().getConfig()
+        assertTrue(read.isEnabled)
+        assertFalse(read.dryRunMode)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `deleting the keys of a dry-run config never makes a wipe real`() {
+        store().saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        damage("config_is_enabled", "config_dry_run_mode", corrupt = false)
+
+        val read = store().getConfig()
+        assertTrue(read.dryRunMode)
+        assertFalse(read.isEnabled)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `an older readable dry copy cannot make a live device dry`() {
+        val configs = store()
+        configs.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        val dryCopy = prefs.all.filterKeys { it.startsWith("config_") }
+        configs.saveConfig(live)
+
+        val editor = prefs.edit()
+        dryCopy.forEach { (key, value) -> editor.putString(key, value as String) }
+        editor.commit()
+
+        val read = store().getConfig()
+        assertTrue(read.isEnabled)
+        assertFalse(read.dryRunMode)
+    }
+
+    @Test
+    fun `a dry-run save is refused while the marker cannot be cleared`() {
+        val configs = store()
+        configs.saveConfig(live)
+        crypto.failClear = true
+
+        configs.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+
+        assertTrue(crypto.liveArmed)
+        assertEquals(live, store().getConfig())
+    }
+
+    @Test
+    fun `pausing clears the marker`() {
+        val configs = store()
+        configs.saveConfig(live)
+        configs.saveConfig(live.copy(isEnabled = false))
+        damage("config_is_enabled", "config_dry_run_mode", corrupt = false)
+
+        assertFalse(store().getConfig().isEnabled)
+    }
+
+    @Test
+    fun `a live config stored before the marker existed gains it on read`() {
+        store().saveConfig(live)
+        crypto.liveArmed = false
+
+        assertEquals(live, store().getConfig())
+        damage("config_dry_run_mode", corrupt = false)
+
+        assertFalse(store().getConfig().dryRunMode)
+    }
+}

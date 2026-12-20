@@ -59,4 +59,15 @@ interface PrefsCrypto {
 
     /** Raises the generation recorded outside the preferences file to [generation]. */
     fun recordStateGeneration(generation: Long) {}
+
+    /**
+     * True when the marker set by [recordLiveArmed] exists: the last saved
+     * config was armed and not in Dry-Run. Like [isStateAnchored] it lives
+     * outside the preferences file, so deleting or corrupting the stored
+     * config cannot clear it.
+     */
+    fun isLiveArmed(): Boolean = false
+
+    /** Sets ([live] true) or clears the marker read by [isLiveArmed]. */
+    fun recordLiveArmed(live: Boolean) {}
 }
