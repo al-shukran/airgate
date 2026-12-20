@@ -22,6 +22,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationManagerCompat
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
@@ -29,7 +31,14 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Facade over the shared prefs-backed stores. Each responsibility lives in its own
@@ -69,6 +78,39 @@ class SecurityStateRepository(
 
         /** Longest stretch of monotonic time a reboot can lose while no countdown is pending. */
         private const val CLOCK_CHECKPOINT_MS = 60_000L
+
+        /**
+         * The one thread that runs protected writes started on the main thread.
+         * A protected write raises the generation held in the Android Keystore
+         * (a key generation) before it returns, so older-copy detection never
+         * trails a write; that keystore work must not run on the main thread.
+         * One thread keeps these writes in the order they were started, and the
+         * process-wide scope lets a write finish after the screen that started
+         * it is gone.
+         */
+        private val writeScope = CoroutineScope(
+            SupervisorJob() + Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "protected-writes").apply { isDaemon = true }
+            }.asCoroutineDispatcher()
+        )
+
+        /** Starts [block] on the write thread now; its result arrives once the write has landed. */
+        fun <T> writeAsync(block: () -> T): Deferred<T> = writeScope.async { block() }
+
+        private val queuedClockBaselines = java.util.WeakHashMap<SharedPreferences, String>()
+
+        /** Runs [block] on the write thread and waits for it without blocking the calling thread. */
+        suspend fun <T> write(block: () -> T): T = writeAsync(block).await()
+
+        /**
+         * Runs [action] on the main thread once every write started before this
+         * call has landed: a side effect that reads the stored state back (for
+         * example starting the watchdog, which reads whether it is armed) sees
+         * the change that came before it.
+         */
+        fun afterWrites(action: () -> Unit) {
+            writeScope.launch { Handler(Looper.getMainLooper()).post(action) }
+        }
 
         /** The platform boot count, or null when the device does not report one. */
         fun bootCount(context: Context): Int? = runCatching {
@@ -193,6 +235,25 @@ class SecurityStateRepository(
 
     fun resetPinFailedAttempts() = pinStore.resetPinFailedAttempts()
 
+    /** Clears the failed-attempt count and any lockout: a correct or new PIN was entered. */
+    fun clearPinFailures() {
+        resetPinFailedAttempts()
+        setPinLockoutUntil(0L)
+    }
+
+    /**
+     * Counts one wrong PIN and, from [PinLockoutPolicy.MAX_ATTEMPTS] attempts on,
+     * sets a lockout deadline on the monotonic clock. Returns the attempt count
+     * and that deadline, or null when no lockout started.
+     */
+    fun recordPinFailure(): Pair<Int, Long?> {
+        val attempts = incrementPinFailedAttempts()
+        if (attempts < PinLockoutPolicy.MAX_ATTEMPTS) return attempts to null
+        val deadline = getMonotonicNow() + PinLockoutPolicy.lockoutMs(attempts)
+        setPinLockoutUntil(deadline)
+        return attempts to deadline
+    }
+
     /**
      * The current reading of the persistent monotonic clock (reboot-surviving,
      * immune to wall-clock changes). All lockout deadline comparisons must use
@@ -284,7 +345,24 @@ class SecurityStateRepository(
     /** This boot's count, or null when the device does not report one. */
     fun currentBootCount(): Int? = bootCountProvider()
 
-    fun getClockBaseline(): String? = selfDefenseStateStore.getClockBaseline()
+    /** The clock baseline, including one queued on the write thread and not stored yet. */
+    fun getClockBaseline(): String? =
+        synchronized(queuedClockBaselines) { queuedClockBaselines[prefs] } ?: selfDefenseStateStore.getClockBaseline()
+
+    /**
+     * Stores [record] on the write thread. Until it is stored, [getClockBaseline]
+     * on any repository over the same preferences returns it, so a detector built
+     * meanwhile does not start from the older baseline.
+     */
+    fun queueClockBaseline(record: String): Deferred<Unit> {
+        synchronized(queuedClockBaselines) { queuedClockBaselines[prefs] = record }
+        return writeAsync {
+            setClockBaseline(record)
+            synchronized(queuedClockBaselines) {
+                if (queuedClockBaselines[prefs] == record) queuedClockBaselines.remove(prefs)
+            }
+        }
+    }
 
     fun setClockBaseline(record: String) = selfDefenseStateStore.setClockBaseline(record)
 

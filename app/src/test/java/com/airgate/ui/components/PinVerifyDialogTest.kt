@@ -177,8 +177,36 @@ class PinVerifyDialogTest {
         )
         assertTrue(repository.getPinLockoutRemainingMs() in 1..PinLockoutPolicy.BASE_LOCKOUT_MS)
 
+        // The dialog shows the lockout once the recorded failure is back on the main thread.
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("Too many failed attempts", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Too many failed attempts", substring = true).assertIsDisplayed()
         assertFalse(verified.value)
+    }
+
+    @Test
+    fun verifyStaysDisabledUntilTheFailureIsRecorded() {
+        val repository = freshRepository()
+        setPin(repository, PIN)
+        launchDialog(repository) {}
+        val release = java.util.concurrent.CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            composeRule.onNode(hasSetTextAction()).performTextReplacement("135790")
+            composeRule.onNodeWithText("Verify").performClick()
+            // The PIN check finishes meanwhile; its failure waits behind the blocked write thread.
+            repeat(40) {
+                Thread.sleep(200)
+                composeRule.onNodeWithText("Verify").assertIsNotEnabled()
+            }
+        } finally {
+            release.countDown()
+        }
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("Incorrect PIN", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(1, repository.getPinFailedAttempts())
     }
 
     private fun freshPrefs(): SharedPreferences {

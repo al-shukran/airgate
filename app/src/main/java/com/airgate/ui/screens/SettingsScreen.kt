@@ -158,30 +158,40 @@ fun SettingsScreen(
         saveJobHolder[0]?.cancel()
         saveJobHolder[0] = settingsScope.launch {
             delay(300)
-            repository.saveConfig(config)
+            val pending = config
+            SecurityStateRepository.write { repository.saveConfig(pending) }
             dirtyHolder[0] = false
         }
     }
-    // Immediately persist the current config. Used by controls whose side effects
-    // (starting/cancelling the watchdog or safety-net alarm) read back isEnabled
-    // from the repository, so those writes must land before the service is told.
+    // Starts persisting the current config now, on the write thread. Used by
+    // controls whose side effects (starting/cancelling the watchdog or safety-net
+    // alarm) read back isEnabled from the repository: they run those effects with
+    // SecurityStateRepository.afterWrites, so the write lands before the service is told.
     fun flushConfigNow() {
         saveJobHolder[0]?.cancel()
-        repository.saveConfig(config)
+        val pending = config
+        SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
         dirtyHolder[0] = false
     }
     // Applies and persists at once a change whose Armed PIN was just verified.
+    // The screen shows the saved result unless another change came in meanwhile.
     fun saveVerifiedConfig(newConfig: AppConfig) {
         saveJobHolder[0]?.cancel()
-        config = repository.saveConfig(newConfig, armedPinVerified = true)
         dirtyHolder[0] = false
+        config = newConfig
+        val saved = SecurityStateRepository.writeAsync { repository.saveConfig(newConfig, armedPinVerified = true) }
+        settingsScope.launch {
+            val effective = saved.await()
+            if (config == newConfig) config = effective
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
             saveJobHolder[0]?.cancel()
             // Flush the last change if the debounce timer hadn't fired yet.
             if (dirtyHolder[0]) {
-                repository.saveConfig(config)
+                val pending = config
+                SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
             }
         }
     }
@@ -228,7 +238,7 @@ fun SettingsScreen(
                             // audit alarm so it stops waking the device, and lift
                             // Airgate's own blocks. The service itself keeps running
                             // (detectors remain registered).
-                            WatchdogDisarm.disarm(context)
+                            SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                         }
                         showResetDialog = false
                         // Resetting pauses an armed watchdog, so it needs the PIN too.

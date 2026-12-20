@@ -239,18 +239,19 @@ fun AuthPinScreen(
                                         PinManager.CURRENT_ITERATIONS,
                                         PinManager.KEYED_ALGORITHM
                                     )
-                                } && repository.savePin(
-                                    hash,
-                                    salt,
-                                    PinManager.CURRENT_ITERATIONS,
-                                    PinManager.KEYED_ALGORITHM
-                                )
+                                } && SecurityStateRepository.write {
+                                    repository.savePin(
+                                        hash,
+                                        salt,
+                                        PinManager.CURRENT_ITERATIONS,
+                                        PinManager.KEYED_ALGORITHM
+                                    )
+                                }
                                 isSubmitting = false
                                 if (saved) {
                                     // A fresh credential supersedes any earlier failures: entering
                                     // with the new PIN must not inherit a stale lockout or counter.
-                                    repository.resetPinFailedAttempts()
-                                    repository.setPinLockoutUntil(0L)
+                                    SecurityStateRepository.write { repository.clearPinFailures() }
                                     // Alarm full-screen notifications are a hard requirement
                                     // on 13+; request the runtime permission at PIN setup time.
                                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -278,7 +279,8 @@ fun AuthPinScreen(
                                     upgradePinRecord(repository, pinManager, pinToVerify, it)
                                 }
                             }
-                            isSubmitting = false
+                            // The button stays disabled until the attempt is recorded, so no
+                            // further guess starts before a lockout is in force.
                             when (outcome) {
                                 is AuthPinSubmitDecision.NoPinConfigured,
                                 is AuthPinSubmitDecision.PinUnreadable -> {
@@ -291,20 +293,16 @@ fun AuthPinScreen(
                                     errorMessage = ""
                                 }
                                 is AuthPinSubmitDecision.IncorrectPin -> {
-                                    val attempts = repository.incrementPinFailedAttempts()
-                                    if (attempts >= PinLockoutPolicy.MAX_ATTEMPTS) {
-                                        val lockoutMs = PinLockoutPolicy.lockoutMs(attempts)
-                                        lockoutUntil = repository.getMonotonicNow() + lockoutMs
-                                        repository.setPinLockoutUntil(lockoutUntil)
-                                    }
+                                    val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
+                                    if (deadline != null) lockoutUntil = deadline
                                     errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
                                 }
                                 is AuthPinSubmitDecision.Unlock -> {
-                                    repository.resetPinFailedAttempts()
-                                    repository.setPinLockoutUntil(0L)
+                                    SecurityStateRepository.write { repository.clearPinFailures() }
                                     onAuthenticated()
                                 }
                             }
+                            isSubmitting = false
                         }
                     }
                 },

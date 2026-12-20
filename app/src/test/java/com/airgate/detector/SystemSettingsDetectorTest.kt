@@ -21,12 +21,15 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 
 @RunWith(AndroidJUnit4::class)
 class SystemSettingsDetectorTest {
@@ -36,7 +39,12 @@ class SystemSettingsDetectorTest {
     private val repository = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto())
     private var clockOffsetMs = 0L
 
-    private fun detector() = SystemSettingsDetector(context, listener, repository) { clockOffsetMs }
+    // A detector stores its clock baseline on the write thread; a new one (a
+    // restart) reads it only after the earlier writes landed.
+    private fun detector(): SystemSettingsDetector {
+        drainProtectedWrites()
+        return SystemSettingsDetector(context, listener, repository) { clockOffsetMs }
+    }
 
     private fun arm(armed: Boolean = true) {
         repository.saveConfig(AppConfig(isEnabled = armed, dryRunMode = true, clockSkewToleranceMinutes = 5), armedPinVerified = true)
@@ -116,6 +124,28 @@ class SystemSettingsDetectorTest {
         }
 
         assertEquals(listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
+    }
+
+    @Test
+    fun `a detector built while a baseline is still being stored starts from it`() {
+        // Within one boot a restart keeps the stored baseline.
+        val booted = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto(), bootCountProvider = { 7 })
+        val first = SystemSettingsDetector(context, listener, booted) { clockOffsetMs }
+        drainProtectedWrites()
+        val release = CountDownLatch(1)
+        SecurityStateRepository.writeAsync { release.await(5, TimeUnit.SECONDS) }
+        try {
+            clockOffsetMs = 6 * 60_000L
+            first.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+            // A restart while the new baseline is still on the write thread.
+            val second = SystemSettingsDetector(context, listener, booted) { clockOffsetMs }
+            clockOffsetMs = 7 * 60_000L
+            second.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+        } finally {
+            release.countDown()
+        }
+
+        assertEquals("one shift past the tolerance is one breach", listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
     }
 
     @Test
