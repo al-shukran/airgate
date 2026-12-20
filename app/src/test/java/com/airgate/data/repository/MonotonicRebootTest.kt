@@ -113,7 +113,7 @@ class MonotonicRebootTest {
     fun `moving the wall clock neither reopens nor freezes a group point`() {
         var wall = 1_700_000_000_000L
         val clock = MonotonicClock(prefs) { elapsed }
-        val tracker = ViolationTracker(prefs, clock, { wall }) { 1 }
+        val tracker = ViolationTracker(prefs, ProtectedPrefsStore(prefs, JvmPrefsCrypto()), clock, { wall }) { 1 }
         val vt = ViolationType.WIFI_TRANSCEIVER_ENABLED
 
         assertTrue(tracker.claimScoringGroupPoint(vt))

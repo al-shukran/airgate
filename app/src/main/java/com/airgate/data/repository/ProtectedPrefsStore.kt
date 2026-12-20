@@ -93,10 +93,30 @@ internal class ProtectedPrefsStore(
         fun consumeProcessTamperFlag(): Boolean = processTamperLatch.getAndSet(false)
 
         /**
-         * Latches the process-wide tamper flag.
+         * Latches the process-wide tamper flag, except inside [withoutTamperLatch]
+         * on the same thread.
          */
         fun markTampered() {
+            if (quietFailures.get() == true) return
             processTamperLatch.set(true)
+        }
+
+        private val quietFailures = ThreadLocal<Boolean>()
+
+        /**
+         * Runs [block] without latching tamper for failures it raises on this
+         * thread. Only for a one-time move of records from an earlier version:
+         * a failed move is retried later, and a keystore or disk failure during
+         * an upgrade must not start the tamper response.
+         */
+        fun <T> withoutTamperLatch(block: () -> T): T {
+            val previous = quietFailures.get()
+            quietFailures.set(true)
+            try {
+                return block()
+            } finally {
+                quietFailures.set(previous)
+            }
         }
     }
 

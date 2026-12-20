@@ -68,8 +68,8 @@ data class PinData(
  * recorded in the store's manifest), like the credential itself: an edited,
  * deleted, or unreadable counter or deadline never reads as "no failed
  * attempts" or "not locked". The counter saturates instead of overflowing.
- * Installs that predate the protected keys keep their legacy plain values
- * until the first counter or deadline write moves them over.
+ * Installs that predate the protected keys have their legacy plain values moved
+ * over unchanged when a repository opens ([migrateLegacyLockout]).
  *
  * The lockout deadline is recorded on the [MonotonicClock] timeline, not the
  * wall clock: an attacker who rolls the device clock backward must not be able
@@ -225,6 +225,40 @@ internal class PinStore(
     }
 
     private fun isMigrated(key: String): Boolean = prefs.contains(key) || store.wasWritten(key)
+
+    /**
+     * Moves the legacy plain counter and deadline into the protected keys not
+     * written yet, values unchanged, and then drops the plain keys: once moved,
+     * editing or deleting them is detected instead of clearing a lockout. With
+     * no plain value stored the protected keys are written with no failures, so
+     * a plain value written later is never read. A move that fails keeps the
+     * plain values (still read as before) and is retried at the next open,
+     * without latching tamper.
+     */
+    fun migrateLegacyLockout() {
+        synchronized(lockoutLock) {
+            val all = runCatching { prefs.all }.getOrDefault(emptyMap())
+            val attempts = all[LEGACY_KEY_PIN_FAILED_ATTEMPTS]
+            val deadline = all[LEGACY_KEY_PIN_LOCKOUT_UNTIL]
+            // Only a protected value in the manifest counts as moved: a plain value
+            // under a protected name is overwritten, never trusted.
+            val moved = buildList {
+                if (!store.wasWritten(KEY_PIN_FAILED_ATTEMPTS)) {
+                    add(KEY_PIN_FAILED_ATTEMPTS to ((attempts as? Number)?.toInt() ?: 0).coerceAtLeast(0).toString())
+                }
+                if (!store.wasWritten(KEY_PIN_LOCKOUT_UNTIL)) {
+                    add(KEY_PIN_LOCKOUT_UNTIL to ((deadline as? Number)?.toLong() ?: 0L).toString())
+                }
+            }
+            // A failed move keeps the plain values and is retried at the next open; it is not tamper.
+            if (moved.isNotEmpty() && !ProtectedPrefsStore.withoutTamperLatch { store.protectedPutAll(moved) }) return
+            if (attempts == null && deadline == null) return
+            prefs.edit {
+                remove(LEGACY_KEY_PIN_FAILED_ATTEMPTS)
+                remove(LEGACY_KEY_PIN_LOCKOUT_UNTIL)
+            }
+        }
+    }
 
     /**
      * Records the lockout deadline on the monotonic timeline. [deadline] must be

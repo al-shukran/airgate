@@ -54,22 +54,27 @@ class TimeSourceRegressionTest {
     fun `a group point claimed before the clock moved back is not frozen`() {
         val vt = ViolationType.WIFI_TRANSCEIVER_ENABLED
         // An earlier build stored a wall-clock claim time; the clock was then
-        // moved back two days, so the stored time lies in the future.
-        prefs.edit()
+        // moved back two days, so the stored time lies in the future. The
+        // upgrade moves it into the protected record unchanged.
+        val legacy = InMemorySharedPreferences()
+        legacy.edit()
             .putLong("sg_date_${vt.scoringGroup.name}", System.currentTimeMillis() + 2 * 86_400_000L)
             .apply()
+        val upgraded = SecurityStateRepository(legacy, JvmPrefsCrypto()) { elapsed }
 
-        assertTrue("a future claim time must not block the point", repository.claimScoringGroupPoint(vt))
+        assertTrue("a future claim time must not block the point", upgraded.claimScoringGroupPoint(vt))
     }
 
     @Test
     fun `an alert cap set before the clock moved back is not frozen`() {
         val vt = ViolationType.WIFI_TRANSCEIVER_ENABLED
-        prefs.edit()
+        val legacy = InMemorySharedPreferences()
+        legacy.edit()
             .putInt("alert_count_${vt.name}", 3)
             .putLong("alert_timestamp_${vt.name}", System.currentTimeMillis() + 2 * 86_400_000L)
             .apply()
+        val upgraded = SecurityStateRepository(legacy, JvmPrefsCrypto()) { elapsed }
 
-        assertTrue(repository.shouldTriggerAlarmAlert(vt, 3, 60))
+        assertTrue(upgraded.shouldTriggerAlarmAlert(vt, 3, 60))
     }
 }
