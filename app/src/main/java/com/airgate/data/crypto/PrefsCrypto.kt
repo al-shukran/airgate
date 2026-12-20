@@ -70,4 +70,14 @@ interface PrefsCrypto {
 
     /** Sets ([live] true) or clears the marker read by [isLiveArmed]. */
     fun recordLiveArmed(live: Boolean) {}
+
+    /**
+     * The running wipe countdown's deadline recorded by [recordWipeDeadline],
+     * or null when none is recorded. It lives outside the preferences file, so
+     * editing, deleting or restoring that file cannot move the deadline.
+     */
+    fun wipeDeadline(): Long? = null
+
+    /** Records [deadline] for [wipeDeadline]; 0 removes the record. */
+    fun recordWipeDeadline(deadline: Long) {}
 }

@@ -31,6 +31,7 @@ class FreshStateAnchorRule : ExternalResource() {
             deleteEntry("AirgateStateAnchor")
             aliases().toList().filter { it.startsWith("AirgateLiveArmed") }.forEach { deleteEntry(it) }
             aliases().toList().filter { it.startsWith("AirgateStateGen.") }.forEach { deleteEntry(it) }
+            aliases().toList().filter { it.startsWith("AirgateWipeDeadline.") }.forEach { deleteEntry(it) }
         }
     }
 }

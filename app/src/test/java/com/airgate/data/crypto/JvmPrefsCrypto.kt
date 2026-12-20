@@ -74,4 +74,13 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
         if (!live && failClear) throw IllegalStateException("keystore unavailable")
         liveArmed = live
     }
+
+    @Volatile
+    var recordedWipeDeadline: Long? = null
+
+    override fun wipeDeadline(): Long? = recordedWipeDeadline
+
+    override fun recordWipeDeadline(deadline: Long) {
+        recordedWipeDeadline = deadline.takeIf { it > 0L }
+    }
 }
