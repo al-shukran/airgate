@@ -245,6 +245,8 @@ class ThreatEngine(
             repository.setWipeDeadline(0L)
             repository.setWipeRetryPending(false)
             graceWipeScheduler.cancel()
+            // Here, so a countdown that starts right after the disarm keeps its state and banner.
+            repository.clearPendingAlarm()
         }
     }
 
@@ -461,7 +463,7 @@ class ThreatEngine(
     }
 
     companion object {
-        private val wipeTransitionLock = Any()
+        private val wipeTransitionLock = SecurityStateRepository.wipeTransitionLock
         const val COUNTDOWN_ALARM_CATEGORY = "WIPE COUNTDOWN"
         const val COUNTDOWN_CANCELLED_CATEGORY = "WIPE COUNTDOWN CANCELLED"
         const val WIPE_ALARM_CATEGORY = "WIPE EXECUTED"

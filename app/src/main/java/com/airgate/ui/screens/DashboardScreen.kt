@@ -316,9 +316,9 @@ fun DashboardScreen(
                                     // Cancelling a pending wipe requires the owner's PIN;
                                     // merely acknowledging never stops a scheduled wipe.
                                     threatEngine.cancelPendingWipe()
-                                    repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+                                } else {
+                                    repository.clearPendingAlarm()
                                 }
-                                repository.clearPendingAlarm()
                                 repository.getSecurityState()
                             }
                             pendingAlarm = null
