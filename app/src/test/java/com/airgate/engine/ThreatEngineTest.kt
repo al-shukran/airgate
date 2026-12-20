@@ -17,6 +17,7 @@
 package com.airgate.engine
 
 import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuBinderWrapper
@@ -1345,6 +1346,35 @@ class ThreatEngineTest {
 
         assertFalse(mockBinder.wipeCalled)
         assertFalse(repository.isWipeRetryPending())
+    }
+
+    @Test
+    fun `clearing the streak cannot drop a countdown that starts at the same time`() {
+        var onArmedWrite: (() -> Unit)? = null
+        val jvm = JvmPrefsCrypto()
+        val crypto = object : PrefsCrypto by jvm {
+            override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
+                if (data.decodeToString() == SecurityState.ARMED_COMPLIANT.name) {
+                    onArmedWrite?.also { onArmedWrite = null }?.invoke()
+                }
+                return jvm.encrypt(data, aad)
+            }
+        }
+        val repository = SecurityStateRepository(MockSharedPreferences(), crypto) { fakeElapsed }
+        repository.saveConfig(AppConfig(dryRunMode = true, graceWindowSeconds = 60))
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = RecordingGraceWipeScheduler())
+        val breach = Thread { engine.executeWipeState() }
+        // The threshold breach arrives between the reset's state read and its write.
+        onArmedWrite = {
+            breach.start()
+            breach.join(1_000L)
+        }
+
+        repository.resetStreak()
+        breach.join()
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
     }
 
     @Test

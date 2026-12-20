@@ -97,6 +97,9 @@ class SecurityStateRepository(
         /** Starts [block] on the write thread now; its result arrives once the write has landed. */
         fun <T> writeAsync(block: () -> T): Deferred<T> = writeScope.async { block() }
 
+        /** Held for every read-then-write of the security state that can start or drop a wipe. */
+        val wipeTransitionLock = Any()
+
         private val queuedClockBaselines = java.util.WeakHashMap<SharedPreferences, String>()
 
         /** Runs [block] on the write thread and waits for it without blocking the calling thread. */
@@ -332,14 +335,18 @@ class SecurityStateRepository(
      * PIN-verified disarm drops it.
      */
     fun resetStreak() {
-        enforcementStateStore.setStreak(0)
-        val wipeDecided = isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
-        if (!wipeDecided) {
-            enforcementStateStore.setSecurityState(SecurityState.ARMED_COMPLIANT)
-            clearPendingAlarm()
+        // Under the wipe lock: a countdown cannot start between the check and
+        // the write that would then overwrite it.
+        synchronized(wipeTransitionLock) {
+            enforcementStateStore.setStreak(0)
+            val wipeDecided = isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
+            if (!wipeDecided) {
+                enforcementStateStore.setSecurityState(SecurityState.ARMED_COMPLIANT)
+                clearPendingAlarm()
+            }
+            violationTracker.reset()
+            selfDefenseStateStore.reset()
         }
-        violationTracker.reset()
-        selfDefenseStateStore.reset()
     }
 
     /** This boot's count, or null when the device does not report one. */

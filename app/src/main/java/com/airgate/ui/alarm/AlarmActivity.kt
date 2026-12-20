@@ -141,8 +141,6 @@ class AlarmActivity : ComponentActivity() {
                             // The writes run on the write thread and the alarm closes once they landed.
                             val disarmed = SecurityStateRepository.writeAsync {
                                 threatEngine.cancelPendingWipe()
-                                repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
-                                repository.clearPendingAlarm()
                             }
                             scope.launch {
                                 disarmed.await()
