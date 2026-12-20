@@ -206,6 +206,10 @@ class AuthPinScreenTest {
         )
         assertFalse(authenticated.value)
 
+        // The screen shows the lockout once the recorded failure is back on the main thread.
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("Too many failed attempts", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Too many failed attempts", substring = true).performScrollTo().assertIsDisplayed()
     }
 

@@ -153,20 +153,17 @@ fun PinVerifyDialog(
                                         decision.algorithm
                                     ).also { if (it) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
                                 }
-                                isVerifying = false
+                                // The button stays disabled until the attempt is recorded, so no
+                                // further guess starts before a lockout is in force.
                                 if (ok) {
-                                    repository.resetPinFailedAttempts()
-                                    repository.setPinLockoutUntil(0L)
+                                    SecurityStateRepository.write { repository.clearPinFailures() }
                                     onVerified()
                                 } else {
-                                    val attempts = repository.incrementPinFailedAttempts()
-                                    if (attempts >= PinLockoutPolicy.MAX_ATTEMPTS) {
-                                        val lockoutMs = PinLockoutPolicy.lockoutMs(attempts)
-                                        lockoutUntil = repository.getMonotonicNow() + lockoutMs
-                                        repository.setPinLockoutUntil(lockoutUntil)
-                                    }
+                                    val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
+                                    if (deadline != null) lockoutUntil = deadline
                                     errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
                                 }
+                                isVerifying = false
                             }
                         }
                     }

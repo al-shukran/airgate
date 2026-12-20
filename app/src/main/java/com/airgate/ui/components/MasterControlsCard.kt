@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
 import com.airgate.service.WatchdogDisarm
@@ -91,7 +92,7 @@ fun MasterControlsCard(
                 if (!enabled) {
                     onPauseRequested {
                         onVerifiedConfigChange(config.copy(isEnabled = false))
-                        WatchdogDisarm.disarm(context)
+                        SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                     }
                     return@SettingToggleRow
                 }
@@ -121,9 +122,10 @@ fun MasterControlsCard(
                 }
                 onConfigChange(config.copy(isEnabled = true))
                 // The service always runs; this toggle only changes whether
-                // detections are enforced. Re-arm the safety net on enable.
+                // detections are enforced. Re-arm the safety net on enable, once
+                // the saved config says the watchdog is armed.
                 onConfigFlush()
-                WatchdogService.startService(context)
+                SecurityStateRepository.afterWrites { WatchdogService.startService(context) }
             }
         )
 
@@ -172,10 +174,12 @@ fun MasterControlsCard(
                 // The preset enables the watchdog; keep the safety-net
                 // alarm in sync with the resulting config.
                 onConfigFlush()
-                if (newConfig.isEnabled) {
-                    WatchdogService.startService(context)
-                } else {
-                    WatchdogDisarm.disarm(context)
+                SecurityStateRepository.afterWrites {
+                    if (newConfig.isEnabled) {
+                        WatchdogService.startService(context)
+                    } else {
+                        WatchdogDisarm.disarm(context)
+                    }
                 }
             }
         )

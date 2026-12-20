@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
@@ -108,15 +109,16 @@ fun MasterActivationCard(
                         if (!isChecked) {
                             onPauseRequested {
                                 onVerifiedConfigChange(config.copy(isEnabled = false))
-                                WatchdogDisarm.disarm(context)
+                                SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                             }
                             return@Switch
                         }
                         onConfigChange(config.copy(isEnabled = true))
                         // The service always runs; flipping this only changes
                         // enforcement. Re-start it to re-arm the safety-net
-                        // alarm (schedule() no-ops while disabled).
-                        WatchdogService.startService(context)
+                        // alarm (schedule() no-ops while disabled) once the saved
+                        // config says the watchdog is armed.
+                        SecurityStateRepository.afterWrites { WatchdogService.startService(context) }
                     },
                     modifier = Modifier.testTag("master_activation_switch"),
                     colors = SwitchDefaults.colors(

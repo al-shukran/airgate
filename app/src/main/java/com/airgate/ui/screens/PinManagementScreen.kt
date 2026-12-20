@@ -103,12 +103,14 @@ fun PinManagementScreen(
                     PinManager.CURRENT_ITERATIONS,
                     PinManager.KEYED_ALGORITHM
                 )
-            } && repository.savePin(
-                hash,
-                salt,
-                PinManager.CURRENT_ITERATIONS,
-                PinManager.KEYED_ALGORITHM
-            )
+            } && SecurityStateRepository.write {
+                repository.savePin(
+                    hash,
+                    salt,
+                    PinManager.CURRENT_ITERATIONS,
+                    PinManager.KEYED_ALGORITHM
+                )
+            }
 
             isSubmitting = false
             if (saved) {

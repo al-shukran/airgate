@@ -43,6 +43,7 @@ import com.airgate.ui.screens.GuideScreen
 import com.airgate.ui.screens.PinManagementScreen
 import com.airgate.ui.screens.SettingsScreen
 import com.airgate.ui.screens.SimulatedWipeScreen
+import kotlinx.coroutines.launch
 
 enum class Screen {
     AUTH_PIN,
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
             // (watchdog service, audit loop, receivers) surfaces the wipe screen
             // immediately — no lifecycle event or re-read required.
             val securityState by repository.securityStateFlow.collectAsStateWithLifecycle()
+            val scope = rememberCoroutineScope()
             com.airgate.ui.theme.AirgateTheme(useSystemColors = useSystemColors.value) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     // Quick Actions as a persistent bottom navigation bar. The bar stays
@@ -158,8 +160,11 @@ class MainActivity : ComponentActivity() {
                                 securityState = securityState,
                                 repository = repository,
                                 onResetStreakRequested = {
-                                    repository.resetStreak()
-                                    currentScreen.value = Screen.DASHBOARD
+                                    val reset = SecurityStateRepository.writeAsync { repository.resetStreak() }
+                                    scope.launch {
+                                        reset.await()
+                                        currentScreen.value = Screen.DASHBOARD
+                                    }
                                 }
                             ) {
                                 when (currentScreen.value) {
