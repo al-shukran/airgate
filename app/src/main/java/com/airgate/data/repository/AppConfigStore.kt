@@ -144,9 +144,11 @@ internal class AppConfigStore(
         // set the device reads armed and live whatever the file says, so
         // deleting these keys, corrupting them or putting back an older
         // readable copy cannot turn the tamper response into a simulated wipe
-        // or a disarm. Without the marker a missing, deleted or unreadable
-        // value latches the tamper flag and reads disarmed and dry, so a
-        // corrupted value never leads to a real wipe the owner did not set up.
+        // or a disarm. Without the marker a deleted or unreadable value latches
+        // the tamper flag: Armed reads armed, so the watchdog keeps watching,
+        // and Dry-Run reads dry, so a corrupted value never leads to a real
+        // wipe the owner did not set up. An Armed value this store never wrote
+        // (a fresh install, or one planted in the file) reads disarmed.
         val enabled = store.readProtectedValueOrNull(KEY_IS_ENABLED)?.toBooleanStrictOrNull()
         val dryRun = store.readProtectedValueOrNull(KEY_DRY_RUN_MODE)?.toBooleanStrictOrNull()
         val storedLive = enabled == true && dryRun == false
@@ -159,7 +161,7 @@ internal class AppConfigStore(
         val selfTamperTierName = store.protectedGetString(KEY_SELF_TAMPER_TIER, defaultConfig.selfTamperTier.name)
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(
-            isEnabled = live || (enabled ?: false),
+            isEnabled = live || (enabled ?: store.wasWritten(KEY_IS_ENABLED)),
             wipeThreshold = intOrStrictest(KEY_WIPE_THRESHOLD, defaultConfig.wipeThreshold, strictest.wipeThreshold),
             notificationsPerBreach = store.protectedGetInt(KEY_NOTIF_PER_BREACH, defaultConfig.notificationsPerBreach),
             notificationTailMinutes = store.protectedGetInt(KEY_NOTIF_TAIL_MINS, defaultConfig.notificationTailMinutes),

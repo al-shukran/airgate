@@ -189,10 +189,9 @@ class ProtectedPrefsStoreStorageTest {
     }
 
     @Test
-    fun corruptEnabledFlag_readsDisabled_andLatchesTamper_onDevice() {
-        // The audit-ordering scenario: config_is_enabled is corrupted, so the
-        // app reads it as disabled (its decrypt default) — and that read itself
-        // must latch the tamper flag the audit then escalates.
+    fun corruptEnabledFlag_staysArmed_andLatchesTamper_onDevice() {
+        // config_is_enabled is corrupted: the app keeps it armed, and that read
+        // itself must latch the tamper flag the audit then escalates.
         val (repository, prefs) = repositoryAndPrefs()
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         repository.saveConfig(
@@ -202,7 +201,7 @@ class ProtectedPrefsStoreStorageTest {
 
         prefs.edit().putString("config_is_enabled", "enc:broken").commit()
 
-        assertFalse("a corrupted enabled flag must read as disabled", repository.getConfig().isEnabled)
+        assertTrue("a corrupted enabled flag must not disarm", repository.getConfig().isEnabled)
         assertTrue("the failed config read must latch the tamper flag", repository.consumeStateTamperFlag())
     }
 

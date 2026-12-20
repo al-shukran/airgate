@@ -24,9 +24,9 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Deleting or corrupting the stored Armed or Dry-Run value cannot disarm a
- * live watchdog or turn its tamper response into a simulated wipe; on a device
- * that was not live, it never makes a wipe real.
+ * Deleting or corrupting the stored Armed or Dry-Run value cannot disarm the
+ * watchdog or turn the tamper response of a live one into a simulated wipe; on
+ * a device that was not live, it never makes a wipe real.
  */
 class DeletedConfigKeyFallbackTest {
 
@@ -70,13 +70,35 @@ class DeletedConfigKeyFallbackTest {
     }
 
     @Test
-    fun `deleting the keys of a dry-run config never makes a wipe real`() {
+    fun `deleting the keys of a dry-run config keeps it armed and never makes a wipe real`() {
         store().saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
         damage("config_is_enabled", "config_dry_run_mode", corrupt = false)
 
         val read = store().getConfig()
         assertTrue(read.dryRunMode)
-        assertFalse(read.isEnabled)
+        assertTrue("still armed", read.isEnabled)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `corrupting the Armed value of a dry-run config keeps it armed and dry`() {
+        store().saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        damage("config_is_enabled", corrupt = true)
+
+        val read = store().getConfig()
+        assertTrue(read.isEnabled)
+        assertTrue(read.dryRunMode)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `deleting the Armed value of a paused config arms it`() {
+        store().saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        damage("config_is_enabled", corrupt = false)
+
+        val read = store().getConfig()
+        assertTrue("a deleted Armed value never disarms", read.isEnabled)
+        assertTrue(read.dryRunMode)
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
@@ -115,7 +137,8 @@ class DeletedConfigKeyFallbackTest {
         configs.saveConfig(live.copy(isEnabled = false))
         damage("config_is_enabled", "config_dry_run_mode", corrupt = false)
 
-        assertFalse(store().getConfig().isEnabled)
+        assertFalse(crypto.liveArmed)
+        assertTrue("without the marker a deleted Dry-Run value reads dry", store().getConfig().dryRunMode)
     }
 
     @Test

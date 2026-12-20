@@ -1,0 +1,51 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.defense
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * The limits of the self-protection blocks and of the Keystore-backed state
+ * checks are documented as design limits.
+ */
+class PlatformLimitsDocTest {
+
+    private fun doc(name: String) = listOf(File("../$name"), File(name)).first { it.exists() }.readText()
+
+    private val limits = doc("SECURITY.md").substringAfter("## Design limits", "").substringBefore("\n## ")
+
+    @Test
+    fun `SECURITY md states when stopping the app is not blocked`() {
+        assertTrue(limits.contains("only on Android 11 or later"))
+        assertTrue(limits.contains("while paused, while Dhizuku is unavailable"))
+        assertTrue(limits.contains("Airgate keeps no heartbeat"))
+    }
+
+    @Test
+    fun `SECURITY md states what the stored state checks rely on`() {
+        assertTrue(limits.contains("Stored state relies on the Android Keystore"))
+        assertTrue(limits.contains("A deleted or unreadable Armed value reads as armed"))
+        assertTrue(limits.contains("an unreadable Dry-Run value reads as Dry-Run on"))
+    }
+
+    @Test
+    fun `the user guide points to the limits`() {
+        assertTrue(doc("user-guide.md").contains("what a stopped app cannot report, is listed under \"Design limits\" in `SECURITY.md`"))
+    }
+}
