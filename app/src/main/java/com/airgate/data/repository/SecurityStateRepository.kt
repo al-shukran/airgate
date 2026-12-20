@@ -121,11 +121,16 @@ class SecurityStateRepository(
     private val pinStore = PinStore(prefs, store, clock)
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)
-    private val violationTracker = ViolationTracker(prefs, clock) { enforcementStateStore.getStreak() }
+    private val violationTracker = ViolationTracker(prefs, store, clock) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
 
     init {
         store.ensureManifest()
+        // Plain records of earlier builds become protected ones, values unchanged,
+        // only after the integrity checks above: a write before them would seal
+        // a changed file.
+        pinStore.migrateLegacyLockout()
+        violationTracker.migrate()
     }
 
     fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()

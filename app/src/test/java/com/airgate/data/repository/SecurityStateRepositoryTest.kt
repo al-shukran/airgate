@@ -819,7 +819,9 @@ class SecurityStateRepositoryTest {
     fun `a refused pin write leaves the PIN unset`() {
         // The crown-jewel case: when the keystore is broken, savePin must not
         // persist anything — a plaintext PIN hash/salt would be the worst leak.
-        val broken = SecurityStateRepository(prefs, FailingPrefsCrypto())
+        // Fresh preferences: a healthy repository opened on [prefs] already
+        // stored its protected records.
+        val broken = SecurityStateRepository(InMemorySharedPreferences(), FailingPrefsCrypto())
 
         broken.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
 
