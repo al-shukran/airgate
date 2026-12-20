@@ -118,6 +118,15 @@ internal class PinStore(
          * write, not a counter, so it is not covered by this lock.
          */
         private val lockoutLock = Any()
+
+        /**
+         * Repaired lockout deadlines not stored yet, by preferences file. A read
+         * that finds the deadline deleted or unreadable computes the repair once
+         * and hands its write to the write thread; until that write lands, every
+         * read returns this value, so the lockout is neither shortened nor pushed
+         * out by later reads. Guarded by itself, never held across keystore work.
+         */
+        private val pendingDeadlines = java.util.WeakHashMap<SharedPreferences, Long>()
     }
 
     /**
@@ -198,7 +207,9 @@ internal class PinStore(
         synchronized(lockoutLock) {
             // Written as zero rather than removed, so a later deletion of either
             // key is detected instead of reading as a reset.
-            store.protectedPutAll(listOf(KEY_PIN_FAILED_ATTEMPTS to "0", KEY_PIN_LOCKOUT_UNTIL to "0"))
+            if (store.protectedPutAll(listOf(KEY_PIN_FAILED_ATTEMPTS to "0", KEY_PIN_LOCKOUT_UNTIL to "0"))) {
+                dropPendingDeadline(null)
+            }
             prefs.edit {
                 remove(LEGACY_KEY_PIN_FAILED_ATTEMPTS)
                 remove(LEGACY_KEY_PIN_LOCKOUT_UNTIL)
@@ -210,17 +221,41 @@ internal class PinStore(
      * The absolute lockout deadline, or 0 when none is recorded. An unreadable
      * or deleted deadline latches tamper and is replaced by the lockout the
      * current counter earns (at least the first lockout step), starting now.
+     *
+     * The replacement is stored on the write thread, never on the calling
+     * thread (the lock screen reads this while it composes). It is computed
+     * once and held in memory until that write lands.
      */
     fun getPinLockoutUntil(): Long {
         if (!isMigrated(KEY_PIN_LOCKOUT_UNTIL)) {
             return runCatching { prefs.getLong(LEGACY_KEY_PIN_LOCKOUT_UNTIL, 0L) }.getOrDefault(0L)
         }
+        synchronized(pendingDeadlines) { pendingDeadlines[prefs] }?.let { return it }
         store.readProtectedValueOrNull(KEY_PIN_LOCKOUT_UNTIL)?.toLongOrNull()?.let { return it }
-        synchronized(lockoutLock) {
-            val attempts = maxOf(getPinFailedAttempts(), PinLockoutPolicy.MAX_ATTEMPTS)
-            val deadline = clock.now() + PinLockoutPolicy.lockoutMs(attempts)
-            setPinLockoutUntil(deadline)
-            return deadline
+        val attempts = maxOf(getPinFailedAttempts(), PinLockoutPolicy.MAX_ATTEMPTS)
+        val repair = clock.now() + PinLockoutPolicy.lockoutMs(attempts)
+        val deadline = synchronized(pendingDeadlines) {
+            pendingDeadlines[prefs]?.let { return it }
+            // A deadline stored since the read above (a write lands before it
+            // drops the pending value) is the one to keep.
+            store.readProtectedValueOrNull(KEY_PIN_LOCKOUT_UNTIL)?.toLongOrNull()?.let { return it }
+            pendingDeadlines[prefs] = repair
+            repair
+        }
+        SecurityStateRepository.writeAsync {
+            synchronized(lockoutLock) {
+                // Skipped when a later lockout write or reset replaced it.
+                val current = synchronized(pendingDeadlines) { pendingDeadlines[prefs] }
+                if (current == deadline && writeLockoutUntil(deadline)) dropPendingDeadline(deadline)
+            }
+        }
+        return deadline
+    }
+
+    /** Forgets the pending repaired deadline once a stored value replaced it ([expected] null: any). */
+    private fun dropPendingDeadline(expected: Long?) {
+        synchronized(pendingDeadlines) {
+            if (expected == null || pendingDeadlines[prefs] == expected) pendingDeadlines.remove(prefs)
         }
     }
 
@@ -272,9 +307,13 @@ internal class PinStore(
      */
     fun setPinLockoutUntil(deadline: Long) {
         synchronized(lockoutLock) {
-            if (deadline > 0L) clock.persistNow()
-            store.protectedPutString(KEY_PIN_LOCKOUT_UNTIL, deadline.toString())
+            if (writeLockoutUntil(deadline)) dropPendingDeadline(null)
         }
+    }
+
+    private fun writeLockoutUntil(deadline: Long): Boolean {
+        if (deadline > 0L) clock.persistNow()
+        return store.protectedPutString(KEY_PIN_LOCKOUT_UNTIL, deadline.toString())
     }
 
     /**

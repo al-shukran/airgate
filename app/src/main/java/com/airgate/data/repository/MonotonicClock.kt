@@ -53,7 +53,7 @@ import java.util.Base64
  *
  * With a [store] (always in the app), each persist also stores a keyed MAC
  * of the three values ([KEY_MAC]), and the first one records in the store's
- * manifest that MACs are in use ([KEY_MAC_ON]). An edited anchor (MAC
+ * manifest, from the write thread, that MACs are in use ([KEY_MAC_ON]). An edited anchor (MAC
  * mismatch) or a deleted MAC latches the store's tamper flag, so moving the
  * timeline by a file edit reaches the tamper response. The values are still
  * adopted: dropping them would restart the timeline at boot and stretch every
@@ -87,6 +87,9 @@ internal class MonotonicClock(
          * half-updated by another thread.
          */
         val lock = Any()
+
+        /** Files whose MAC marker is on the write thread, not stored yet; guarded by [lock]. */
+        val markerQueued: MutableSet<SharedPreferences> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
     }
 
     // In-memory view of the last-persisted state, refreshed (and self-healed to
@@ -143,8 +146,24 @@ internal class MonotonicClock(
             putInt(KEY_ANCHOR_BOOT, boot)
             putString(KEY_MAC, Base64.getEncoder().encodeToString(mac))
         }
-        // Recorded after the first MAC'd anchor, once per install.
-        if (!macOn) macOn = store.wasWritten(KEY_MAC_ON) || store.protectedPutString(KEY_MAC_ON, "1")
+        // Recorded after the first MAC'd anchor, once per install. Stored on
+        // the write thread (a protected write generates a keystore key, and
+        // readings run on the main thread); until it lands, readings of this
+        // file already treat MACs as in use.
+        if (macOn || prefs in markerQueued) return
+        if (store.wasWritten(KEY_MAC_ON)) {
+            macOn = true
+            return
+        }
+        markerQueued += prefs
+        SecurityStateRepository.writeAsync {
+            val stored = store.wasWritten(KEY_MAC_ON) || store.protectedPutString(KEY_MAC_ON, "1")
+            synchronized(lock) {
+                // A failed write is tried again at the next persist.
+                macOn = stored
+                markerQueued -= prefs
+            }
+        }
     }
 
     private var macOn = false
@@ -175,7 +194,7 @@ internal class MonotonicClock(
 
     private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean {
         // Once MACs are in use, every persisted anchor carries one.
-        if (values.mac == null) return store.wasWritten(KEY_MAC_ON)
+        if (values.mac == null) return macOn || prefs in markerQueued || store.wasWritten(KEY_MAC_ON)
         val expected = store.macOrNull(payload(values.anchor, values.elapsed, values.boot)) ?: return false
         val stored = runCatching { Base64.getDecoder().decode(values.mac) }.getOrNull() ?: return true
         return !MessageDigest.isEqual(expected, stored)

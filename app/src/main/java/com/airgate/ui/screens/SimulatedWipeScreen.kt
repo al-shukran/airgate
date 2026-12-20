@@ -41,6 +41,7 @@ import com.airgate.ui.components.ThreatScoreMeter
 import com.airgate.ui.components.WipeActionsPanel
 import com.airgate.ui.components.WipeBeacon
 import com.airgate.ui.components.WipeStatusStrip
+import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.ui.theme.WipePalette
 
 @Composable
@@ -49,7 +50,7 @@ fun SimulatedWipeScreen(
     onResetStreakRequested: () -> Unit
 ) {
     var showPinDialog by remember { mutableStateOf(false) }
-    val config = remember { repository.getConfig() }
+    val config = rememberStoredConfig(repository) ?: return
     val streak = remember { repository.getStreak() }
     val threshold = config.wipeThreshold.coerceAtLeast(1)
     val progress = (streak.toFloat() / threshold.toFloat()).coerceIn(0f, 1f)

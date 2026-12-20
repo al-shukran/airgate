@@ -91,7 +91,17 @@ internal class AppConfigStore(
     @Volatile
     private var configRawCache: List<String?>? = null
 
-    fun getConfig(): AppConfig {
+    fun getConfig(): AppConfig = readConfig(repair = true)!!
+
+    /**
+     * The config, or null when reading it would first store the live-armed
+     * marker (an install from before the marker, or a live save whose marker
+     * write failed). That write generates a keystore key, so a caller on the
+     * main thread reads with [getConfig] on the write thread instead.
+     */
+    fun getConfigWithoutRepair(): AppConfig? = readConfig(repair = false)
+
+    private fun readConfig(repair: Boolean): AppConfig? {
         // Snapshot prefs once: prefs.all returns a full map copy; reading it
         // per-key would make 17 copies for the fingerprint alone on every getConfig().
         val snapshot = try {
@@ -104,7 +114,7 @@ internal class AppConfigStore(
         if (cached != null && configRawCache == raw) {
             return cached
         }
-        val config = buildConfig()
+        val config = buildConfig(repair) ?: return null
         configCache = config
         configRawCache = raw
         return config
@@ -123,7 +133,7 @@ internal class AppConfigStore(
 
     private fun wasWritten(key: String): Boolean = prefs.contains(key) || store.wasWritten(key)
 
-    private fun buildConfig(): AppConfig = synchronized(markerLock) {
+    private fun buildConfig(repair: Boolean = true): AppConfig? = synchronized(markerLock) {
         val defaultConfig = AppConfig()
         // The strictest value of each limit the settings offer. A missing or
         // unreadable self-tamper tier already reads as the strictest (the default).
@@ -143,7 +153,9 @@ internal class AppConfigStore(
         // Installs from before the marker, and a live save whose marker write
         // failed, gain it here. Under [markerLock], so a read of the old live
         // values cannot set it again after a save cleared it.
-        val live = store.isLiveArmed() || (storedLive && store.recordLiveArmed(true)) || storedLive
+        val marked = store.isLiveArmed()
+        if (storedLive && !marked && !repair) return null
+        val live = marked || (storedLive && store.recordLiveArmed(true)) || storedLive
         val selfTamperTierName = store.protectedGetString(KEY_SELF_TAMPER_TIER, defaultConfig.selfTamperTier.name)
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(
