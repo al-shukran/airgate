@@ -39,6 +39,7 @@ import com.airgate.domain.model.ViolationType
 import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.receiver.SafetyNetReceiver
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -166,7 +167,11 @@ class ReviewFollowUpTest {
         detector.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
     }
 
-    private fun settingsDetector() = SystemSettingsDetector(context, listener, repositoryNow()) { clockOffsetMs }
+    // The baseline is stored on the write thread; a restarted detector reads it once those writes landed.
+    private fun settingsDetector(): SystemSettingsDetector {
+        drainProtectedWrites()
+        return SystemSettingsDetector(context, listener, repositoryNow()) { clockOffsetMs }
+    }
 
     @Test
     fun `clock steps add up across a process restart`() {

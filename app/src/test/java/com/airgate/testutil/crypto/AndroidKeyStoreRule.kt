@@ -16,6 +16,7 @@
 
 package com.airgate.testutil.crypto
 
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.rules.TestRule
 import org.junit.runner.Description
 import org.junit.runners.model.Statement
@@ -36,12 +37,19 @@ class AndroidKeyStoreRule : TestRule {
     override fun apply(base: Statement, description: Description): Statement =
         object : Statement() {
             override fun evaluate() {
+                // A write an earlier test left on the write thread lands before the keystore is reset.
+                drainProtectedWrites()
                 FakeAndroidKeyStore.install()
                 FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
-                base.evaluate()
+                FakeAndroidKeyStore.clearGeneratedOn()
+                try {
+                    base.evaluate()
+                } finally {
+                    drainProtectedWrites()
+                }
             }
         }
 }

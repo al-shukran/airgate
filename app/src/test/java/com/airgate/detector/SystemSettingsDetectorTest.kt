@@ -21,6 +21,7 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,7 +37,12 @@ class SystemSettingsDetectorTest {
     private val repository = SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto())
     private var clockOffsetMs = 0L
 
-    private fun detector() = SystemSettingsDetector(context, listener, repository) { clockOffsetMs }
+    // A detector stores its clock baseline on the write thread; a new one (a
+    // restart) reads it only after the earlier writes landed.
+    private fun detector(): SystemSettingsDetector {
+        drainProtectedWrites()
+        return SystemSettingsDetector(context, listener, repository) { clockOffsetMs }
+    }
 
     private fun arm(armed: Boolean = true) {
         repository.saveConfig(AppConfig(isEnabled = armed, dryRunMode = true, clockSkewToleranceMinutes = 5), armedPinVerified = true)

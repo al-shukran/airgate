@@ -54,6 +54,7 @@ import com.airgate.engine.ThreatEngine
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.theme.AirgateTheme
+import kotlinx.coroutines.launch
 
 class AlarmActivity : ComponentActivity() {
 
@@ -104,6 +105,7 @@ class AlarmActivity : ComponentActivity() {
             // A wipe that fires (or is simulated) while this alarm is open leaves no wipe to
             // cancel: close the alarm so the wipe screen takes over, as onCreate does.
             val securityState by repository.securityStateFlow.collectAsState()
+            val scope = rememberCoroutineScope()
             LaunchedEffect(securityState) {
                 if (securityState == SecurityState.WIPING) finish()
             }
@@ -128,11 +130,17 @@ class AlarmActivity : ComponentActivity() {
                             // The accumulated threat score is intentionally preserved; PIN-gating
                             // dismissal must not zero the streak. The owner's PIN also clears the
                             // persistent in-app alarm marker: this is the acknowledgment path.
-                            threatEngine.cancelPendingWipe()
-                            repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
-                            repository.clearPendingAlarm()
-                            stopAlarmAudioAndVibration()
-                            finish()
+                            // The writes run on the write thread and the alarm closes once they landed.
+                            val disarmed = SecurityStateRepository.writeAsync {
+                                threatEngine.cancelPendingWipe()
+                                repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+                                repository.clearPendingAlarm()
+                            }
+                            scope.launch {
+                                disarmed.await()
+                                stopAlarmAudioAndVibration()
+                                finish()
+                            }
                         }
                     )
                 }

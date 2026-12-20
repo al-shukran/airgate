@@ -115,12 +115,18 @@ class SystemSettingsDetector(
         } else {
             offset - drift
         }
-        repository.setClockBaseline("$boot:$restored:${offset - restored}")
+        storeClockBaseline("$boot:$restored:${offset - restored}")
         return restored
     }
 
     private fun saveClockBaseline(driftMs: Long) {
-        repository.setClockBaseline("${repository.currentBootCount()}:$clockBaselineMs:$driftMs")
+        storeClockBaseline("${repository.currentBootCount()}:$clockBaselineMs:$driftMs")
+    }
+
+    // The detector is built and receives its broadcasts on the main thread, and a
+    // protected write does keystore work: it runs on the write thread, in order.
+    private fun storeClockBaseline(record: String) {
+        SecurityStateRepository.writeAsync { repository.setClockBaseline(record) }
     }
 
     fun getIntentFilter(): IntentFilter {

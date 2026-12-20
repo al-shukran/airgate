@@ -29,6 +29,7 @@ import java.security.spec.AlgorithmParameterSpec
 import java.util.Collections
 import java.util.Date
 import java.util.Enumeration
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.KeyGenerator
 import javax.crypto.KeyGeneratorSpi
 import javax.crypto.SecretKey
@@ -88,10 +89,22 @@ object FakeAndroidKeyStore {
         )
     }
 
-    /** In-memory alias → key storage, shared by the keystore SPI and the generators. */
+    /**
+     * In-memory alias → key storage, shared by the keystore SPI and the
+     * generators. Concurrent: protected writes generate keys on their own thread.
+     */
     internal object Registry {
-        val keys = HashMap<String, SecretKey>()
+        val keys = ConcurrentHashMap<String, SecretKey>()
+
+        /** The thread each alias was last generated on. */
+        val generatedOn = ConcurrentHashMap<String, Thread>()
     }
+
+    /** Aliases generated since [Registry.generatedOn] was last cleared, by the thread they were generated on. */
+    fun generatedOn(): Map<String, Thread> = HashMap(Registry.generatedOn)
+
+    /** Forgets which threads generated keys so far. */
+    fun clearGeneratedOn() = Registry.generatedOn.clear()
 }
 
 /**
@@ -161,6 +174,7 @@ abstract class FakeKeyGeneratorSpi(private val algorithm: String) : KeyGenerator
         generator.init(random)
         val key = generator.generateKey()
         FakeAndroidKeyStore.Registry.keys[alias] = key
+        FakeAndroidKeyStore.Registry.generatedOn[alias] = Thread.currentThread()
         return key
     }
 

@@ -76,6 +76,10 @@ import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.ShieldStatusCard
 
+/**
+ * [onClearStreakRequested] runs on the protected-write thread
+ * ([SecurityStateRepository.writeAsync]), never on the main thread.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
@@ -218,11 +222,12 @@ fun DashboardScreen(
                 },
                 onPauseRequested = { confirm -> pauseConfirm = confirm },
                 onConfigChange = { updated ->
-                    val effective = repository.saveConfig(updated)
-                    currentConfig = effective
+                    val saved = SecurityStateRepository.writeAsync { repository.saveConfig(updated) }
+                    coroutineScope.launch { currentConfig = saved.await() }
                 },
                 onVerifiedConfigChange = { updated ->
-                    currentConfig = repository.saveConfig(updated, armedPinVerified = true)
+                    val saved = SecurityStateRepository.writeAsync { repository.saveConfig(updated, armedPinVerified = true) }
+                    coroutineScope.launch { currentConfig = saved.await() }
                 }
             )
 
@@ -271,9 +276,12 @@ fun DashboardScreen(
                     onDismiss = { showClearStreakPinDialog = false },
                     onVerified = {
                         showClearStreakPinDialog = false
-                        onClearStreakRequested()
-                        streak = repository.getStreak()
+                        val cleared = SecurityStateRepository.writeAsync {
+                            onClearStreakRequested()
+                            repository.getStreak()
+                        }
                         coroutineScope.launch {
+                            streak = cleared.await()
                             snackbarHostState.showSnackbar(
                                 message = "Threat streak successfully reset to 0 points.",
                                 duration = SnackbarDuration.Short
@@ -299,16 +307,19 @@ fun DashboardScreen(
                         onDismiss = { showAcknowledgeAlarmPinDialog = false },
                         onVerified = {
                             showAcknowledgeAlarmPinDialog = false
-                            if (cancelsWipe) {
-                                // Cancelling a pending wipe requires the owner's PIN;
-                                // merely acknowledging never stops a scheduled wipe.
-                                threatEngine.cancelPendingWipe()
-                                repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
-                                securityState = repository.getSecurityState()
+                            val acknowledged = SecurityStateRepository.writeAsync {
+                                if (cancelsWipe) {
+                                    // Cancelling a pending wipe requires the owner's PIN;
+                                    // merely acknowledging never stops a scheduled wipe.
+                                    threatEngine.cancelPendingWipe()
+                                    repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+                                }
+                                repository.clearPendingAlarm()
+                                repository.getSecurityState()
                             }
-                            repository.clearPendingAlarm()
                             pendingAlarm = null
                             coroutineScope.launch {
+                                securityState = acknowledged.await()
                                 snackbarHostState.showSnackbar(
                                     message = if (cancelsWipe)
                                         "Pending wipe cancelled and alarm acknowledged."

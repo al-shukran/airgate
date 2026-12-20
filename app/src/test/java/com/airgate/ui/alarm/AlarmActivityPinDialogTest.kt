@@ -20,15 +20,21 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import com.airgate.testutil.drainProtectedWrites
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -173,6 +179,33 @@ class AlarmActivityPinDialogTest {
         }
     }
 
+    /** The disarm writes run on the write thread: no keystore key is generated on the main thread. */
+    @Test
+    fun disarm_writesOffTheMainThreadAndClosesTheAlarm() {
+        val repository = SecurityStateRepository(ApplicationProvider.getApplicationContext<Context>())
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(pinManager.hashPin(PIN, salt), salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        FakeAndroidKeyStore.clearGeneratedOn()
+        val controller = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = false)).setup()
+        try {
+            composeRule.onNodeWithText("Disarm & Dismiss Alarm").performClick()
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+            composeRule.onNodeWithText("Disarm").performClick()
+            composeRule.waitUntil(15_000) { controller.get().isFinishing }
+
+            assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+            drainProtectedWrites()
+            val generated = FakeAndroidKeyStore.generatedOn()
+            assertTrue("no protected write ran: $generated", generated.keys.any { it.startsWith("AirgateStateGen.") })
+            val onMain = generated.filterValues { it == Looper.getMainLooper().thread }.keys
+            assertTrue("keys generated on the main thread: $onMain", onMain.isEmpty())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     private fun setState(state: SecurityState) =
         SecurityStateRepository(ApplicationProvider.getApplicationContext<Context>()).setSecurityState(state)
 
@@ -185,5 +218,9 @@ class AlarmActivityPinDialogTest {
             .putExtra("breach_category", "Wireless")
             .putExtra("breach_description", "Network connection detected")
             .putExtra("is_countdown", isCountdown)
+    }
+
+    private companion object {
+        const val PIN = "246810"
     }
 }

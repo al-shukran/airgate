@@ -155,16 +155,11 @@ fun PinVerifyDialog(
                                 }
                                 isVerifying = false
                                 if (ok) {
-                                    repository.resetPinFailedAttempts()
-                                    repository.setPinLockoutUntil(0L)
+                                    SecurityStateRepository.write { repository.clearPinFailures() }
                                     onVerified()
                                 } else {
-                                    val attempts = repository.incrementPinFailedAttempts()
-                                    if (attempts >= PinLockoutPolicy.MAX_ATTEMPTS) {
-                                        val lockoutMs = PinLockoutPolicy.lockoutMs(attempts)
-                                        lockoutUntil = repository.getMonotonicNow() + lockoutMs
-                                        repository.setPinLockoutUntil(lockoutUntil)
-                                    }
+                                    val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
+                                    if (deadline != null) lockoutUntil = deadline
                                     errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
                                 }
                             }
