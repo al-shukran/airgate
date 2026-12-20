@@ -168,6 +168,9 @@ data class AppConfig(
     }
 
     companion object {
+        /** The highest Threat Limit the settings offer. */
+        const val MAX_WIPE_THRESHOLD = 10
+
         // The preset only enforces strict limits. It deliberately leaves
         // dryRunMode and deviceProtectionAlarmEnabled untouched: those are owner
         // choices applied when turning the preset on (see SettingsScreen), so a

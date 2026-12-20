@@ -63,6 +63,14 @@ import java.util.Base64
  * adopts the values. Installs from before the MAC keep their plain values
  * and gain a MAC on the next persist.
  *
+ * The MAC does not reveal an older anchor put back with its own MAC, and the
+ * anchor is plain, so the store's write generation does not cover it either.
+ * A floor held outside the file ([ProtectedPrefsStore.clockFloor]) does: it is
+ * raised after the anchor is on disk (every [FLOOR_STEP_MS] at checkpoints,
+ * every [DEADLINE_FLOOR_STEP_MS] when a deadline is recorded), and a stored
+ * anchor below it latches tamper and is replaced by it. An anchor put back from
+ * less than one step earlier is not seen.
+ *
  * The time sources are injectable so pure-JVM tests can simulate time passing
  * and a reboot by swapping in controllable providers.
  */
@@ -80,6 +88,12 @@ internal class MonotonicClock(
         const val KEY_MAC = "monotonic_clock_anchor_mac"
         const val KEY_MAC_ON = "monotonic_clock_anchor_mac_on"
         const val NO_BOOT = -1
+
+        /** How far the periodic checkpoint moves the clock floor at least, per raise. */
+        const val FLOOR_STEP_MS = 15 * 60_000L
+
+        /** The same for an anchor persisted with a deadline. */
+        const val DEADLINE_FLOOR_STEP_MS = 60_000L
 
         /**
          * Serializes every reading and write across all instances in the
@@ -107,12 +121,7 @@ internal class MonotonicClock(
      * a deadline is recorded, so a reboot that resets the elapsed clock cannot
      * move that deadline backward.
      */
-    fun persistNow() {
-        synchronized(lock) {
-            val (value, elapsed) = reading()
-            write(value, elapsed)
-        }
-    }
+    fun persistNow() = persist(DEADLINE_FLOOR_STEP_MS)
 
     /**
      * Persists the current reading when this instance has not done so for
@@ -122,11 +131,19 @@ internal class MonotonicClock(
     fun checkpoint(minIntervalMs: Long) {
         synchronized(lock) {
             val last = lastPersistElapsed
-            if (last == null || elapsedRealtimeProvider() - last >= minIntervalMs) persistNow()
+            if (last == null || elapsedRealtimeProvider() - last >= minIntervalMs) persist(FLOOR_STEP_MS)
         }
     }
 
-    private fun write(reading: Long, elapsed: Long) {
+    private fun persist(floorStepMs: Long) {
+        synchronized(lock) {
+            val (value, elapsed) = reading()
+            if (write(value, elapsed)) raiseFloor(value, floorStepMs)
+        }
+    }
+
+    /** Writes the anchor; false when its MAC could not be computed and nothing was written. */
+    private fun write(reading: Long, elapsed: Long): Boolean {
         anchor = reading
         anchorElapsed = elapsed
         lastPersistElapsed = elapsed
@@ -137,9 +154,9 @@ internal class MonotonicClock(
                 putLong(KEY_ANCHOR_ELAPSED, elapsed)
                 putInt(KEY_ANCHOR_BOOT, boot)
             }
-            return
+            return true
         }
-        val mac = store.macOrNull(payload(reading, elapsed, boot)) ?: return
+        val mac = store.macOrNull(payload(reading, elapsed, boot)) ?: return false
         prefs.edit {
             putLong(KEY_ANCHOR, reading)
             putLong(KEY_ANCHOR_ELAPSED, elapsed)
@@ -150,10 +167,10 @@ internal class MonotonicClock(
         // the write thread (a protected write generates a keystore key, and
         // readings run on the main thread); until it lands, readings of this
         // file already treat MACs as in use.
-        if (macOn || prefs in markerQueued) return
+        if (macOn || prefs in markerQueued) return true
         if (store.wasWritten(KEY_MAC_ON)) {
             macOn = true
-            return
+            return true
         }
         markerQueued += prefs
         SecurityStateRepository.writeAsync {
@@ -164,6 +181,46 @@ internal class MonotonicClock(
                 markerQueued -= prefs
             }
         }
+        return true
+    }
+
+    /** The highest floor this instance read or raised. */
+    private var floorRaised = 0L
+
+    /**
+     * Raises the clock floor held outside the file to [value] once that is at
+     * least [stepMs] above the last floor: a keystore key per raise, so the
+     * periodic checkpoint raises it only every [FLOOR_STEP_MS]. On the write
+     * thread, and only after the anchor is on disk: a floor ahead of the
+     * stored anchor would read as an older anchor put back.
+     */
+    private fun raiseFloor(value: Long, stepMs: Long) {
+        val store = store ?: return
+        if (value <= floorRaised || value - floorRaised < stepMs) return
+        floorRaised = value
+        SecurityStateRepository.writeAsync {
+            if (prefs.edit().commit()) store.recordClockFloor(value)
+        }
+    }
+
+    // Checked at the first reading of each instance: while an instance runs,
+    // its own anchor already wins over a lower stored one.
+    private var floorChecked = false
+
+    /**
+     * The clock floor when the stored anchor is below it, else null. A stored
+     * anchor below the floor is an older anchor put back (its MAC still
+     * verifies): the tamper flag is latched.
+     */
+    private fun rolledBackFloor(storedAnchor: Long): Long? {
+        val store = store ?: return null
+        if (floorChecked) return null
+        floorChecked = true
+        val floor = store.clockFloor() ?: return null
+        floorRaised = maxOf(floorRaised, floor)
+        if (floor <= storedAnchor) return null
+        ProtectedPrefsStore.markTampered()
+        return floor
     }
 
     private var macOn = false
@@ -221,6 +278,15 @@ internal class MonotonicClock(
             effAnchor = persisted.anchor
             effElapsed = persisted.elapsed
             adopted = true
+        }
+        // An older anchor put back continues from the floor instead, counting
+        // all time since boot, so it cannot move a deadline later.
+        val floor = rolledBackFloor(persisted.anchor)
+        if (floor != null && floor > effAnchor) {
+            effAnchor = floor
+            effElapsed = 0L
+            adopted = false
+            write(floor, 0L)
         }
         val elapsed = elapsedRealtimeProvider()
         if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed, persisted.boot)) {

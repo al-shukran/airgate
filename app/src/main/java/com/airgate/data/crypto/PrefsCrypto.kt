@@ -80,4 +80,14 @@ interface PrefsCrypto {
 
     /** Records [deadline] for [wipeDeadline]; 0 removes the record. */
     fun recordWipeDeadline(deadline: Long) {}
+
+    /**
+     * The highest monotonic clock anchor recorded by [recordClockFloor], or
+     * null when none is. It lives outside the preferences file, so putting back
+     * an older clock anchor there cannot move the timeline below it.
+     */
+    fun clockFloor(): Long? = null
+
+    /** Raises the value read by [clockFloor] to [floor]; a lower value is ignored. */
+    fun recordClockFloor(floor: Long) {}
 }

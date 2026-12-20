@@ -43,4 +43,18 @@ class KeystoreStateGenerationTest {
         assertEquals(5L, KeystoreManager().stateGeneration())
         assertEquals(1, FakeAndroidKeyStore.Registry.keys.keys.count { it.startsWith("AirgateStateGen.") })
     }
+
+    @Test
+    fun `the clock floor only moves up and keeps one alias`() {
+        val keystore = KeystoreManager()
+        assertNull(keystore.clockFloor())
+
+        keystore.recordClockFloor(60_000)
+        keystore.recordClockFloor(30_000)
+        keystore.recordClockFloor(900_000)
+
+        assertEquals(900_000L, KeystoreManager().clockFloor())
+        assertEquals(1, FakeAndroidKeyStore.Registry.keys.keys.count { it.startsWith("AirgateClockFloor.") })
+        assertNull("the generation is a separate record", keystore.stateGeneration())
+    }
 }

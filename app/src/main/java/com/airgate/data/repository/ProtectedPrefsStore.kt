@@ -588,6 +588,13 @@ internal class ProtectedPrefsStore(
     fun recordWipeDeadline(deadline: Long): Boolean =
         runCatching { keystore?.recordWipeDeadline(deadline) != null }.getOrDefault(false)
 
+    /** The clock floor held outside the file ([PrefsCrypto.clockFloor]); null when none or unreadable. */
+    fun clockFloor(): Long? = runCatching { keystore?.clockFloor() }.getOrNull()
+
+    /** Raises that floor; returns false when that failed. */
+    fun recordClockFloor(floor: Long): Boolean =
+        runCatching { keystore?.recordClockFloor(floor) != null }.getOrDefault(false)
+
     /**
      * Keyed MAC of [data] under the store's keystore MAC key, or null when no
      * keystore can be reached or it failed.
