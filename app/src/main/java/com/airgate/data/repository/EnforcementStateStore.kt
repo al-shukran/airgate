@@ -50,7 +50,10 @@ internal class EnforcementStateStore(
     companion object {
         private const val KEY_SECURITY_STATE = "security_state"
         private const val KEY_STREAK = "streak"
-        private const val KEY_WIPE_DEADLINE = "wipe_deadline"
+        private const val KEY_WIPE_DEADLINE = "wipe_deadline_protected"
+
+        /** The plain preference earlier versions kept the deadline in. */
+        private const val KEY_PLAIN_WIPE_DEADLINE = "wipe_deadline"
         private const val KEY_PENDING_ALARM_CATEGORY = "pending_alarm_category"
         private const val KEY_PENDING_ALARM_DESCRIPTION = "pending_alarm_description"
         private const val KEY_PENDING_ALARM_TIMESTAMP = "pending_alarm_timestamp"
@@ -66,6 +69,12 @@ internal class EnforcementStateStore(
          * counters, so they are not covered by this lock.
          */
         private val streakLock = Any()
+
+        /**
+         * Keeps the two copies of the wipe deadline from being read between a
+         * writer's two writes, which would look like tampering.
+         */
+        private val deadlineLock = Any()
 
         /**
          * Process-wide observable mirror of the persisted security state. The
@@ -192,13 +201,33 @@ internal class EnforcementStateStore(
      * The absolute monotonic deadline of a scheduled grace wipe, or 0 when no
      * wipe is pending. Recorded on the [MonotonicClock] timeline so a reboot
      * mid-countdown can be reconciled (re-armed or executed) instead of silently
-     * losing the wipe. Plain prefs, like the lockout deadline: the clock anchor
-     * is what carries the value across a reboot.
+     * losing the wipe. It is a protected value, and a running countdown's
+     * deadline is also held outside the preferences file: that record wins, so
+     * editing, deleting or restoring the file latches the tamper flag and the
+     * wipe still fires on time. A plain deadline from an earlier version is
+     * moved over on the first read.
      */
-    fun getWipeDeadline(): Long = prefs.getLong(KEY_WIPE_DEADLINE, 0L)
+    fun getWipeDeadline(): Long = synchronized(deadlineLock) {
+        val outside = store.wipeDeadline()
+        if (outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
+            val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
+            if (plain > 0L) setWipeDeadline(plain)
+            return@synchronized plain
+        }
+        val stored = store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull()
+        if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
+        outside ?: stored ?: 0L
+    }
 
-    fun setWipeDeadline(deadline: Long) {
-        prefs.edit { putLong(KEY_WIPE_DEADLINE, deadline) }
+    fun setWipeDeadline(deadline: Long): Unit = synchronized(deadlineLock) {
+        // A new deadline is recorded outside the file first, so it holds even if
+        // the file write fails. A cancel removes that record first, and keeps the
+        // stored value when it cannot: the two stay consistent, and a deadline is
+        // only acted on while a countdown is running.
+        if (!store.recordWipeDeadline(deadline) && deadline <= 0L) return@synchronized
+        if (store.protectedPutString(KEY_WIPE_DEADLINE, deadline.toString())) {
+            prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
+        }
     }
 
     /**

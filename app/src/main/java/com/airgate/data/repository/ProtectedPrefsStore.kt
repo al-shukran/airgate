@@ -555,6 +555,13 @@ internal class ProtectedPrefsStore(
     /** Sets or clears the live-armed marker; returns false when that failed. */
     fun recordLiveArmed(live: Boolean): Boolean = runCatching { keystore?.recordLiveArmed(live) != null }.getOrDefault(false)
 
+    /** The countdown deadline held outside the file ([PrefsCrypto.wipeDeadline]). */
+    fun wipeDeadline(): Long? = runCatching { keystore?.wipeDeadline() }.getOrNull()
+
+    /** Records or (0) removes that deadline; returns false when that failed. */
+    fun recordWipeDeadline(deadline: Long): Boolean =
+        runCatching { keystore?.recordWipeDeadline(deadline) != null }.getOrDefault(false)
+
     /**
      * Keyed MAC of [data] under the store's keystore MAC key, or null when no
      * keystore can be reached or it failed.

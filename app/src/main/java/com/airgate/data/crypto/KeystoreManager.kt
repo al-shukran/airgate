@@ -48,6 +48,7 @@ class KeystoreManager(
         private const val STATE_ANCHOR_ALIAS = "AirgateStateAnchor"
         private const val LIVE_ARMED_ALIAS = "AirgateLiveArmed"
         private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
+        private const val WIPE_DEADLINE_PREFIX = "AirgateWipeDeadline."
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
@@ -153,6 +154,25 @@ class KeystoreManager(
         if (live && !present) generateMasterKey(liveArmedAlias)
         if (!live && present) keyStore.deleteEntry(liveArmedAlias)
     }
+
+    // Stores using other keys (tests) keep their own records.
+    private val wipeDeadlinePrefix =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) WIPE_DEADLINE_PREFIX else "$WIPE_DEADLINE_PREFIX$hmacKeyAlias."
+
+    /** The deadline is carried in an alias name, like the generation below. */
+    override fun wipeDeadline(): Long? = wipeDeadlineAliases()
+        .maxOfOrNull { it.removePrefix(wipeDeadlinePrefix).toLong() }
+
+    override fun recordWipeDeadline(deadline: Long) {
+        wipeDeadlineAliases().forEach { keyStore.deleteEntry(it) }
+        if (deadline > 0L) generateMasterKey(wipeDeadlinePrefix + deadline)
+    }
+
+    private fun wipeDeadlineAliases(): List<String> =
+        // A numeric rest only: the default prefix also starts the other stores' names.
+        keyStore.aliases().toList().filter {
+            it.startsWith(wipeDeadlinePrefix) && it.removePrefix(wipeDeadlinePrefix).toLongOrNull() != null
+        }
 
     /**
      * The generation is carried in an alias name, so it lives in the keystore
