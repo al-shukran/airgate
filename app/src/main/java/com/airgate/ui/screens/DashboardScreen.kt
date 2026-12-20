@@ -220,6 +220,9 @@ fun DashboardScreen(
                 onConfigChange = { updated ->
                     val effective = repository.saveConfig(updated)
                     currentConfig = effective
+                },
+                onVerifiedConfigChange = { updated ->
+                    currentConfig = repository.saveConfig(updated, armedPinVerified = true)
                 }
             )
 

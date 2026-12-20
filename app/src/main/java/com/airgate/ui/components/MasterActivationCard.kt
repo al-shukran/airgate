@@ -54,7 +54,8 @@ fun MasterActivationCard(
     exactAlarmGranted: Boolean,
     onEnableBlocked: () -> Unit,
     onPauseRequested: (confirm: () -> Unit) -> Unit,
-    onConfigChange: (AppConfig) -> Unit
+    onConfigChange: (AppConfig) -> Unit,
+    onVerifiedConfigChange: (AppConfig) -> Unit
 ) {
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -106,7 +107,7 @@ fun MasterActivationCard(
                         // only after the PIN is verified.
                         if (!isChecked) {
                             onPauseRequested {
-                                onConfigChange(config.copy(isEnabled = false))
+                                onVerifiedConfigChange(config.copy(isEnabled = false))
                                 WatchdogDisarm.disarm(context)
                             }
                             return@Switch

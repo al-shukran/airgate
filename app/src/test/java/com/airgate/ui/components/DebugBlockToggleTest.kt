@@ -87,6 +87,10 @@ class DebugBlockToggleTest {
                     commits++
                 },
                 onConfigFlush = {},
+                onVerifiedConfigChange = {
+                    config = it
+                    commits++
+                },
                 context = context,
                 blockEnforcer = enforcer,
                 dhizukuGranted = true,
