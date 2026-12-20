@@ -234,7 +234,11 @@ internal class EnforcementStateStore(
      * True while a wipe the platform refused is waiting to run again. Protected,
      * so deleting the marker from the preferences file reads as tampering.
      */
-    fun isWipeRetryPending(): Boolean = store.protectedGetBoolean(KEY_WIPE_RETRY_PENDING, false)
+    fun isWipeRetryPending(): Boolean =
+        // Written but deleted or unreadable (tamper is latched) reads as pending:
+        // a refused wipe is never dropped by damaging its marker.
+        store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING)?.toBooleanStrictOrNull()
+            ?: store.wasWritten(KEY_WIPE_RETRY_PENDING)
 
     fun setWipeRetryPending(pending: Boolean) {
         if (pending) {

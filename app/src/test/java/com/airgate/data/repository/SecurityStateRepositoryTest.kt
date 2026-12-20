@@ -817,6 +817,16 @@ class SecurityStateRepositoryTest {
     }
 
     @Test
+    fun `a deleted refused-wipe marker still reads as pending`() {
+        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        repository.setWipeRetryPending(true)
+        prefs.edit().remove("wipe_retry_pending").commit()
+
+        assertTrue("a refused wipe is not dropped", SecurityStateRepository(prefs, JvmPrefsCrypto()).isWipeRetryPending())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
     fun `a refused pin write leaves the PIN unset`() {
         // The crown-jewel case: when the keystore is broken, savePin must not
         // persist anything — a plaintext PIN hash/salt would be the worst leak.
