@@ -146,8 +146,9 @@ internal class AppConfigStore(
         // readable copy cannot turn the tamper response into a simulated wipe
         // or a disarm. Without the marker a deleted or unreadable value latches
         // the tamper flag: Armed reads armed, so the watchdog keeps watching,
-        // and Dry-Run reads dry, so a corrupted value never leads to a real
-        // wipe the owner did not set up. An Armed value this store never wrote
+        // and Dry-Run reads dry, also when only Armed is unreadable (a paused
+        // config can hold Dry-Run off), so a corrupted value never leads to a
+        // real wipe the owner did not set up. An Armed value this store never wrote
         // (a fresh install, or one planted in the file) reads disarmed.
         val enabled = store.readProtectedValueOrNull(KEY_IS_ENABLED)?.toBooleanStrictOrNull()
         val dryRun = store.readProtectedValueOrNull(KEY_DRY_RUN_MODE)?.toBooleanStrictOrNull()
@@ -170,7 +171,7 @@ internal class AppConfigStore(
             clockSkewToleranceMinutes = intOrStrictest(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes, strictest.clockSkewToleranceMinutes),
             includeFRPData = booleanOrStrictest(KEY_INCLUDE_FRP, defaultConfig.includeFRPData, strictest = true),
             aggressiveMode = booleanOrStrictest(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode, strictest = true),
-            dryRunMode = !live && (dryRun ?: true),
+            dryRunMode = !live && (enabled == null || (dryRun ?: true)),
             selfTamperTier = selfTamperTier,
             deviceProtectionAlarmEnabled = booleanOrStrictest(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled, strictest = true),
             blockDebuggingFeatures = booleanOrStrictest(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures, strictest = true)

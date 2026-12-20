@@ -103,6 +103,28 @@ class DeletedConfigKeyFallbackTest {
     }
 
     @Test
+    fun `deleting the Armed value of a paused live config arms it dry`() {
+        store().saveConfig(live.copy(isEnabled = false))
+        damage("config_is_enabled", corrupt = false)
+
+        val read = store().getConfig()
+        assertTrue("a deleted Armed value never disarms", read.isEnabled)
+        assertTrue("a paused config never becomes a real wipe", read.dryRunMode)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `corrupting the Armed value of a paused live config arms it dry`() {
+        store().saveConfig(live.copy(isEnabled = false))
+        damage("config_is_enabled", corrupt = true)
+
+        val read = store().getConfig()
+        assertTrue(read.isEnabled)
+        assertTrue("a paused config never becomes a real wipe", read.dryRunMode)
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
     fun `an older readable dry copy cannot make a live device dry`() {
         val configs = store()
         configs.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))

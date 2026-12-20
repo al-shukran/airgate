@@ -41,7 +41,7 @@ class PlatformLimitsDocTest {
     fun `SECURITY md states what the stored state checks rely on`() {
         assertTrue(limits.contains("Stored state relies on the Android Keystore"))
         assertTrue(limits.contains("A deleted or unreadable Armed value reads as armed"))
-        assertTrue(limits.contains("an unreadable Dry-Run value reads as Dry-Run on"))
+        assertTrue(limits.contains("an unreadable Armed or Dry-Run value reads as Dry-Run on"))
     }
 
     @Test
