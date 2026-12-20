@@ -75,6 +75,11 @@ class WatchdogService : Service(), SignalListener {
     private var auditThread: HandlerThread? = null
     private var auditHandler: Handler? = null
 
+    // The detectors' broadcasts are delivered on this thread, never on the main
+    // thread: their handling reads the config, which can store the live-armed
+    // marker, and every protected write generates a keystore key.
+    private var receiverThread: HandlerThread? = null
+
     // Enforcement (breach processing, wipe reconciliation, the boot self-defense
     // audit) must never run on the main thread: it reaches the Dhizuku binder,
     // which may block when the Dhizuku server is slow or wedged. Every entry
@@ -125,9 +130,14 @@ class WatchdogService : Service(), SignalListener {
         // the system deliver them while ContextCompat keeps registration safe on
         // all supported API levels.
         networkDetector.startMonitoring()
-        ContextCompat.registerReceiver(this, radioStateDetector, radioStateDetector.getIntentFilter(), ContextCompat.RECEIVER_EXPORTED)
-        ContextCompat.registerReceiver(this, usbDetector, usbDetector.getIntentFilter(), ContextCompat.RECEIVER_EXPORTED)
-        ContextCompat.registerReceiver(this, systemSettingsDetector, systemSettingsDetector.getIntentFilter(), ContextCompat.RECEIVER_EXPORTED)
+        val receiverHandler = Handler(HandlerThread("watchdog-receivers").also { it.start(); receiverThread = it }.looper)
+        listOf(
+            radioStateDetector to radioStateDetector.getIntentFilter(),
+            usbDetector to usbDetector.getIntentFilter(),
+            systemSettingsDetector to systemSettingsDetector.getIntentFilter()
+        ).forEach { (receiver, filter) ->
+            ContextCompat.registerReceiver(this, receiver, filter, null, receiverHandler, ContextCompat.RECEIVER_EXPORTED)
+        }
 
         // Perform self-defense check. The pinned signature
         // hash is baked into BuildConfig from the signing certificate at build time.
@@ -184,13 +194,15 @@ class WatchdogService : Service(), SignalListener {
         } catch (e: Exception) {
             // Ignore unregister errors
         }
+        receiverThread?.quitSafely()
+        receiverThread = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onBreachDetected(event: BreachEvent) {
         // Enforcement reaches the Dhizuku binder, so it must never run inline on
-        // the detector's (main) broadcast thread. Enqueue and return immediately.
+        // a detector's broadcast or poll thread. Enqueue and return immediately.
         enqueueEnforcement { threatEngine.processBreach(event) }
     }
 

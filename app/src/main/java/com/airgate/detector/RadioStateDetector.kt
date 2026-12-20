@@ -51,8 +51,8 @@ class RadioStateDetector(
     private val isArmed: () -> Boolean = { true }
 ) : BroadcastReceiver() {
 
-    // The broadcast receiver runs on the main thread while the poll runs on the
-    // audit thread, so the episode latches are guarded.
+    // The broadcast receiver runs on the service's receiver thread while the
+    // poll runs on the audit thread, so the episode latches are guarded.
     private val radioLatchLock = Any()
     private var bluetoothReported = false
     private var airplaneReported = false

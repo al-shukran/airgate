@@ -399,12 +399,11 @@ class PostureAuditSelfDefenseTest {
 
     @Test
     fun executeCheck_tamperIsNotSilencedByCorruptedEnabledFlag() {
-        // The exploit the ordering fix closes: config_is_enabled is corrupted so
-        // it decrypts to false. The tamper flag latched by that very read must
-        // still be consumed and escalated ahead of the (now false) enabled gate.
+        // config_is_enabled is corrupted. It reads armed, and the tamper flag
+        // latched by that very read is consumed and escalated.
         repository.saveConfig(armedConfig(deviceProtectionAlarmEnabled = true))
         prefs.edit().putString("config_is_enabled", "enc:broken").commit()
-        assertFalse("the corrupted enabled flag must read as disabled", repository.getConfig().isEnabled)
+        assertTrue("the corrupted enabled flag must not disarm", repository.getConfig().isEnabled)
 
         defaultAudit().executeCheck()
 
