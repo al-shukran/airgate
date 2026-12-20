@@ -115,6 +115,8 @@ class AppConfigStoreInstrumentedTest {
         }
         val prefs = newPrefs()
         val repository = SecurityStateRepository(prefs, partialCrypto, notificationsAllowedProvider = { true })
+        // Opening the repository stores its protected records; count only the config writes.
+        writes = 0
 
         // isEnabled stays false, so the arming guards do not apply and no PIN is
         // needed — the encrypt counter counts only the config writes.
