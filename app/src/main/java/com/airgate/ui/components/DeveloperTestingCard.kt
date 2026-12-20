@@ -56,6 +56,7 @@ fun DeveloperTestingCard(
             title = "Dry-Run Simulation Mode",
             hint = "Changes nothing about normal operation: policy enforcement (airplane mode, ADB block, restrictions) runs for real in every mode. When ON, only the destructive factory reset / user removal is simulated — the wipe screen appears instead of the real wipe. When OFF, the real wipe executes.",
             checked = config.dryRunMode,
+            testTag = "dry_run_switch",
             onCheckedChange = { enabled ->
                 if (enabled) {
                     onConfigChange(config.copy(dryRunMode = true))

@@ -44,13 +44,15 @@ import kotlinx.coroutines.withContext
  * Master Controls card: watchdog master switch, paranoid preset, and the verified
  * ADB debugging block. The block toggle enforces against the device, verifies the
  * result, and only commits the config when the enforcement is confirmed. While
- * armed, pausing and lifting the debugging block wait for the Armed PIN.
+ * armed, pausing and lifting the debugging block wait for the Armed PIN and
+ * commit through [onVerifiedConfigChange].
  */
 @Composable
 fun MasterControlsCard(
     config: AppConfig,
     onConfigChange: (AppConfig) -> Unit,
     onConfigFlush: () -> Unit,
+    onVerifiedConfigChange: (AppConfig) -> Unit,
     context: Context,
     blockEnforcer: DevicePolicyEnforcer,
     dhizukuGranted: Boolean,
@@ -88,8 +90,7 @@ fun MasterControlsCard(
                 // Pausing needs the Armed PIN; [confirm] runs once it is verified.
                 if (!enabled) {
                     onPauseRequested {
-                        onConfigChange(config.copy(isEnabled = false))
-                        onConfigFlush()
+                        onVerifiedConfigChange(config.copy(isEnabled = false))
                         WatchdogDisarm.disarm(context)
                     }
                     return@SettingToggleRow
@@ -184,7 +185,8 @@ fun MasterControlsCard(
         // Enforce, verify against the device, then commit or revert. Runs off the
         // main thread: each policy write is a Dhizuku binder transaction, and a
         // slow or wedged server must never stall the UI.
-        fun applyDebuggingBlock(enabled: Boolean) {
+        // [pinVerified]: the Armed PIN was verified for this change.
+        fun applyDebuggingBlock(enabled: Boolean, pinVerified: Boolean = false) {
             if (enforceBusy) return
             enforceBusy = true
             enforceScope.launch {
@@ -207,7 +209,8 @@ fun MasterControlsCard(
                     }
                 }
                 if (ok) {
-                    onConfigChange(latestConfig.copy(blockDebuggingFeatures = enabled))
+                    val committed = latestConfig.copy(blockDebuggingFeatures = enabled)
+                    if (pinVerified) onVerifiedConfigChange(committed) else onConfigChange(committed)
                     onBlockStatusChange(
                         if (enabled) "ADB blocked and verified." else "ADB enabled — recovery available.",
                         false
@@ -237,7 +240,7 @@ fun MasterControlsCard(
                 // Lifting the block weakens an armed watchdog, so it needs the
                 // Armed PIN, like pausing; the config is untouched until then.
                 if (!enabled && config.isEnabled) {
-                    onUnblockDebuggingRequested { applyDebuggingBlock(false) }
+                    onUnblockDebuggingRequested { applyDebuggingBlock(false, pinVerified = true) }
                 } else {
                     applyDebuggingBlock(enabled)
                 }

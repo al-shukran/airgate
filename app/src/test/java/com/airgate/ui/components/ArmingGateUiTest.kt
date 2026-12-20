@@ -66,7 +66,8 @@ class ArmingGateUiTest {
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
                 onPauseRequested = {},
-                onConfigChange = { configChanged = true }
+                onConfigChange = { configChanged = true },
+                onVerifiedConfigChange = { configChanged = true }
             )
         }
 
@@ -92,7 +93,8 @@ class ArmingGateUiTest {
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
                 onPauseRequested = {},
-                onConfigChange = { configChanged = true }
+                onConfigChange = { configChanged = true },
+                onVerifiedConfigChange = { configChanged = true }
             )
         }
 
@@ -118,7 +120,8 @@ class ArmingGateUiTest {
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
                 onPauseRequested = {},
-                onConfigChange = { configChanged = true }
+                onConfigChange = { configChanged = true },
+                onVerifiedConfigChange = { configChanged = true }
             )
         }
 
@@ -144,7 +147,8 @@ class ArmingGateUiTest {
                 exactAlarmGranted = true,
                 onEnableBlocked = { enableBlocked = true },
                 onPauseRequested = {},
-                onConfigChange = { configChanged = it }
+                onConfigChange = { configChanged = it },
+                onVerifiedConfigChange = { configChanged = it }
             )
         }
 
@@ -170,7 +174,8 @@ class ArmingGateUiTest {
                 exactAlarmGranted = false,
                 onEnableBlocked = { enableBlocked = true },
                 onPauseRequested = {},
-                onConfigChange = { configChanged = true }
+                onConfigChange = { configChanged = true },
+                onVerifiedConfigChange = { configChanged = true }
             )
         }
 
@@ -196,6 +201,7 @@ class ArmingGateUiTest {
                 config = AppConfig(),
                 onConfigChange = onConfigChange,
                 onConfigFlush = {},
+                onVerifiedConfigChange = onConfigChange,
                 context = context,
                 blockEnforcer = DevicePolicyEnforcer(context, DhizukuManager(context)),
                 dhizukuGranted = false,
@@ -373,7 +379,8 @@ class ArmingGateUiTest {
                 exactAlarmGranted = true,
                 onEnableBlocked = {},
                 onPauseRequested = { confirmPause = it },
-                onConfigChange = { configChanged = it }
+                onConfigChange = { configChanged = it },
+                onVerifiedConfigChange = { configChanged = it }
             )
         }
 
@@ -397,6 +404,7 @@ class ArmingGateUiTest {
                 config = AppConfig(isEnabled = true),
                 onConfigChange = { configChanged = it },
                 onConfigFlush = {},
+                onVerifiedConfigChange = { configChanged = it },
                 context = context,
                 blockEnforcer = DevicePolicyEnforcer(context, DhizukuManager(context)),
                 dhizukuGranted = false,
@@ -437,6 +445,7 @@ class ArmingGateUiTest {
                 config = config,
                 onConfigChange = onConfigChange,
                 onConfigFlush = {},
+                onVerifiedConfigChange = onConfigChange,
                 context = context,
                 blockEnforcer = DevicePolicyEnforcer(context, DhizukuManager(context)),
                 dhizukuGranted = false,

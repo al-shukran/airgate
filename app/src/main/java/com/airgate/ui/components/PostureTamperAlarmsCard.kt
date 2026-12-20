@@ -33,6 +33,7 @@ fun PostureTamperAlarmsCard(
             title = "Device Protection Bypassed",
             hint = "Alarm when device-owner protection is lost or removed: missing user restrictions, Dhizuku status lost, or signature tamper. Off by default to avoid wake-up false alarms.",
             checked = config.deviceProtectionAlarmEnabled,
+            testTag = "device_protection_alarm_switch",
             onCheckedChange = { onConfigChange(config.copy(deviceProtectionAlarmEnabled = it)) }
         )
     }

@@ -45,6 +45,7 @@ fun HardeningWipeScopeCard(
             title = "Include FRP Reset Data",
             hint = "Clears Factory Reset Protection data during device wipe.",
             checked = config.includeFRPData,
+            testTag = "include_frp_switch",
             onCheckedChange = { onConfigChange(config.copy(includeFRPData = it)) }
         )
 

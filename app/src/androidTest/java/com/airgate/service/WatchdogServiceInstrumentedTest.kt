@@ -98,7 +98,7 @@ class WatchdogServiceInstrumentedTest {
             )
         } finally {
             repo.resetStreak()
-            repo.saveConfig(AppConfig(isEnabled = false))
+            repo.saveConfig(AppConfig(isEnabled = false), armedPinVerified = true)
             runCatching { Settings.Global.putInt(resolver, Settings.Global.AIRPLANE_MODE_ON, original) }
             runCatching { context.stopService(Intent(context, WatchdogService::class.java)) }
         }
