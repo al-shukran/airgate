@@ -44,6 +44,7 @@ class SystemSettingsDetector(
     // previous change) adds up a series of small steps, so a clock moved a few
     // minutes at a time still alarms once the total passes the tolerance. It is
     // stored, so a restart or reboot does not start the sum again.
+    @Volatile
     private var clockBaselineMs = restoreClockBaseline()
 
     // Last state seen by the settings poll; null when unknown. A breach fires
@@ -128,8 +129,8 @@ class SystemSettingsDetector(
     private fun saveClockBaseline(driftMs: Long): Deferred<Unit> =
         storeClockBaseline("${repository.currentBootCount()}:$clockBaselineMs:$driftMs")
 
-    // The detector is built and receives its broadcasts on the main thread, and a
-    // protected write does keystore work: it runs on the write thread, in order.
+    // The detector is built on the main thread, and a protected write does
+    // keystore work: it runs on the write thread, in order.
     private fun storeClockBaseline(record: String): Deferred<Unit> = repository.queueClockBaseline(record)
 
     fun getIntentFilter(): IntentFilter {
