@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
+### Security
+
+- The Armed PIN is keyed to an Android Keystore key and derived with 600,000 PBKDF2-HMAC-SHA256 rounds (was 120,000). A lost PIN key never locks the app out. The clock anchor is authenticated with a Keystore MAC.
+- Every change that weakens an armed watchdog asks for the Armed PIN, including pausing it and lifting the debugging block.
+- Scoring, alert-limit and PIN lockout records and the pending wipe deadline are protected records. The wipe deadline is read and written under one lock and kept outside the preferences file, with no plain fallback.
+- A deleted or unreadable Armed value keeps the watchdog armed, and the live-armed marker wins over readable stored flags. An unreadable Dry-Run value reads as Dry-Run on.
+- An older copy of the protected settings file is detected and starts the tamper response.
+- A wipe the system refuses is retried by the audit once the Device Owner answers. The settings poll reports USB debugging, developer options and a SIM card already present.
+- Uninstall, force stop and clear storage are blocked for Airgate alone, and only while armed (0.1.0 blocked app control for every app). Lost Device Owner authority raises one alarm per outage and never wipes. A started wipe cannot start another countdown or wipe.
+
+### Fixed
+
+- Protected writes started on the main thread, read-path repairs and detector broadcasts run off the main thread. Settings are saved on pause.
+- The config, security state and manifest caches are each published as one value, and the config is built under the write lock.
+- A wipe countdown that starts while the streak is cleared is kept. A countdown left paused by 0.1.0 is cancelled on update.
+- An unreadable manifest no longer reports a refused wipe, and a deleted refused-wipe marker reads as pending.
+
+### Changed
+
+- CI pins every action to a commit SHA and verifies the Gradle distribution, dependencies, Android SDK packages and Robolectric runtime jars by checksum. The release audit fails closed.
+- Releases are built, signed, verified and published by the Release workflow on a `v*` tag.
+
+### Documentation
+
+- SECURITY.md lists the design limits: the in-APK signature pin, trust in the Android Keystore, and when the uninstall block applies.
+
 ## [0.1.0] - 2026-08-18
 
 ### Added
@@ -27,5 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/heyaibi/airgate/releases/tag/v0.1.1
 [0.1.0]: https://github.com/heyaibi/airgate/releases/tag/v0.1.0

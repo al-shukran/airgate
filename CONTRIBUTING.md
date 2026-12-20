@@ -46,10 +46,10 @@ Airgate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Both
 
 Every release:
 
-1. Bump `AG_VERSION_CODE` (always) and `AG_VERSION_NAME` (when something user-visible changed) in `gradle.properties`.
-2. Build with `make verify-release`, record the printed SHA-256, and smoke-test the signed APK on the target phone.
-3. Tag the release commit `v<versionName>` and push the tag.
-4. Write the `CHANGELOG.md` entry for the version (Keep a Changelog format, `Unreleased` section at the top) just before the release, and create a GitHub Release for the tag with the APK, its SHA-256, and that entry.
+1. In one PR, bump `AG_VERSION_CODE` (always) and `AG_VERSION_NAME` (when something user-visible changed) in `gradle.properties`, and move the `Unreleased` entries of `CHANGELOG.md` under a `## [<versionName>] - <date>` heading (Keep a Changelog format). Merge it once CI is green.
+2. Tag the merge commit on `master` `v<versionName>` and push the tag.
+3. The Release workflow (`.github/workflows/release.yml`) waits for approval in the `release` environment. It then checks that the tag matches `AG_VERSION_NAME` and is on `master`, builds the APK signed with the environment secrets (`AIRGATE_KEYSTORE_BASE64`, `AIRGATE_STORE_PASSWORD`, `AIRGATE_KEY_ALIAS`, `AIRGATE_KEY_PASSWORD`), and runs `make verify-release` with the signing certificate of the previous release as the expected certificate. It creates a draft GitHub Release with the APK, `SHA256SUMS` and the changelog section, downloads the assets again to verify them, and publishes the release.
+4. Smoke-test the published APK on the target phone.
 
 ## Code style
 
