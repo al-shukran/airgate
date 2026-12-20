@@ -156,8 +156,10 @@ class ThreatEngine(
                         if (state != SecurityState.COUNTDOWN_WIPE && state != SecurityState.WIPING) {
                             repository.setSecurityState(SecurityState.ALARM_ACTIVE)
                         }
+                        // Decided with the state, so a disarm in between does not leave
+                        // an alarm without its state.
+                        raiseBreachAlarm(event, canLaunchAlert)
                     }
-                    raiseBreachAlarm(event, canLaunchAlert)
                 }
             }
             ResponseTier.INSTANT_WIPE -> {

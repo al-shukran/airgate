@@ -188,7 +188,7 @@ class PinVerifyDialogTest {
     @Test
     fun cancelIsDisabledWhileThePinIsChecked() {
         val repository = freshRepository()
-        setPin(repository, PIN)
+        setSlowPin(repository)
         val dismissed = mutableStateOf(false)
         val verified = mutableStateOf(false)
         launchDialog(repository, onDismiss = { dismissed.value = true }) { verified.value = true }
@@ -196,10 +196,17 @@ class PinVerifyDialogTest {
         composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
         composeRule.onNodeWithText("Verify").performClick()
 
-        // PBKDF2 at the default rounds runs for a while on a worker thread.
         composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
-        composeRule.waitUntil(timeoutMillis = 15_000) { verified.value }
+        composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
         assertFalse(dismissed.value)
+    }
+
+    /** A PIN record whose check takes seconds, so the check is still running when the test acts. */
+    private fun setSlowPin(repository: SecurityStateRepository) {
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        val slow = 2_000_000
+        repository.savePin(pinManager.hashPin(PIN, salt, slow, PinManager.DEFAULT_ALGORITHM), salt, slow, PinManager.DEFAULT_ALGORITHM)
     }
 
     @Test
