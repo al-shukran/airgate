@@ -81,6 +81,34 @@ class DeletedConfigKeyFallbackTest {
     }
 
     @Test
+    fun `an older readable dry copy cannot make a live device dry`() {
+        val configs = store()
+        configs.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+        val dryCopy = prefs.all.filterKeys { it.startsWith("config_") }
+        configs.saveConfig(live)
+
+        val editor = prefs.edit()
+        dryCopy.forEach { (key, value) -> editor.putString(key, value as String) }
+        editor.commit()
+
+        val read = store().getConfig()
+        assertTrue(read.isEnabled)
+        assertFalse(read.dryRunMode)
+    }
+
+    @Test
+    fun `a dry-run save is refused while the marker cannot be cleared`() {
+        val configs = store()
+        configs.saveConfig(live)
+        crypto.failClear = true
+
+        configs.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
+
+        assertTrue(crypto.liveArmed)
+        assertEquals(live, store().getConfig())
+    }
+
+    @Test
     fun `pausing clears the marker`() {
         val configs = store()
         configs.saveConfig(live)

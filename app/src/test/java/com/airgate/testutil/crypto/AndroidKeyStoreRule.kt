@@ -38,6 +38,7 @@ class AndroidKeyStoreRule : TestRule {
             override fun evaluate() {
                 FakeAndroidKeyStore.install()
                 FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
+                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
                 base.evaluate()
             }

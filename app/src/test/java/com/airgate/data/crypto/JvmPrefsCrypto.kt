@@ -66,7 +66,12 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
 
     override fun isLiveArmed(): Boolean = liveArmed
 
+    /** Makes clearing the marker fail, like a keystore error. */
+    @Volatile
+    var failClear = false
+
     override fun recordLiveArmed(live: Boolean) {
+        if (!live && failClear) throw IllegalStateException("keystore unavailable")
         liveArmed = live
     }
 }

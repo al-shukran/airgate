@@ -82,6 +82,9 @@ internal class AppConfigStore(
         KEY_BLOCK_DEBUGGING_FEATURES
     )
 
+    /** Serializes the live-armed marker with the config writes and reads it follows. */
+    private val markerLock = AppConfigStore::class.java
+
     @Volatile
     private var configCache: AppConfig? = null
 
@@ -107,27 +110,28 @@ internal class AppConfigStore(
         return config
     }
 
-    private fun buildConfig(): AppConfig {
+    private fun buildConfig(): AppConfig = synchronized(markerLock) {
         val defaultConfig = AppConfig()
-        // Armed and Dry-Run decide whether a wipe is real. A missing, deleted or
-        // unreadable value latches the tamper flag and falls back to the
-        // live-armed marker held in the keystore, outside this file: a device
-        // last saved armed and live stays armed and live, so deleting these keys
-        // cannot turn the tamper response into a simulated wipe; any other
-        // device reads disarmed and dry, so a corrupted value never leads to a
-        // real wipe the owner did not set up.
+        // Armed and Dry-Run decide whether a wipe is real. The live-armed marker
+        // held in the keystore, outside this file, is set only once a live
+        // config is stored and cleared before any other config is: while it is
+        // set the device reads armed and live whatever the file says, so
+        // deleting these keys, corrupting them or putting back an older
+        // readable copy cannot turn the tamper response into a simulated wipe
+        // or a disarm. Without the marker a missing, deleted or unreadable
+        // value latches the tamper flag and reads disarmed and dry, so a
+        // corrupted value never leads to a real wipe the owner did not set up.
         val enabled = store.readProtectedValueOrNull(KEY_IS_ENABLED)?.toBooleanStrictOrNull()
         val dryRun = store.readProtectedValueOrNull(KEY_DRY_RUN_MODE)?.toBooleanStrictOrNull()
-        val live = when {
-            enabled != null && dryRun != null -> enabled && !dryRun
-            else -> store.isLiveArmed()
-        }
-        // Installs from before the marker gain it on their first read.
-        if (live && enabled != null && dryRun != null) store.recordLiveArmed(true)
+        val storedLive = enabled == true && dryRun == false
+        // Installs from before the marker, and a live save whose marker write
+        // failed, gain it here. Under [markerLock], so a read of the old live
+        // values cannot set it again after a save cleared it.
+        val live = store.isLiveArmed() || (storedLive && store.recordLiveArmed(true)) || storedLive
         val selfTamperTierName = store.protectedGetString(KEY_SELF_TAMPER_TIER, defaultConfig.selfTamperTier.name)
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(
-            isEnabled = enabled ?: live,
+            isEnabled = live || (enabled ?: false),
             wipeThreshold = store.protectedGetInt(KEY_WIPE_THRESHOLD, defaultConfig.wipeThreshold),
             notificationsPerBreach = store.protectedGetInt(KEY_NOTIF_PER_BREACH, defaultConfig.notificationsPerBreach),
             notificationTailMinutes = store.protectedGetInt(KEY_NOTIF_TAIL_MINS, defaultConfig.notificationTailMinutes),
@@ -136,19 +140,24 @@ internal class AppConfigStore(
             clockSkewToleranceMinutes = store.protectedGetInt(KEY_CLOCK_SKEW_MINS, defaultConfig.clockSkewToleranceMinutes),
             includeFRPData = store.protectedGetBoolean(KEY_INCLUDE_FRP, defaultConfig.includeFRPData),
             aggressiveMode = store.protectedGetBoolean(KEY_AGGRESSIVE_MODE, defaultConfig.aggressiveMode),
-            dryRunMode = dryRun ?: !live,
+            dryRunMode = !live && (dryRun ?: true),
             selfTamperTier = selfTamperTier,
             deviceProtectionAlarmEnabled = store.protectedGetBoolean(KEY_DEVICE_PROTECTION_ALARM, defaultConfig.deviceProtectionAlarmEnabled),
             blockDebuggingFeatures = store.protectedGetBoolean(KEY_BLOCK_DEBUGGING_FEATURES, defaultConfig.blockDebuggingFeatures)
         )
     }
 
-    fun saveConfig(config: AppConfig) {
-        // The marker is cleared before a non-live config is written and set
-        // after a live one is: no failure in between leaves it claiming a live
-        // config that was never stored.
+    fun saveConfig(config: AppConfig): Unit = synchronized(markerLock) {
+        // The marker is cleared before a non-live config is written, and a
+        // non-live config is not written while the marker cannot be cleared:
+        // the marker never claims a live config the owner replaced. It is set
+        // once a live config is written and reads back.
         val live = config.isEnabled && !config.dryRunMode
-        if (!live) store.recordLiveArmed(false)
+        if (!live && !store.recordLiveArmed(false)) {
+            configCache = null
+            configRawCache = null
+            return
+        }
         val committed = store.protectedPutAll(
             listOf(
                 KEY_IS_ENABLED to config.isEnabled.toString(),
@@ -170,13 +179,13 @@ internal class AppConfigStore(
         // installs). The legacy purge is best-effort: it is a cleanup of a dead
         // key and must not gate the cache update.
         store.removeProtected(LEGACY_KEY_USER_UNLOCK_RESETS)
-        if (committed && live) store.recordLiveArmed(true)
         // Publish the cache only after a complete write-and-read verification:
         // the whole batch committed to disk AND every field reads back to the
         // requested value. A partial, refused, or corrupting write leaves the
         // cache empty so the next getConfig() rebuilds from the actual on-disk
         // state instead of serving values that never landed.
         if (committed && buildConfig() == config) {
+            if (live) store.recordLiveArmed(true)
             configCache = config
             val snapshot = try {
                 prefs.all
