@@ -58,9 +58,10 @@ class PostureAudit(
     fun checkTamperOnly(): Boolean {
         val stateTampered = processPendingStateTamper()
         val pinTampered = checkPinCredentialTamper()
-        val keystoreOutage = processKeystoreOutage()
         retryRejectedWipe()
         checkAlarmAccess()
+        // Last, so a Keystore failure this tick's own reads met counts for this tick.
+        val keystoreOutage = processKeystoreOutage()
         return stateTampered || pinTampered || keystoreOutage
     }
 

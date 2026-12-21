@@ -118,6 +118,7 @@ internal class ProtectedPrefsStore(
 
         private val operationalFailureSeen = java.util.concurrent.atomic.AtomicBoolean(false)
         private val operationalFailureTicks = java.util.concurrent.atomic.AtomicInteger(0)
+        private val operationalFailureCount = java.util.concurrent.atomic.AtomicLong(0)
 
         /**
          * Records that the crypto provider (the Android Keystore) failed. Such a
@@ -128,7 +129,15 @@ internal class ProtectedPrefsStore(
         fun markOperationalFailure() {
             if (quietFailures.get() == true) return
             operationalFailureSeen.set(true)
+            operationalFailureCount.incrementAndGet()
         }
+
+        /**
+         * How many crypto-provider failures this process has recorded. A reader
+         * compares it before and after a read to tell whether the read met one:
+         * a value read then holds fallbacks and is not kept.
+         */
+        fun operationalFailures(): Long = operationalFailureCount.get()
 
         /** True while a crypto-provider failure is recorded and not yet counted by an audit tick. */
         fun isOperationalFailurePending(): Boolean = operationalFailureSeen.get()
@@ -203,7 +212,11 @@ internal class ProtectedPrefsStore(
      * True when a previously integrity-protected value failed to verify/decrypt.
      * Consumed by the periodic audit; consuming clears the flag across all repository instances.
      */
-    fun consumeTamperFlag(): Boolean = consumeProcessTamperFlag()
+    fun consumeTamperFlag(): Boolean {
+        // A generation check a Keystore failure interrupted runs again at each audit tick.
+        if (generationUnchecked) synchronized(manifestLock) { if (generationUnchecked) checkGeneration() }
+        return consumeProcessTamperFlag()
+    }
 
     /** Coerces a raw prefs value (string or legacy primitive) to its string form. */
     fun rawToString(value: Any?): String? = when (value) {
@@ -600,6 +613,14 @@ internal class ProtectedPrefsStore(
     private var outsideGenerationAtOpen = 0L
 
     /**
+     * True while the generation check could not run because the Keystore
+     * failed. It runs again before the next write and at each audit tick: a
+     * write before it would seal an older copy of the file as the current one.
+     */
+    @Volatile
+    private var generationUnchecked = false
+
+    /**
      * Compares the file's write generation and content digest with the
      * generation held outside the file. Each protected write raises both, the
      * outside one only after the file is on disk, so the file can be ahead (a
@@ -612,19 +633,23 @@ internal class ProtectedPrefsStore(
      * neither record and are not judged.
      */
     private fun checkGeneration() {
+        generationUnchecked = true
         val ks = keystore ?: return
         val outside = runCatching { ks.stateGeneration() }.getOrElse { return }
         if (outside != null) outsideGenerationAtOpen = outside
         if (readStoredString(KEY_GENERATION) == null) {
+            generationUnchecked = false
             if (outside != null) markTampered()
             return
         }
-        // A Keystore failure is recorded as operational; the next open checks again.
+        // A Keystore failure is recorded as operational; the check runs again
+        // before the next write and at the next audit tick.
         val record = try {
             readGenerationRecord()
         } catch (e: CryptoUnavailableException) {
             return
         }
+        generationUnchecked = false
         val inFile = record?.first
         if (inFile == null || inFile < (outside ?: 0L) || record.second != digestOf(protectedValues())) {
             markTampered()
@@ -671,6 +696,13 @@ internal class ProtectedPrefsStore(
      * protected.
      */
     private fun stampGeneration(editor: SharedPreferences.Editor, changes: Map<String, String?>): Long {
+        if (generationUnchecked) {
+            checkGeneration()
+            if (generationUnchecked) {
+                markOperationalFailure()
+                throw CryptoUnavailableException("the file generation could not be checked", null)
+            }
+        }
         val next = maxOf(readGenerationRecord()?.first ?: 0L, outsideGenerationAtOpen) + 1
         val after = protectedValues().toMutableMap()
         changes.forEach { (key, value) -> if (value == null) after.remove(key) else after[key] = value }

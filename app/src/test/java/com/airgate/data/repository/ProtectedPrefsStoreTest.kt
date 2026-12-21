@@ -149,7 +149,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun swappedValuesBetweenKeys_failsClosed_andRecordsAKeystoreFailure() {
+    fun swappedValuesBetweenKeys_failsClosed_andLatchesTamperFlag() {
         // The ciphertext swap from the threat model: an attacker moves the stored
         // blob of key A into key B. Each blob decrypts fine under its original
         // key, but the MAC under the wrong key must reject the read.
@@ -169,7 +169,7 @@ class ProtectedPrefsStoreTest {
     // --- Tamper detection ---
 
     @Test
-    fun tamperedCiphertext_failsClosed_andRecordsAKeystoreFailure() {
+    fun tamperedCiphertext_failsClosed_andLatchesTamperFlag() {
         store.protectedPutString("k", "VALUE")
         val stored = prefs.getString("k", null)!!
         val parts = stored.removePrefix("enc:").split(":")
@@ -184,7 +184,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun tamperedMac_failsClosed_andRecordsAKeystoreFailure() {
+    fun tamperedMac_failsClosed_andLatchesTamperFlag() {
         store.protectedPutString("k", "VALUE")
         val stored = prefs.getString("k", null)!!
         val parts = stored.removePrefix("enc:").split(":")
@@ -198,7 +198,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun tamperedIv_failsClosed_andRecordsAKeystoreFailure() {
+    fun tamperedIv_failsClosed_andLatchesTamperFlag() {
         store.protectedPutString("k", "VALUE")
         val stored = prefs.getString("k", null)!!
         val parts = stored.removePrefix("enc:").split(":")
@@ -227,7 +227,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun malformedEncBlob_failsClosed_andRecordsAKeystoreFailure() {
+    fun malformedEncBlob_failsClosed_andLatchesTamperFlag() {
         prefs.edit().putString("k", "enc:broken").commit()
 
         assertEquals("DEFAULT", store.protectedGetString("k", "DEFAULT"))
@@ -298,7 +298,7 @@ class ProtectedPrefsStoreTest {
     // --- Legacy format (pre-keyed-MAC / pre-AAD) ---
 
     @Test
-    fun legacyTwoPartBlob_failsClosed_andRecordsAKeystoreFailure() {
+    fun legacyTwoPartBlob_failsClosed_andLatchesTamperFlag() {
         // Pre-MAC builds stored enc:<iv>:<cipher>. The AES-GCM tag alone cannot
         // bind a blob to its pref key (the ciphertext-swap hole), so the legacy
         // form is deliberately not readable: it fails closed like any tamper.
@@ -313,7 +313,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun tamperedLegacyBlob_failsClosed_andRecordsAKeystoreFailure() {
+    fun tamperedLegacyBlob_failsClosed_andLatchesTamperFlag() {
         val (cipher, iv) = crypto.encrypt("LEGACY".toByteArray(Charsets.UTF_8), ByteArray(0))
         val tamperedCipher = cipher.copyOf().apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
         val legacy = "enc:" +
@@ -326,7 +326,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun macStrippedFromProtectedBlob_failsClosed_andRecordsAKeystoreFailure() {
+    fun macStrippedFromProtectedBlob_failsClosed_andLatchesTamperFlag() {
         // An attacker strips the keyed-MAC segment from a current blob, leaving
         // enc:<iv>:<cipher>. The ciphertext was encrypted bound to the key, but
         // without the MAC there is no key binding at rest; the downgrade to the
@@ -632,7 +632,7 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun plaintextValue_failsClosed_andRecordsAKeystoreFailure() {
+    fun plaintextValue_failsClosed_andLatchesTamperFlag() {
         // A plaintext value under a protected key carries no integrity or key
         // binding: it is indistinguishable from tampering and must fail closed,
         // never be read through as a trusted value.
