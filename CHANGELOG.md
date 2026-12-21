@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-21
+
+### Fixed
+
+- The live wipe screen is headed by the mode of the wipe that ran, so a real wipe is no longer headed "DRY-RUN SIMULATION MODE" when Dry-Run is turned on afterwards.
+- Home no longer shows "ARMED COMPLIANT" while protection is paused.
+- The Guide no longer shows "Network & Connectivity: Active" next to "0 Layers Active".
+- The service notification, breaches card, Guide hero and post-wipe alarm text state the protection and mode in effect, not a state that does not apply.
+
 ## [0.1.2] - 2026-12-21
 
 ### Security
@@ -66,7 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/heyaibi/airgate/releases/tag/v0.1.3
 [0.1.2]: https://github.com/heyaibi/airgate/releases/tag/v0.1.2
 [0.1.1]: https://github.com/heyaibi/airgate/releases/tag/v0.1.1
 [0.1.0]: https://github.com/heyaibi/airgate/releases/tag/v0.1.0
