@@ -33,18 +33,50 @@ import org.junit.Test
 class PinKeyLossTest {
 
     private var keyPresent = true
+    private var keystoreAnswers = true
 
     @Before
     fun clearLatch() {
         ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
     }
 
     private fun repository() = SecurityStateRepository(
         InMemorySharedPreferences(),
         JvmPrefsCrypto(),
         elapsedRealtimeProvider = { 0L },
-        pinKeyAvailable = { keyPresent }
+        pinKeyAvailable = {
+            if (!keystoreAnswers) throw java.security.ProviderException("keystore unavailable")
+            keyPresent
+        }
     )
+
+    @Test
+    fun `a key that is gone latches tamper at the first read`() {
+        val repository = repository()
+        repository.savePin(ByteArray(32), ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+
+        keyPresent = false
+
+        // The read a screen makes (AuthPinScreen offers re-provisioning on it):
+        // a PIN set again before the next audit tick cannot hide the loss.
+        assertEquals(null, repository.usablePinData())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a keystore that cannot answer is no tamper`() {
+        val repository = repository()
+        repository.savePin(ByteArray(32), ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        keystoreAnswers = false
+
+        assertEquals(null, repository.usablePinData())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+
+        keystoreAnswers = true
+        assertTrue(repository.isPinUsable())
+    }
 
     @Test
     fun `a keyed record without its key is unreadable`() {

@@ -296,7 +296,8 @@ class AppConfigStoreTest {
             AppConfig().wipeThreshold,
             config.wipeThreshold
         )
-        assertTrue("the refused batch must latch the tamper flag", partialStore.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", partialStore.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -336,7 +337,8 @@ class AppConfigStoreTest {
             13,
             config.wipeThreshold
         )
-        assertTrue("the refused writes must latch the tamper flag", failingStore.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failingStore.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -357,7 +359,8 @@ class AppConfigStoreTest {
             AppConfig().wipeThreshold,
             config.wipeThreshold
         )
-        assertTrue("a failed disk commit must latch the tamper flag", failingStore.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failingStore.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test

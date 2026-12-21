@@ -157,7 +157,8 @@ class PinStoreInstrumentedTest {
         assertFalse(result)
         assertNull(prefs.getString("pin_record", null))
         assertFalse(pinStore.isPinSet())
-        assertTrue(noCryptoStore.consumeTamperFlag())
+        assertFalse("a Keystore failure is not tamper", noCryptoStore.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test

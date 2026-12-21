@@ -128,9 +128,15 @@ internal class EnforcementStateStore(
             // cached raw value describe the same stored value.
             synchronized(securityStateLock) {
                 val locked = store.readRawPref(KEY_SECURITY_STATE)
-                val s = readSecurityStateOrFailClosed(locked)
-                securityStateCache = CachedSecurityState(s, locked)
-                s
+                try {
+                    val s = readSecurityStateOrFailClosed(locked)
+                    securityStateCache = CachedSecurityState(s, locked)
+                    s
+                } catch (e: CryptoUnavailableException) {
+                    // The Keystore failed: alarmed for now, not cached, so the
+                    // stored state is read again once the Keystore answers.
+                    SecurityState.ALARM_ACTIVE
+                }
             }
         }
         // Re-sync the process-wide flow on every read so it converges to the
@@ -150,15 +156,17 @@ internal class EnforcementStateStore(
      * surfaced as an alarmed state: a monitor that cannot read its own state
      * must never report "all clear". The failed read also latches the store's
      * tamper flag so the periodic audit escalates it independently of the
-     * displayed value.
+     * displayed value. Throws [CryptoUnavailableException] when the Keystore
+     * failed: that is no verdict on the stored value.
      */
     private fun readSecurityStateOrFailClosed(raw: String?): SecurityState {
         if (raw == null) {
             if (!store.wasWritten(KEY_SECURITY_STATE)) return SecurityState.ARMED_COMPLIANT
-            ProtectedPrefsStore.markTampered()
+            // Recorded and gone is deletion; an unreadable manifest latched already.
+            if (store.isRecorded(KEY_SECURITY_STATE)) ProtectedPrefsStore.markTampered()
             return SecurityState.ALARM_ACTIVE
         }
-        val stateName = store.readProtectedValueOrNull(KEY_SECURITY_STATE) ?: return SecurityState.ALARM_ACTIVE
+        val stateName = store.readProtectedValue(KEY_SECURITY_STATE) ?: return SecurityState.ALARM_ACTIVE
         return try {
             SecurityState.valueOf(stateName)
         } catch (e: Exception) {
@@ -166,11 +174,16 @@ internal class EnforcementStateStore(
         }
     }
 
-    fun setSecurityState(state: SecurityState) {
+    /**
+     * Stores [state]; false when the write was refused. The process acts on
+     * [state] either way; a caller that must not (a disarm) checks the result.
+     */
+    fun setSecurityState(state: SecurityState): Boolean {
         synchronized(securityStateLock) {
-            store.protectedPutString(KEY_SECURITY_STATE, state.name)
+            val stored = store.protectedPutString(KEY_SECURITY_STATE, state.name)
             securityStateCache = CachedSecurityState(state, store.readRawPref(KEY_SECURITY_STATE))
             _securityStateFlow.value = state
+            return stored
         }
     }
 
@@ -235,7 +248,12 @@ internal class EnforcementStateStore(
             if (plain > 0L) setWipeDeadline(plain)
             return@synchronized plain
         }
-        val stored = store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull()
+        val stored = try {
+            store.readProtectedValue(KEY_WIPE_DEADLINE)?.toLongOrNull()
+        } catch (e: CryptoUnavailableException) {
+            // The Keystore failed: no verdict on the stored copy.
+            return@synchronized outside ?: 0L
+        }
         if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
         outside ?: stored ?: 0L
     }
@@ -258,15 +276,23 @@ internal class EnforcementStateStore(
         }
     }
 
-    fun setWipeDeadline(deadline: Long): Unit = synchronized(deadlineLock) {
-        // A new deadline is recorded outside the file first, so it holds even if
-        // the file write fails. A cancel removes that record first, and keeps the
-        // stored value when it cannot: the two stay consistent, and a deadline is
-        // only acted on while a countdown is running.
-        if (!store.recordWipeDeadline(deadline) && deadline <= 0L) return@synchronized
+    /**
+     * Stores [deadline] (0: none); true when it is stored in the file. A new
+     * deadline is recorded outside the file first; when the file write then
+     * fails, that record is removed again, because an outside record that
+     * differs from the file reads as tampering. A cancel removes the outside
+     * record first, and keeps the stored value when it cannot: the two stay
+     * consistent, and a deadline is only acted on while a countdown is running.
+     */
+    fun setWipeDeadline(deadline: Long): Boolean = synchronized(deadlineLock) {
+        val outside = store.recordWipeDeadline(deadline)
+        if (!outside && deadline <= 0L) return@synchronized false
         if (store.protectedPutString(KEY_WIPE_DEADLINE, deadline.toString())) {
             prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
+            return@synchronized true
         }
+        if (outside && deadline > 0L) store.recordWipeDeadline(0L)
+        false
     }
 
     /**
