@@ -149,6 +149,45 @@ class SystemSettingsDetectorTest {
     }
 
     @Test
+    fun `a shift the poll reported is not reported again by the broadcast`() {
+        val detector = detector()
+        clockOffsetMs = 6 * 60_000L
+
+        detector.checkSettingsState()
+        detector.checkSettingsState()
+        detector.onReceive(context, Intent(Intent.ACTION_TIME_CHANGED))
+
+        assertEquals(listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
+    }
+
+    @Test
+    fun `the poll does not report a shift within tolerance`() {
+        val detector = detector()
+        clockOffsetMs = 4 * 60_000L
+
+        detector.checkSettingsState()
+
+        assertTrue(listener.events.isEmpty())
+    }
+
+    @Test
+    fun `a boot count written while the process was down keeps the baseline of the same boot`() {
+        var boot = 7
+        val booted = SecurityStateRepository(
+            InMemorySharedPreferences(), JvmPrefsCrypto(), bootCountProvider = { boot }, bootIdProvider = { "boot-a" }
+        )
+        booted.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, clockSkewToleranceMinutes = 5), armedPinVerified = true)
+        SystemSettingsDetector(context, listener, booted) { clockOffsetMs }
+        drainProtectedWrites()
+        clockOffsetMs -= 3_600_000L
+        boot = 8 // the boot count changes; same boot id
+
+        SystemSettingsDetector(context, listener, booted) { clockOffsetMs }.checkSettingsState()
+
+        assertEquals(listOf(ViolationType.SYSTEM_CLOCK_CHANGED), types())
+    }
+
+    @Test
     fun `a clock change within tolerance raises nothing`() {
         clockOffsetMs = 0L
         val detector = detector()

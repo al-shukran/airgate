@@ -16,6 +16,7 @@
 
 package com.airgate.service
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -41,10 +42,14 @@ import org.junit.runner.RunWith
  * On-device verification that [SafetyNetScheduler] interacts correctly with the
  * real [android.app.AlarmManager] and [PendingIntent]:
  *
- * - The alarm is scheduled when enabled and not already pending.
- * - Repeated [SafetyNetScheduler.schedule] calls do not replace the existing alarm.
+ * - The alarm is scheduled when enabled.
+ * - Repeated [SafetyNetScheduler.schedule] calls keep one alarm.
  * - The alarm is removed by [SafetyNetScheduler.cancel].
- * - The alarm persists across simulated service restarts.
+ * - The alarm persists across simulated service restarts, and a service start
+ *   sets it again when it was deleted while its PendingIntent stayed registered.
+ *
+ * Whether the alarm is pending is read from `dumpsys alarm`: a registered
+ * PendingIntent does not mean a pending alarm.
  */
 @RunWith(AndroidJUnit4::class)
 class SafetyNetSchedulerInstrumentedTest {
@@ -86,11 +91,11 @@ class SafetyNetSchedulerInstrumentedTest {
     fun schedule_setsAlarmOnRealDevice() {
         armWatchdog()
 
-        assertFalse("alarm must not be pending before schedule", SafetyNetScheduler.checkIsScheduled(context))
+        assertFalse("alarm must not be pending before schedule", alarmPending())
 
         SafetyNetScheduler.schedule(context)
 
-        assertTrue("alarm must be pending after schedule", SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue("alarm must be pending after schedule", alarmPending())
     }
 
     @Test
@@ -98,7 +103,7 @@ class SafetyNetSchedulerInstrumentedTest {
         armWatchdog()
 
         SafetyNetScheduler.schedule(context)
-        assertTrue(SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue(alarmPending())
         val piBefore = pendingIntentSnapshot()
 
         SafetyNetScheduler.schedule(context)
@@ -117,11 +122,11 @@ class SafetyNetSchedulerInstrumentedTest {
         armWatchdog()
 
         SafetyNetScheduler.schedule(context)
-        assertTrue(SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue(alarmPending())
 
         fullyCancelAlarm()
 
-        assertFalse("alarm must not be pending after cancel", SafetyNetScheduler.checkIsScheduled(context))
+        assertFalse("alarm must not be pending after cancel", alarmPending())
     }
 
     @Test
@@ -132,7 +137,7 @@ class SafetyNetSchedulerInstrumentedTest {
 
         SafetyNetScheduler.schedule(context)
 
-        assertFalse("alarm must not be pending when disabled", SafetyNetScheduler.checkIsScheduled(context))
+        assertFalse("alarm must not be pending when disabled", alarmPending())
     }
 
     @Test
@@ -140,14 +145,14 @@ class SafetyNetSchedulerInstrumentedTest {
         armWatchdog()
 
         SafetyNetScheduler.schedule(context)
-        assertTrue(SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue(alarmPending())
 
         SafetyNetScheduler.schedule(context)
         SafetyNetScheduler.schedule(context)
 
         assertTrue(
             "alarm must still be pending after simulated service restarts",
-            SafetyNetScheduler.checkIsScheduled(context)
+            alarmPending()
         )
     }
 
@@ -156,13 +161,31 @@ class SafetyNetSchedulerInstrumentedTest {
         armWatchdog()
 
         SafetyNetScheduler.schedule(context)
-        assertTrue(SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue(alarmPending())
 
         fullyCancelAlarm()
-        assertFalse(SafetyNetScheduler.checkIsScheduled(context))
+        assertFalse(alarmPending())
 
         SafetyNetScheduler.schedule(context)
-        assertTrue("alarm must be resumable after cancel", SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue("alarm must be resumable after cancel", alarmPending())
+    }
+
+    @Test
+    fun serviceStart_setsTheAlarmThatARevocationDeleted() {
+        armWatchdog()
+        SafetyNetScheduler.schedule(context)
+        assertTrue(alarmPending())
+
+        // Revoking "Alarms & reminders" deletes the alarm; the PendingIntent stays registered.
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(pendingIntentSnapshot()!!)
+        assertNotNull(pendingIntentSnapshot())
+        assertFalse(alarmPending())
+
+        // The service start that follows the forced restart.
+        SafetyNetScheduler.schedule(context)
+
+        assertTrue("the service start must set the deleted alarm again", alarmPending())
     }
 
     @Test
@@ -187,13 +210,13 @@ class SafetyNetSchedulerInstrumentedTest {
 
         repeat(5) {
             SafetyNetScheduler.schedule(context)
-            assertTrue("alarm must be pending after schedule cycle $it", SafetyNetScheduler.checkIsScheduled(context))
+            assertTrue("alarm must be pending after schedule cycle $it", alarmPending())
             fullyCancelAlarm()
-            assertFalse("alarm must not be pending after cancel cycle $it", SafetyNetScheduler.checkIsScheduled(context))
+            assertFalse("alarm must not be pending after cancel cycle $it", alarmPending())
         }
 
         SafetyNetScheduler.schedule(context)
-        assertTrue("alarm must be pending after final schedule", SafetyNetScheduler.checkIsScheduled(context))
+        assertTrue("alarm must be pending after final schedule", alarmPending())
     }
 
     private fun armWatchdog() {
@@ -201,6 +224,16 @@ class SafetyNetSchedulerInstrumentedTest {
         val repo = SecurityStateRepository(prefs)
         repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
+    }
+
+    /** Whether AlarmManager holds this app's safety-net alarm, read from `dumpsys alarm`. */
+    private fun alarmPending(): Boolean {
+        val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("dumpsys alarm")
+        val lines = android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readLines() }
+        val alarm = Regex("""Alarm\{.* \Q${context.packageName}\E\}""")
+        return lines.indices.any { i ->
+            alarm.containsMatchIn(lines[i]) && lines.getOrNull(i + 1)?.contains(SafetyNetReceiver.ACTION) == true
+        }
     }
 
     private fun pendingIntentSnapshot(): PendingIntent? {

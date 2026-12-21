@@ -87,10 +87,34 @@ sealed class UsbStateDecision {
  */
 class UsbDetector(
     private val context: Context,
-    private val listener: SignalListener
+    private val listener: SignalListener,
+    private val isArmed: () -> Boolean = { true }
 ) : BroadcastReceiver() {
 
+    // Set when a USB event arrived while the watchdog was paused. The sticky
+    // USB_STATE broadcast is delivered only on a change or at registration, so
+    // a session that started during a pause and stays up would never be
+    // reported after arming: [replayDroppedState] reads it once.
+    @Volatile
+    private var droppedWhilePaused = false
+
+    /**
+     * Once armed, reports a USB session left from the pause by reading the
+     * current sticky USB_STATE (it carries host-mode links too). Runs on the
+     * audit tick; at most once per pause.
+     */
+    fun replayDroppedState() {
+        if (!droppedWhilePaused || !isArmed()) return
+        droppedWhilePaused = false
+        val sticky = runCatching { context.registerReceiver(null, IntentFilter(ACTION_USB_STATE)) }.getOrNull()
+        sticky?.let(::onUsbState)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
+        if (!isArmed()) {
+            droppedWhilePaused = true
+            return
+        }
         when (intent.action) {
             UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
                 val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

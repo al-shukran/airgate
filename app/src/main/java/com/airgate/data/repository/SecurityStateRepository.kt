@@ -57,6 +57,7 @@ class SecurityStateRepository(
     private val bluetoothConnectAllowedProvider: () -> Boolean = { true },
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
     private val bootCountProvider: () -> Int? = { null },
+    private val bootIdProvider: () -> String? = { null },
     private val pinKeyAvailable: () -> Boolean = PinManager::isPinKeyAvailable,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
@@ -66,7 +67,8 @@ class SecurityStateRepository(
         { canPostAlarmNotifications(context) },
         { hasBluetoothConnectPermission(context) },
         { canScheduleExactAlarms(context) },
-        bootCountProvider = { bootCount(context) }
+        bootCountProvider = { bootCount(context) },
+        bootIdProvider = { bootId }
     )
 
     companion object {
@@ -113,6 +115,16 @@ class SecurityStateRepository(
          */
         fun afterWrites(action: () -> Unit) {
             writeScope.launch { Handler(Looper.getMainLooper()).post(action) }
+        }
+
+        /**
+         * The kernel's random id of this boot, or null when it cannot be read.
+         * Unlike the boot count (a global setting the shell can write), neither
+         * apps nor the shell can change it. A process never outlives its boot.
+         */
+        val bootId: String? by lazy {
+            runCatching { java.io.File("/proc/sys/kernel/random/boot_id").readText().trim() }
+                .getOrNull()?.takeIf { it.isNotEmpty() }
         }
 
         /** The platform boot count, or null when the device does not report one. */
@@ -162,7 +174,7 @@ class SecurityStateRepository(
     }
 
     private val store = ProtectedPrefsStore(prefs, crypto)
-    private val clock = MonotonicClock(prefs, bootCountProvider, store, elapsedRealtimeProvider)
+    private val clock = MonotonicClock(prefs, bootCountProvider, store, bootIdProvider, elapsedRealtimeProvider)
     private val pinStore = PinStore(prefs, store, clock)
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
     private val configStore = AppConfigStore(prefs, store)
@@ -350,8 +362,11 @@ class SecurityStateRepository(
         }
     }
 
-    /** This boot's count, or null when the device does not report one. */
+    /** This boot's count, or null when the device does not report one. The shell can write it. */
     fun currentBootCount(): Int? = bootCountProvider()
+
+    /** This boot's id, which apps and the shell cannot write, or null when it cannot be read. */
+    fun currentBootId(): String? = bootIdProvider()
 
     /** The clock baseline, including one queued on the write thread and not stored yet. */
     fun getClockBaseline(): String? =
