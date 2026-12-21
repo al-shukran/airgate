@@ -167,6 +167,24 @@ data class AppConfig(
         )
     }
 
+    /**
+     * This config with the limits the Paranoid preset sets put back to their
+     * defaults. Every owner choice is kept: Dry-Run, Device Protection Bypassed
+     * alarms, FRP reset data (left on, never turned off unasked), the
+     * self-tamper response and Block Debugging Features.
+     */
+    fun withoutPreset(): AppConfig {
+        val defaults = AppConfig()
+        return copy(
+            wipeThreshold = defaults.wipeThreshold,
+            notificationsPerBreach = defaults.notificationsPerBreach,
+            graceWindowSeconds = defaults.graceWindowSeconds,
+            safetyNetIntervalMinutes = defaults.safetyNetIntervalMinutes,
+            clockSkewToleranceMinutes = defaults.clockSkewToleranceMinutes,
+            aggressiveMode = false
+        )
+    }
+
     companion object {
         /** The highest Threat Limit the settings offer. */
         const val MAX_WIPE_THRESHOLD = 10

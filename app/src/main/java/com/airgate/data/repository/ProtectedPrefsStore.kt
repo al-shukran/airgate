@@ -21,16 +21,26 @@ import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PrefsCrypto
 import java.security.MessageDigest
 import java.util.Base64
+import javax.crypto.AEADBadTagException
+
+/**
+ * The crypto provider (the Android Keystore) failed or could not be reached.
+ * It says nothing about the stored value, so it is never read as tampering.
+ */
+internal class CryptoUnavailableException(message: String, cause: Throwable?) : IllegalStateException(message, cause)
 
 /**
  * [PrefsCrypto]-backed typed access to SharedPreferences that never degrades to
  * plaintext. The AndroidKeyStore-backed implementation is the default; pure-JVM
  * tests inject a [PrefsCrypto] so the encrypted path runs without the keystore.
  * If no crypto is available at all (keystore init failure) or an encryption
- * operation throws, protected writes are refused and the failure is latched as
- * a consumable tamper flag — a security-sensitive value is never persisted in
- * the clear. [protectedPutAll] additionally batches a set of values into one
- * atomic synchronous SharedPreferences commit, so a refusal or disk failure
+ * operation throws, protected writes are refused — a security-sensitive value
+ * is never persisted in the clear. Such a crypto-provider failure says nothing
+ * about the stored bytes, so it is recorded as operational
+ * ([markOperationalFailure]) and starts the tamper response only when it lasts
+ * ([consumeOperationalFailureStreak]); a value whose bytes fail verification
+ * latches the tamper flag at once. [protectedPutAll] additionally batches a set
+ * of values into one atomic synchronous SharedPreferences commit, so a refusal or disk failure
  * on any member refuses the whole batch: callers can rely on its Boolean being
  * the real persistence signal rather than an optimistic in-memory apply.
  *
@@ -103,6 +113,51 @@ internal class ProtectedPrefsStore(
 
         private val quietFailures = ThreadLocal<Boolean>()
 
+        /** Audit ticks in a row with a crypto-provider failure before the tamper response. */
+        const val OPERATIONAL_FAILURE_TICKS = 3
+
+        private val operationalFailureSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val operationalFailureTicks = java.util.concurrent.atomic.AtomicInteger(0)
+        private val operationalFailureCount = java.util.concurrent.atomic.AtomicLong(0)
+
+        /**
+         * Records that the crypto provider (the Android Keystore) failed. Such a
+         * failure says nothing about the stored bytes, so it does not latch tamper
+         * at once; [consumeOperationalFailureStreak] escalates one that persists.
+         * Quiet inside [withoutTamperLatch], like [markTampered].
+         */
+        fun markOperationalFailure() {
+            if (quietFailures.get() == true) return
+            operationalFailureSeen.set(true)
+            operationalFailureCount.incrementAndGet()
+        }
+
+        /**
+         * How many crypto-provider failures this process has recorded. A reader
+         * compares it before and after a read to tell whether the read met one:
+         * a value read then holds fallbacks and is not kept.
+         */
+        fun operationalFailures(): Long = operationalFailureCount.get()
+
+        /** True while a crypto-provider failure is recorded and not yet counted by an audit tick. */
+        fun isOperationalFailurePending(): Boolean = operationalFailureSeen.get()
+
+        /**
+         * Called once per audit tick: true when a crypto-provider failure was seen
+         * in each of the last [OPERATIONAL_FAILURE_TICKS] ticks, so a Keystore
+         * outage that lasts still ends in the tamper response. A tick with no such
+         * failure resets the count.
+         */
+        fun consumeOperationalFailureStreak(): Boolean {
+            if (!operationalFailureSeen.getAndSet(false)) {
+                operationalFailureTicks.set(0)
+                return false
+            }
+            if (operationalFailureTicks.incrementAndGet() < OPERATIONAL_FAILURE_TICKS) return false
+            operationalFailureTicks.set(0)
+            return true
+        }
+
         /**
          * Runs [block] without latching tamper for failures it raises on this
          * thread. Only for a one-time move of records from an earlier version:
@@ -157,7 +212,11 @@ internal class ProtectedPrefsStore(
      * True when a previously integrity-protected value failed to verify/decrypt.
      * Consumed by the periodic audit; consuming clears the flag across all repository instances.
      */
-    fun consumeTamperFlag(): Boolean = consumeProcessTamperFlag()
+    fun consumeTamperFlag(): Boolean {
+        // A generation check a Keystore failure interrupted runs again at each audit tick.
+        if (generationUnchecked) synchronized(manifestLock) { if (generationUnchecked) checkGeneration() }
+        return consumeProcessTamperFlag()
+    }
 
     /** Coerces a raw prefs value (string or legacy primitive) to its string form. */
     fun rawToString(value: Any?): String? = when (value) {
@@ -189,14 +248,14 @@ internal class ProtectedPrefsStore(
      * A blob protected for one key never verifies under another.
      *
      * Fails closed: when no crypto is available or the operation throws, the
-     * value is NOT returned in plaintext — an [IllegalStateException] is thrown
-     * and the tamper flag is latched so the failure surfaces to the audit.
+     * value is NOT returned in plaintext — a [CryptoUnavailableException] is
+     * thrown and the failure is recorded as operational
+     * ([markOperationalFailure]): the audit escalates it once it persists.
      */
     fun protectString(key: String, value: String): String {
-        val ks = keystore
-        if (ks == null) {
-            markTampered()
-            throw IllegalStateException("no crypto available; refusing to persist '$key' in plaintext")
+        val ks = keystore ?: run {
+            markOperationalFailure()
+            throw CryptoUnavailableException("no crypto available; refusing to persist '$key' in plaintext", null)
         }
         return try {
             val aad = key.toByteArray(Charsets.UTF_8)
@@ -207,27 +266,50 @@ internal class ProtectedPrefsStore(
                 Base64.getEncoder().encodeToString(ciphertext) + ":" +
                 Base64.getEncoder().encodeToString(mac)
         } catch (e: Exception) {
-            markTampered()
-            throw IllegalStateException("failed to protect value for key '$key'", e)
+            markOperationalFailure()
+            throw CryptoUnavailableException("failed to protect value for key '$key'", e)
         }
     }
 
-    fun unprotectString(key: String, stored: String, default: String): String {
-        return tryUnprotect(key, stored) ?: run {
+    fun unprotectString(key: String, stored: String, default: String): String = verified(key, stored) ?: default
+
+    /**
+     * [stored] verified and decrypted, or null: a value that fails verification
+     * latches tamper, a crypto-provider failure is recorded as operational.
+     */
+    private fun verified(key: String, stored: String): String? = try {
+        tryUnprotect(key, stored) ?: run {
             markTampered()
-            default
+            null
         }
+    } catch (e: CryptoUnavailableException) {
+        null
     }
 
     /**
      * Reads a protected value that cannot be safely defaulted, returning null
      * when it is missing or cannot be verified/decrypted (tamper/corruption).
      * Callers use this to fail closed: an unreadable value is never silently
-     * coerced into a "compliant" default.
+     * coerced into a "compliant" default. A crypto-provider failure also reads
+     * as null but latches no tamper (see [readProtectedValue]).
      */
-    fun readProtectedValueOrNull(key: String): String? {
+    fun readProtectedValueOrNull(key: String): String? = try {
+        readProtectedValue(key)
+    } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /**
+     * Like [readProtectedValueOrNull], but a crypto-provider failure throws
+     * [CryptoUnavailableException] (after it is recorded as operational), so a
+     * caller can tell "the Keystore failed" from "the value is missing or
+     * damaged" and does not keep a fail-closed value it read during an outage.
+     */
+    fun readProtectedValue(key: String): String? {
         val stored = readStoredString(key) ?: run {
-            if (wasWritten(key)) markTampered()
+            // A readable manifest that lists the key means it was deleted. An
+            // unreadable one already latched tamper, unless the Keystore failed.
+            if (isRecorded(key)) markTampered()
             return null
         }
         return tryUnprotect(key, stored) ?: run {
@@ -236,34 +318,52 @@ internal class ProtectedPrefsStore(
         }
     }
 
+    /**
+     * The value of [stored], or null when the stored bytes fail verification
+     * (malformed, not encrypted, MAC mismatch, or a GCM tag that fails under a
+     * verified MAC: the key was replaced). Throws [CryptoUnavailableException],
+     * after [markOperationalFailure], when the crypto provider itself failed:
+     * that says nothing about the stored value.
+     */
     private fun tryUnprotect(key: String, stored: String): String? {
         // A non-"enc:" value under a protected key is either a legacy plaintext
         // write or an attacker's plaintext; it carries no integrity or key
         // binding and cannot be distinguished from tampering, so it fails closed
         // exactly like a corrupt blob.
         if (!stored.startsWith(ENC_PREFIX)) return null
-        val ks = keystore
-        if (ks == null) return null
-        return runCatching {
-            val parts = stored.removePrefix(ENC_PREFIX).split(":")
-            if (parts.size != ENCRYPTED_PARTS) {
-                // The only supported format is the current enc:<iv>:<cipher>:<mac>.
-                // Older two-part blobs (AES-GCM without the keyed-MAC or AAD
-                // binding) are deliberately not readable: without the key binding
-                // they cannot prove which pref key they belong to, so a ciphertext
-                // swap could not be ruled out. They fail closed like any tamper.
-                throw IllegalStateException("malformed protected value")
-            }
-            val iv = Base64.getDecoder().decode(parts[0])
-            val ciphertext = Base64.getDecoder().decode(parts[1])
-            val mac = Base64.getDecoder().decode(parts[2])
-            val aad = key.toByteArray(Charsets.UTF_8)
-            val computed = ks.hmac(aad + iv + ciphertext)
-            if (!MessageDigest.isEqual(computed, mac)) {
-                throw IllegalStateException("integrity check failed")
-            }
+        val parts = stored.removePrefix(ENC_PREFIX).split(":")
+        // The only supported format is the current enc:<iv>:<cipher>:<mac>.
+        // Older two-part blobs (AES-GCM without the keyed-MAC or AAD
+        // binding) are deliberately not readable: without the key binding
+        // they cannot prove which pref key they belong to, so a ciphertext
+        // swap could not be ruled out. They fail closed like any tamper.
+        if (parts.size != ENCRYPTED_PARTS) return null
+        val decoder = Base64.getDecoder()
+        val iv = runCatching { decoder.decode(parts[0]) }.getOrNull() ?: return null
+        val ciphertext = runCatching { decoder.decode(parts[1]) }.getOrNull() ?: return null
+        val mac = runCatching { decoder.decode(parts[2]) }.getOrNull() ?: return null
+        val aad = key.toByteArray(Charsets.UTF_8)
+        val ks = keystore ?: run {
+            markOperationalFailure()
+            throw CryptoUnavailableException("no crypto available to read '$key'", null)
+        }
+        val computed = try {
+            ks.hmac(aad + iv + ciphertext)
+        } catch (e: Exception) {
+            markOperationalFailure()
+            throw CryptoUnavailableException("keystore failed to verify '$key'", e)
+        }
+        if (!MessageDigest.isEqual(computed, mac)) return null
+        return try {
             String(ks.decrypt(ciphertext, iv, aad), Charsets.UTF_8)
-        }.getOrNull()
+        } catch (e: AEADBadTagException) {
+            // The MAC verified, so the bytes are the ones written: only a
+            // replaced encryption key fails the GCM tag.
+            null
+        } catch (e: Exception) {
+            markOperationalFailure()
+            throw CryptoUnavailableException("keystore failed to decrypt '$key'", e)
+        }
     }
 
     fun protectedPutString(key: String, value: String): Boolean {
@@ -278,7 +378,7 @@ internal class ProtectedPrefsStore(
                 // file move: a crash in between would otherwise read as deletion
                 // (first manifest) or as an older copy of the file (generation).
                 if (!editor.commit()) {
-                    if (firstManifest) markTampered()
+                    markOperationalFailure()
                     return false
                 }
                 if (firstManifest) anchor()
@@ -287,9 +387,9 @@ internal class ProtectedPrefsStore(
             true
         } catch (e: IllegalStateException) {
             // The value cannot be protected, so it is not persisted at all —
-            // never in plaintext. The latched tamper flag surfaces the failure
-            // to the periodic audit instead of leaving a silent downgrade.
-            markTampered()
+            // never in plaintext. The failure is recorded as operational
+            // (protectString), and the caller sees false.
+            markOperationalFailure()
             false
         }
     }
@@ -303,14 +403,14 @@ internal class ProtectedPrefsStore(
      * nothing is persisted — never a torn, partially-encrypted state. The
      * commit is synchronous, so the returned Boolean is the real disk-write
      * success signal, unlike [protectedPutString] whose asynchronous apply()
-     * cannot report disk failures. A refused or failed commit latches the
-     * tamper flag so the failure reaches the periodic audit.
+     * cannot report disk failures. A refused or failed commit is recorded as an
+     * operational failure ([markOperationalFailure]).
      */
     fun protectedPutAll(entries: List<Pair<String, String>>): Boolean {
         val protected = try {
             entries.map { (key, value) -> key to protectString(key, value) }
         } catch (e: IllegalStateException) {
-            // protectString already latched the tamper flag; nothing was written.
+            // protectString already recorded the failure; nothing was written.
             return false
         }
         synchronized(manifestLock) {
@@ -324,7 +424,7 @@ internal class ProtectedPrefsStore(
                 return false
             }
             val committed = editor.commit()
-            if (!committed) markTampered()
+            if (!committed) markOperationalFailure()
             if (committed && created) anchor()
             if (committed) recordGeneration(generation)
             return committed
@@ -333,7 +433,7 @@ internal class ProtectedPrefsStore(
 
     fun protectedGetString(key: String, default: String): String {
         val stored = readStoredString(key) ?: run {
-            if (wasWritten(key)) markTampered()
+            if (isRecorded(key)) markTampered()
             return default
         }
         return unprotectString(key, stored, default)
@@ -354,12 +454,17 @@ internal class ProtectedPrefsStore(
      * protected state (e.g. the acknowledged-pending-alarm marker) rather than
      * leaving a value behind. The keys leave the manifest in the same write, so
      * their absence is not read as deletion. When the manifest cannot be
-     * rewritten the values are kept (the failure is already latched as tamper by
+     * rewritten the values are kept (the failure is already recorded by
      * [protectString]). Keys that are neither stored nor recorded cost no write.
      */
     fun removeProtected(vararg keys: String) {
         synchronized(manifestLock) {
-            val manifest = readManifest()
+            // A manifest the Keystore cannot read now is not rewritten: the values stay.
+            val manifest = try {
+                readManifestOrThrow()
+            } catch (e: CryptoUnavailableException) {
+                return
+            }
             val present = keys.filter { prefs.contains(it) || manifest?.contains(it) == true }
             if (present.isEmpty()) return
             val editor = prefs.edit()
@@ -404,9 +509,21 @@ internal class ProtectedPrefsStore(
 
     /**
      * The decoded manifest: empty before the first protected write, null when it
-     * should exist but is missing or unreadable (tamper is latched).
+     * should exist but is missing or unreadable (tamper is latched, unless the
+     * crypto provider failed: then the failure is recorded as operational).
      */
-    private fun readManifest(): Set<String>? {
+    private fun readManifest(): Set<String>? = try {
+        readManifestOrThrow()
+    } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /**
+     * Like [readManifest], but throws [CryptoUnavailableException] when the
+     * Keystore failed, so a write never rebuilds or rewrites a manifest it could
+     * not read.
+     */
+    private fun readManifestOrThrow(): Set<String>? {
         val raw = readStoredString(KEY_MANIFEST)
         if (raw == null) {
             if (isAnchored()) {
@@ -440,7 +557,7 @@ internal class ProtectedPrefsStore(
     ): Boolean {
         val absent = readStoredString(KEY_MANIFEST) == null
         val firstManifest = absent && !isAnchored()
-        val current = readManifest()
+        val current = readManifestOrThrow()
         if (!absent && current != null && current.containsAll(keys)) return false
         val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
         val blob = protectString(KEY_MANIFEST, encodeManifest(updated))
@@ -496,6 +613,14 @@ internal class ProtectedPrefsStore(
     private var outsideGenerationAtOpen = 0L
 
     /**
+     * True while the generation check could not run because the Keystore
+     * failed. It runs again before the next write and at each audit tick: a
+     * write before it would seal an older copy of the file as the current one.
+     */
+    @Volatile
+    private var generationUnchecked = false
+
+    /**
      * Compares the file's write generation and content digest with the
      * generation held outside the file. Each protected write raises both, the
      * outside one only after the file is on disk, so the file can be ahead (a
@@ -508,14 +633,23 @@ internal class ProtectedPrefsStore(
      * neither record and are not judged.
      */
     private fun checkGeneration() {
+        generationUnchecked = true
         val ks = keystore ?: return
         val outside = runCatching { ks.stateGeneration() }.getOrElse { return }
         if (outside != null) outsideGenerationAtOpen = outside
         if (readStoredString(KEY_GENERATION) == null) {
+            generationUnchecked = false
             if (outside != null) markTampered()
             return
         }
-        val record = readGenerationRecord()
+        // A Keystore failure is recorded as operational; the check runs again
+        // before the next write and at the next audit tick.
+        val record = try {
+            readGenerationRecord()
+        } catch (e: CryptoUnavailableException) {
+            return
+        }
+        generationUnchecked = false
         val inFile = record?.first
         if (inFile == null || inFile < (outside ?: 0L) || record.second != digestOf(protectedValues())) {
             markTampered()
@@ -524,7 +658,10 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    /** The sealed generation and content digest, or null when absent or unreadable. */
+    /**
+     * The sealed generation and content digest, or null when absent or
+     * unreadable. Throws [CryptoUnavailableException] when the Keystore failed.
+     */
     private fun readGenerationRecord(): Pair<Long, String>? {
         val raw = readStoredString(KEY_GENERATION) ?: return null
         val parts = tryUnprotect(KEY_GENERATION, raw)?.split(GENERATION_SEPARATOR) ?: return null
@@ -559,6 +696,13 @@ internal class ProtectedPrefsStore(
      * protected.
      */
     private fun stampGeneration(editor: SharedPreferences.Editor, changes: Map<String, String?>): Long {
+        if (generationUnchecked) {
+            checkGeneration()
+            if (generationUnchecked) {
+                markOperationalFailure()
+                throw CryptoUnavailableException("the file generation could not be checked", null)
+            }
+        }
         val next = maxOf(readGenerationRecord()?.first ?: 0L, outsideGenerationAtOpen) + 1
         val after = protectedValues().toMutableMap()
         changes.forEach { (key, value) -> if (value == null) after.remove(key) else after[key] = value }

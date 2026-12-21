@@ -117,8 +117,28 @@ class ArmedWeakeningSettingsUiTest {
 
     @Test
     fun paranoidPresetOff_waitsForThePin() {
-        val paranoid = AppConfig.aggressivePreset().copy(dryRunMode = false)
-        assertWaitsForPin(paranoid, { it == AppConfig(isEnabled = true) }) { click("paranoid_mode_switch") }
+        val paranoid = AppConfig.aggressivePreset().copy(dryRunMode = false, deviceProtectionAlarmEnabled = true)
+        // Only the preset's limits go back to their defaults: a live wipe stays
+        // live, and the owner's alarm and FRP choices stay as they were.
+        val expected = AppConfig(isEnabled = true, dryRunMode = false, deviceProtectionAlarmEnabled = true, includeFRPData = true)
+        assertWaitsForPin(paranoid, { it == expected }) { click("paranoid_mode_switch") }
+    }
+
+    @Test
+    fun paranoidPresetOff_whilePaused_keepsTheOwnerChoices() {
+        val start = AppConfig.aggressivePreset().copy(isEnabled = false, dryRunMode = false, deviceProtectionAlarmEnabled = true)
+        val repository = showSettings(start)
+
+        click("paranoid_mode_switch")
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        composeRule.onNodeWithText("Weaken Protection").assertDoesNotExist()
+        composeRule.waitUntil(15_000) { repository.getConfig() != start }
+
+        assertEquals(
+            AppConfig(isEnabled = false, dryRunMode = false, deviceProtectionAlarmEnabled = true, includeFRPData = true),
+            repository.getConfig()
+        )
     }
 
     @Test

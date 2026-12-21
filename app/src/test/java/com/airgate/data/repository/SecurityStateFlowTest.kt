@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -234,7 +235,8 @@ class SecurityStateFlowTest {
         // The in-memory view advances for the current process even though the
         // write was refused; the flow mirrors that in-memory view.
         assertEquals(SecurityState.WIPING, broken.securityStateFlow.value)
-        assertTrue(broken.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
 
         // A fresh repository over the same prefs sees the persisted value, never
         // the refused one, and re-seeds the flow accordingly.

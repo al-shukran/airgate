@@ -77,10 +77,12 @@ class PinManager(
         }
 
         /**
-         * True when the keystore PIN key exists. A keyed record without it can
-         * never verify: callers treat it as unreadable, never as a wrong PIN.
+         * True when the keystore PIN key exists, false when it is gone. A keyed
+         * record without it can never verify: callers treat it as unreadable,
+         * never as a wrong PIN. Throws when the keystore cannot answer, so a
+         * keystore failure is never taken for a deleted key.
          */
-        fun isPinKeyAvailable(): Boolean = runCatching { keyStore().containsAlias(PIN_KEY_ALIAS) }.getOrDefault(false)
+        fun pinKeyExists(): Boolean = keyStore().containsAlias(PIN_KEY_ALIAS)
 
         /**
          * HMAC-SHA256 of [data] under the keystore PIN key. The key never leaves

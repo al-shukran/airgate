@@ -59,7 +59,10 @@ class PostureAudit(
         val stateTampered = processPendingStateTamper()
         val pinTampered = checkPinCredentialTamper()
         retryRejectedWipe()
-        return stateTampered || pinTampered
+        checkAlarmAccess()
+        // Last, so a Keystore failure this tick's own reads met counts for this tick.
+        val keystoreOutage = processKeystoreOutage()
+        return stateTampered || pinTampered || keystoreOutage
     }
 
     fun executeCheck(): Boolean {
@@ -126,6 +129,48 @@ class PostureAudit(
         threatEngine.retryRejectedWipe()
     }
 
+    /**
+     * A Keystore failure is not tampering: it latches no tamper flag. One that
+     * lasts [com.airgate.data.repository.ProtectedPrefsStore.OPERATIONAL_FAILURE_TICKS]
+     * audit ticks in a row starts the same response as a tamper, so a Keystore
+     * kept failing cannot hide a change to the stored state for long.
+     */
+    private fun processKeystoreOutage(): Boolean {
+        if (!repository.consumeKeystoreOutage()) return false
+        threatEngine.processStateTamperBreach(
+            reason = "The Android Keystore kept failing, so protected state could not be verified"
+        )
+        return true
+    }
+
+    /** True while the armed watchdog has lost its alarm surface; one alarm per loss. */
+    private var alarmAccessLost = false
+
+    /** True while the armed watchdog has lost Bluetooth readability; one alarm per loss. */
+    private var bluetoothAccessLost = false
+
+    /**
+     * Arming needs alarm notifications with full-screen access and, on Android
+     * 12+, BLUETOOTH_CONNECT. Either can be revoked in system settings after
+     * arming. While armed, a loss raises one alarm (no streak point, no wipe:
+     * an OS update can revoke these too), and another only after the access
+     * came back and was lost again.
+     */
+    private fun checkAlarmAccess() {
+        val armed = repository.getConfig().isEnabled
+        alarmAccessLost = reportLoss(armed && !repository.areNotificationsAllowed(), alarmAccessLost) {
+            "Alarm notifications or full-screen alarms were turned off for Airgate while armed. Alarms cannot show over the lock screen."
+        }
+        bluetoothAccessLost = reportLoss(armed && !repository.isBluetoothConnectAllowed(), bluetoothAccessLost) {
+            "The Nearby devices permission was revoked while armed. Bluetooth activity cannot be detected."
+        }
+    }
+
+    private fun reportLoss(lost: Boolean, reported: Boolean, reason: () -> String): Boolean {
+        if (lost && !reported) threatEngine.processProtectionLoss(reason())
+        return lost
+    }
+
     private fun processPendingStateTamper(): Boolean {
         if (!repository.consumeStateTamperFlag()) return false
         threatEngine.processStateTamperBreach(
@@ -144,12 +189,13 @@ class PostureAudit(
      * the same [threatEngine.processStateTamperBreach] path as any other
      * protected-state tamper. The failed read latches the store's tamper flag;
      * consuming it here keeps the next cycle's [processPendingStateTamper] from
-     * double-firing the same read.
+     * double-firing the same read. A read that failed only because the Keystore
+     * did not answer is not escalated here: [processKeystoreOutage] counts it.
      */
     private fun checkPinCredentialTamper(): Boolean {
         if (!repository.isPinSet()) return false
         if (repository.isPinUsable()) return false
-        repository.consumeStateTamperFlag()
+        if (!repository.consumeStateTamperFlag() && repository.isKeystoreFailurePending()) return false
         threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"
         )

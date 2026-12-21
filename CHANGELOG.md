@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A Keystore operation that fails is no longer read as tampering with the stored state. It starts the tamper response only when it fails on three audit checks in a row, so a single Keystore error no longer wipes an armed or paused phone. A changed, deleted or older stored value still starts the tamper response at once. A check of the stored file that a Keystore error interrupted runs again before the next write and at the next audit check, and settings read during a Keystore error are read again once it answers.
+- A lost Armed PIN key starts the tamper response even when a new PIN is set before the next audit check.
+- Revoking notification, full-screen alarm or Bluetooth access after arming raises an alarm (no threat point).
+
+### Fixed
+
+- A wipe countdown whose deadline could not be stored no longer stays stuck after a restart: it starts a full grace window again.
+- A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
+- Turning the Paranoid Mode preset off keeps Dry-Run, Device Protection Bypassed alarms and Include FRP Reset Data as they were (it reset them to their defaults, turning Dry-Run on).
+
 ### Changed
 
 - CI runs on every change and reports one `CI passed` check. The Release workflow runs the full CI on the tagged commit and signs nothing unless it passes.

@@ -92,7 +92,8 @@ class AppConfigStoreInstrumentedTest {
             13,
             failingRepository.getConfig().wipeThreshold
         )
-        assertTrue("a refused write must latch the tamper flag", failingRepository.consumeStateTamperFlag())
+        assertFalse("a Keystore failure is not tamper", failingRepository.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -133,7 +134,8 @@ class AppConfigStoreInstrumentedTest {
             AppConfig().wipeThreshold,
             config.wipeThreshold
         )
-        assertTrue("the refused batch must latch the tamper flag", repository.consumeStateTamperFlag())
+        assertFalse("a Keystore failure is not tamper", repository.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
