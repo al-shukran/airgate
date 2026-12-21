@@ -58,6 +58,7 @@ class SecurityStateRepository(
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
     private val bootCountProvider: () -> Int? = { null },
     private val pinKeyAvailable: () -> Boolean = PinManager::pinKeyExists,
+    private val lockedBootCountdown: LockedBootCountdown? = null,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -66,7 +67,8 @@ class SecurityStateRepository(
         { canPostAlarmNotifications(context) },
         { hasBluetoothConnectPermission(context) },
         { canScheduleExactAlarms(context) },
-        bootCountProvider = { bootCount(context) }
+        bootCountProvider = { bootCount(context) },
+        lockedBootCountdown = LockedBootCountdown(context)
     )
 
     companion object {
@@ -297,7 +299,12 @@ class SecurityStateRepository(
      * countdown or scoring window a power cycle can hide.
      */
     fun checkpointClock() {
-        if (getWipeDeadline() > 0L) clock.persistNow() else clock.checkpoint(CLOCK_CHECKPOINT_MS)
+        if (getWipeDeadline() > 0L) {
+            clock.persistNow()
+            lockedBootCountdown?.checkpoint()
+        } else {
+            clock.checkpoint(CLOCK_CHECKPOINT_MS)
+        }
     }
 
     /**
@@ -327,7 +334,17 @@ class SecurityStateRepository(
 
     fun getSecurityState(): SecurityState = enforcementStateStore.getSecurityState()
 
-    fun setSecurityState(state: SecurityState) = enforcementStateStore.setSecurityState(state)
+    /** Stores [state]; true when it is stored. */
+    fun setSecurityState(state: SecurityState): Boolean {
+        // Leaving the countdown drops the device-protected record before the
+        // state is stored: a restart between the two writes then leaves no
+        // record that could run a wipe after a disarm. A failed write keeps the
+        // stored countdown, and the sync below records it again.
+        if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
+        val stored = enforcementStateStore.setSecurityState(state)
+        syncLockedBootCountdown()
+        return stored
+    }
 
     /**
      * The absolute monotonic deadline of a scheduled grace wipe, or 0 when none
@@ -340,7 +357,25 @@ class SecurityStateRepository(
     /** Stores [deadline] (0: none); true when it is stored. */
     fun setWipeDeadline(deadline: Long): Boolean {
         if (deadline > 0L) clock.persistNow()
-        return enforcementStateStore.setWipeDeadline(deadline)
+        val stored = enforcementStateStore.setWipeDeadline(deadline)
+        syncLockedBootCountdown()
+        return stored
+    }
+
+    /**
+     * Writes the device-protected countdown record ([LockedBootCountdown]) from
+     * the state here: a running countdown with a deadline is recorded with its
+     * remaining time and mode, anything else clears the record. Called on every
+     * change of the state or the deadline and at every watchdog start, so the
+     * record never outlives a disarm, an executed wipe or a reset.
+     */
+    fun syncLockedBootCountdown() {
+        val countdown = lockedBootCountdown ?: return
+        if (getSecurityState() != SecurityState.COUNTDOWN_WIPE || getWipeDeadline() <= 0L) {
+            countdown.clear()
+            return
+        }
+        countdown.record(getWipeRemainingMs(), live = getCountdownLive() == true, includeFrp = getConfig().includeFRPData)
     }
 
     /** Milliseconds remaining until a scheduled wipe fires, or 0 when none is pending. */
@@ -368,7 +403,7 @@ class SecurityStateRepository(
             enforcementStateStore.setStreak(0)
             val wipeDecided = isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
             if (!wipeDecided) {
-                enforcementStateStore.setSecurityState(SecurityState.ARMED_COMPLIANT)
+                setSecurityState(SecurityState.ARMED_COMPLIANT)
                 clearPendingAlarm()
             }
             violationTracker.reset()

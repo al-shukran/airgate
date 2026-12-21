@@ -19,17 +19,41 @@ package com.airgate.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.airgate.engine.LockedCountdown
 import com.airgate.service.WatchdogService
 
+/**
+ * Starts the watchdog at boot, at the first unlock and after an update. The
+ * receiver is direct-boot aware: after a restart, before the first unlock,
+ * only a running wipe countdown can be read (see [LockedCountdown]); the
+ * watchdog itself starts at the first unlock.
+ */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         // After an update too: the watchdog reads the config on start, so stored
         // state from an earlier version is migrated without waiting for the app
         // to be opened.
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_USER_UNLOCKED ||
-            intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
-        ) {
+        if (intent.action !in ACTIONS) return
+        if (LockedCountdown.isUserUnlocked(context)) {
             WatchdogService.startService(context)
+            return
         }
+        val pendingResult: PendingResult? = goAsync()
+        LockedCountdown.background(Runnable {
+            try {
+                LockedCountdown.run(context)
+            } finally {
+                pendingResult?.finish()
+            }
+        })
+    }
+
+    private companion object {
+        val ACTIONS = setOf(
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_USER_UNLOCKED,
+            Intent.ACTION_MY_PACKAGE_REPLACED
+        )
     }
 }
