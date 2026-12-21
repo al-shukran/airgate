@@ -4,9 +4,10 @@
 # dependency verification metadata or the buildSrc dependency lock is missing or
 # repeats a component, when a workflow runs sdkmanager itself instead of tools/install-sdk-packages.sh or boots an
 # emulator without verifying the packages first, or when the Robolectric jars are not test inputs.
-# Also fails when dependency verification is lowered from strict (property, start flag, build code, trusted
-# artifacts, ignored keys) or a dependency lock is missing, when CI can skip a change or has no gate job, when a job
-# holding release secrets does not wait for CI, and when no CodeQL job builds the Java/Kotlin code.
+# Also fails when dependency verification is lowered from strict (property, start flag, build code, init script,
+# metadata rewrite, trusted artifacts, ignored keys) or a dependency lock is missing, when CI can skip a change or has
+# no gate job, when a job holding release secrets does not wait for CI, and when no CodeQL job builds the Java/Kotlin
+# code.
 # Usage: tools/check-supply-chain.sh [repo-root]
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -114,16 +115,21 @@ for lock in buildSrc/gradle.lockfile app/gradle.lockfile settings-gradle.lockfil
 done
 
 # Gradle lowers dependency verification to lenient or off from a property, a start flag (--dependency-verification,
-# -F) or build code. Only strict is accepted wherever a mode is named; build code may not set the mode at all.
+# -F) or build code, and skips it from an init script (--init-script, -I) or a metadata rewrite
+# (--write-verification-metadata, -M), which accepts any checksum. Only strict is accepted wherever a mode is named;
+# build code may not set the mode at all. Every Gradle script, properties file and Makefile in the tree is read, so a
+# file applied, included or copied into the Gradle user home is read too.
 weak_modes() {
   local text
   text="$(cat)"
   { grep -oEi "dependency[.-]?verification(mode)?([[:space:]=]+[\"']?[^[:space:]\"')]*)?" <<<"$text" || true
-    grep -i gradle <<<"$text" | grep -oE "(^|[[:space:]\"'])-F([[:space:]=]+[\"']?[^[:space:]\"']*)?" || true
+    grep -E "gradlew|GRADLE|(^|[[:space:]/\"'])gradle([[:space:]\"']|$)" <<<"$text" |
+      grep -oE "(^|[[:space:]\"'])(-[FIM]|--init-script|--write-verification-metadata)([[:space:]=]+[\"']?[^[:space:]\"']*|[^[:space:]\"']*)" || true
   } | grep -Eiv "(verification|-F)[[:space:]=]+[\"']?strict$" || true
 }
-gradle_inputs=("$root"/gradle.properties "$root"/buildSrc/gradle.properties "$root"/gradle/wrapper/* "$root"/Makefile
-  "$root"/*.gradle.kts "$root"/app/*.gradle.kts "$root"/buildSrc/*.gradle.kts)
+gradle_inputs=("$root"/gradle/wrapper/*)
+while IFS= read -r -d '' src; do gradle_inputs+=("$src"); done < <(find "$root" -mindepth 1 \( -name '.?*' -o -name build -o -name node_modules \) -type d -prune -o \
+  -type f \( -name '*.gradle' -o -name '*.kts' -o -name '*.properties' -o -name '*.mk' -o -name Makefile \) -print0)
 while IFS= read -r src; do gradle_inputs+=("$src"); done < <(find "$root/buildSrc/src/main" -type f 2>/dev/null)
 for src in "${gradle_inputs[@]}" "${files[@]}"; do
   [[ -f "$src" ]] || continue
@@ -133,7 +139,7 @@ for src in "${gradle_inputs[@]}" "${files[@]}"; do
     *) text="$(cat "$src")" ;;
   esac
   if [[ -n "$(weak_modes <<<"$text")" ]]; then
-    echo "${src#"$root"/} sets a dependency verification mode other than strict"
+    echo "${src#"$root"/} lowers dependency verification (a mode other than strict, an init script or a metadata rewrite)"
     fail=1
   fi
 done

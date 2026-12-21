@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regression test for check-supply-chain.sh: the real tree passes, and each
 # weakened copy (tag-pinned action, missing wrapper checksum, missing
-# verification metadata, missing lock, verification lowered from strict, CI that
+# verification metadata, missing lock, verification lowered from strict or skipped, CI that
 # can skip a change, a release that does not wait for CI, no Kotlin CodeQL scan) fails.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -71,6 +71,14 @@ d="$(copy)"; echo 'org.gradle.dependency.verification=lenient' >>"$d/gradle.prop
 d="$(copy)"; sed -i.bak 's#^org.gradle.jvmargs=.*#& -Dorg.gradle.dependency.verification=off#' "$d/gradle.properties"; expect_fail "verification off in org.gradle.jvmargs" "$d"
 d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew --dependency-verification=off#' "$d/Makefile"; expect_fail "verification off in a Makefile flag" "$d"
 d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew -F lenient#' "$d/Makefile"; expect_fail "verification lowered by the -F flag" "$d"
+d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew -M sha256#' "$d/Makefile"; expect_fail "metadata rewrite (-M) in a Makefile flag" "$d"
+d="$(copy)"; sed -i.bak 's#run: make verify-release #run: make verify-release GRADLE="./gradlew --write-verification-metadata sha256" #' "$d/.github/workflows/release.yml"; expect_fail "metadata rewrite in a workflow flag" "$d"
+d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew --init-script gradle/ci.gradle#' "$d/Makefile"; expect_fail "init script in a Makefile flag" "$d"
+d="$(copy)"; mkdir -p "$d/tools"; echo 'allprojects { configurations.all { resolutionStrategy.disableDependencyVerification() } }' >"$d/tools/ci.init.gradle.kts"; expect_fail "verification disabled in a script outside the build files" "$d"
+d="$(copy)"; mkdir -p "$d/tools"; echo 'GRADLE += --dependency-verification=off' >"$d/tools/flags.mk"; expect_fail "verification off in an included Makefile" "$d"
+d="$(copy)"; mkdir -p "$d/tools"; echo 'org.gradle.dependency.verification=off' >"$d/tools/ci-gradle.properties"; expect_fail "verification off in a properties file outside the root" "$d"
+d="$(copy)"; printf '\ncheck-lock:\n\tgrep -Fq lockAllConfigurations app/build.gradle.kts\n' >>"$d/Makefile"
+"$check" "$d" >/dev/null || { echo "FAIL: grep -F on a Gradle build file was rejected"; exit 1; }; rm -rf "$d"
 d="$(copy)"; sed -i.bak 's#run: make verify-release #run: make verify-release GRADLE="./gradlew --dependency-verification=lenient" #' "$d/.github/workflows/release.yml"; expect_fail "verification lowered in a workflow flag" "$d"
 d="$(copy)"; yq -i '.env.GRADLE_OPTS = "-Dorg.gradle.dependency.verification=off"' "$d/.github/workflows/ci.yml"; expect_fail "verification off in workflow env" "$d"
 d="$(copy)"; echo 'gradle.startParameter.dependencyVerificationMode = org.gradle.api.artifacts.verification.DependencyVerificationMode.LENIENT' >>"$d/settings.gradle.kts"; expect_fail "verification mode set in build code" "$d"
