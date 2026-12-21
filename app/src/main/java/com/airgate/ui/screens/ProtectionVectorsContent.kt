@@ -136,7 +136,7 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Every wireless, wired, and software pathway into your device is locked down and continuously audited.",
+                    text = "Each layer below shows its current state.",
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

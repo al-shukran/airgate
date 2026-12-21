@@ -46,6 +46,7 @@ fun ThreatScoreHeroCard(
     streak: Int,
     wipeThreshold: Int,
     isViolated: Boolean,
+    isEnabled: Boolean,
     statusColor: Color,
     progressFraction: Float
 ) {
@@ -91,7 +92,11 @@ fun ThreatScoreHeroCard(
                     color = statusColor.copy(alpha = 0.15f)
                 ) {
                     Text(
-                        text = if (isViolated) "At Risk" else "All Clear",
+                        text = when {
+                            isViolated -> "At Risk"
+                            isEnabled -> "All Clear"
+                            else -> "Paused"
+                        },
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
@@ -115,10 +120,11 @@ fun ThreatScoreHeroCard(
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
-                text = if (isViolated)
-                    "Breach activity has accumulated threat weight. Review the active categories below."
-                else
-                    "No active threats. All protection vectors are within safe bounds.",
+                text = when {
+                    isViolated -> "Breach activity has accumulated threat weight. Review the active categories below."
+                    isEnabled -> "No active threats. All protection vectors are within safe bounds."
+                    else -> "No threat points are recorded. Protection is paused."
+                },
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

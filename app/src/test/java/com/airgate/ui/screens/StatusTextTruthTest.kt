@@ -93,10 +93,58 @@ class StatusTextTruthTest {
         composeRule.onNodeWithText("1 Layer Active").assertExists()
     }
 
-    private fun showWipeScreen(config: AppConfig) {
+    private fun showWipeScreen(config: AppConfig, ranLive: Boolean? = null) {
         val repository = repositoryWith(config)
+        ranLive?.let { repository.setWipeRanLive(it) }
         composeRule.setContent {
             SimulatedWipeScreen(repository = repository, onResetStreakRequested = {})
+        }
+    }
+
+    @Test
+    fun liveWipe_isNotRelabelledByTurningDryRunOn() {
+        showWipeScreen(AppConfig(dryRunMode = true), ranLive = true)
+
+        composeRule.onNodeWithText("LIVE WIPE MODE").assertIsDisplayed()
+        composeRule.onNodeWithText("FACTORY RESET PENDING").assertExists()
+        composeRule.onNodeWithText("SIMULATED WIPE").assertDoesNotExist()
+    }
+
+    @Test
+    fun simulatedWipe_isNotRelabelledByTurningDryRunOff() {
+        showWipeScreen(AppConfig(dryRunMode = false), ranLive = false)
+
+        composeRule.onNodeWithText("DRY-RUN SIMULATION MODE").assertIsDisplayed()
+        composeRule.onNodeWithText("LIVE WIPE MODE").assertDoesNotExist()
+    }
+
+    @Test
+    fun pausedBreaches_doesNotClaimSafe() {
+        showBreaches(AppConfig(isEnabled = false))
+
+        composeRule.onNodeWithText("Paused").assertExists()
+        composeRule.onNodeWithText("No threat points are recorded. Protection is paused.").assertExists()
+        composeRule.onNodeWithText("All Clear").assertDoesNotExist()
+    }
+
+    @Test
+    fun enabledBreaches_saysAllClear() {
+        showBreaches(AppConfig(isEnabled = true))
+
+        composeRule.onNodeWithText("All Clear").assertExists()
+    }
+
+    @Test
+    fun guideHero_claimsNoBlanketLockdown() {
+        showGuide(AppConfig(isEnabled = false))
+
+        composeRule.onNodeWithText("locked down", substring = true).assertDoesNotExist()
+    }
+
+    private fun showBreaches(config: AppConfig) {
+        val repository = repositoryWith(config)
+        composeRule.setContent {
+            BreachDetailsScreen(repository = repository, onBack = {}, onNavigateToViolationGuide = {})
         }
     }
 

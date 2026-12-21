@@ -92,6 +92,7 @@ fun BreachDetailsScreen(
                 streak = streak,
                 wipeThreshold = config.wipeThreshold,
                 isViolated = isViolated,
+                isEnabled = config.isEnabled,
                 statusColor = statusColor,
                 progressFraction = progressFraction
             )

@@ -390,8 +390,10 @@ class ThreatEngine(
 
     /** Executes the wipe and records its outcome; the caller holds [wipeTransitionLock]. */
     private fun runWipe(config: AppConfig, lostExactAlarm: Boolean, retry: Boolean) {
-        when (wipeController.executeWipe(config)) {
+        when (val result = wipeController.executeWipe(config)) {
             WipeResult.ACCEPTED, WipeResult.SIMULATED -> {
+                // Before the state change: the wipe screen reads it once WIPING shows.
+                repository.setWipeRanLive(result == WipeResult.ACCEPTED)
                 repository.setSecurityState(SecurityState.WIPING)
                 repository.setWipeRetryPending(false)
                 if (lostExactAlarm) {
@@ -402,7 +404,11 @@ class ThreatEngine(
                 } else {
                     raisePendingAlarm(
                         category = WIPE_ALARM_CATEGORY,
-                        description = "The device wipe executed. Production protocol would erase all data."
+                        description = if (result == WipeResult.SIMULATED) {
+                            "A simulated wipe ran. No data was erased."
+                        } else {
+                            "The system accepted the factory reset. This device is being erased."
+                        }
                     )
                 }
             }
