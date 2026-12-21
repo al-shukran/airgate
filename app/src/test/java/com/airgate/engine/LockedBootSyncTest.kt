@@ -15,6 +15,7 @@
  */package com.airgate.engine
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.JvmPrefsCrypto
@@ -153,6 +154,58 @@ class LockedBootSyncTest {
         engine().reconcilePendingWipe()
 
         assertEquals(90_000L, countdown.pending()?.remainingMs)
+    }
+
+    /** The app process dies right after a write of the security state reaches the file. */
+    private class DiesAfterStateWrite(private val inner: SharedPreferences) : SharedPreferences by inner {
+        var armed = false
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by inner.edit() {
+            private val editor = inner.edit()
+            private var writesState = false
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                if (key == "security_state") writesState = true
+                editor.putString(key, value)
+                return this
+            }
+
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor { editor.putLong(key, value); return this }
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor { editor.putInt(key, value); return this }
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor { editor.putBoolean(key, value); return this }
+            override fun remove(key: String?): SharedPreferences.Editor { editor.remove(key); return this }
+
+            override fun commit(): Boolean {
+                val written = editor.commit()
+                if (armed && writesState) throw ProcessDeath()
+                return written
+            }
+
+            override fun apply() {
+                commit()
+            }
+        }
+    }
+
+    private class ProcessDeath : RuntimeException()
+
+    @Test
+    fun aRestartRightAfterTheDisarmIsStored_leavesNoRecordThatCanWipe() {
+        engine().executeWipeState()
+        val dying = DiesAfterStateWrite(prefs)
+        repository = SecurityStateRepository(
+            dying, crypto,
+            bootCountProvider = { 1 },
+            elapsedRealtimeProvider = { elapsed },
+            lockedBootCountdown = countdown
+        )
+        dying.armed = true
+
+        runCatching { engine().cancelPendingWipe() }
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository(withRecord = false).getSecurityState())
+        elapsed += 300_000L
+        assertNull("a stored disarm must leave no countdown record for the locked boot", countdown.pending())
     }
 
     @Test

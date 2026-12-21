@@ -310,6 +310,10 @@ class SecurityStateRepository(
     fun getSecurityState(): SecurityState = enforcementStateStore.getSecurityState()
 
     fun setSecurityState(state: SecurityState) {
+        // Leaving the countdown drops the device-protected record before the
+        // state is stored: a restart between the two writes then leaves no
+        // record that could run a wipe after a disarm.
+        if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
         enforcementStateStore.setSecurityState(state)
         syncLockedBootCountdown()
     }
