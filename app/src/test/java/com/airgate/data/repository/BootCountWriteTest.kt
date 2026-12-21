@@ -83,4 +83,28 @@ class BootCountWriteTest {
 
         assertEquals(570_000L, repository().getWipeRemainingMs())
     }
+
+    private val lockedPrefs = InMemorySharedPreferences()
+    private var bootId = "boot-a"
+
+    private fun lockedCountdown() = LockedBootCountdown(lockedPrefs, { boot }, { elapsed }) { bootId }
+
+    @Test
+    fun `a boot count written within one boot does not end the locked-boot countdown early`() {
+        lockedCountdown().record(600_000L, live = true, includeFrp = false)
+        elapsed += 1_000L
+        boot += 1
+
+        assertEquals(599_000L, lockedCountdown().pending()?.remainingMs)
+    }
+
+    @Test
+    fun `the locked-boot countdown counts a reboot its boot id shows, though the new boot is up longer`() {
+        elapsed = 10_000L
+        lockedCountdown().record(600_000L, live = true, includeFrp = false)
+        bootId = "boot-b"
+        elapsed = 30_000L
+
+        assertEquals(570_000L, lockedCountdown().pending()?.remainingMs)
+    }
 }

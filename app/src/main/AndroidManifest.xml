@@ -83,10 +83,14 @@
             </intent-filter>
         </receiver>
 
+        <!-- Direct-boot aware, with GraceWipeReceiver only: they run a wipe countdown
+             before the first unlock after a restart, from device-protected storage. -->
         <receiver
             android:name=".receiver.BootReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -95,6 +99,7 @@
 
         <receiver
             android:name=".receiver.GraceWipeReceiver"
+            android:directBootAware="true"
             android:exported="false" />
 
         <receiver
