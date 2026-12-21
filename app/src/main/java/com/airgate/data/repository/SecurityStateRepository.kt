@@ -58,7 +58,7 @@ class SecurityStateRepository(
     private val exactAlarmAllowedProvider: () -> Boolean = { true },
     private val bootCountProvider: () -> Int? = { null },
     private val bootIdProvider: () -> String? = { null },
-    private val pinKeyAvailable: () -> Boolean = PinManager::isPinKeyAvailable,
+    private val pinKeyAvailable: () -> Boolean = PinManager::pinKeyExists,
     private val lockedBootCountdown: LockedBootCountdown? = null,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
@@ -195,6 +195,15 @@ class SecurityStateRepository(
 
     fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()
 
+    /**
+     * Called once per audit tick: true when the Keystore failed in each of the
+     * last [ProtectedPrefsStore.OPERATIONAL_FAILURE_TICKS] ticks.
+     */
+    fun consumeKeystoreOutage(): Boolean = ProtectedPrefsStore.consumeOperationalFailureStreak()
+
+    /** True while a Keystore failure is recorded that no audit tick has counted yet. */
+    fun isKeystoreFailurePending(): Boolean = ProtectedPrefsStore.isOperationalFailurePending()
+
     // --- PIN credentials & lockout ---
 
     fun isPinSet(): Boolean = pinStore.isPinSet()
@@ -214,10 +223,26 @@ class SecurityStateRepository(
      * The stored PIN record when it can be verified: readable, and for a
      * keystore-keyed record ([PinManager.KEYED_ALGORITHM]) its keystore key
      * still exists. A keyed record whose key is gone is unreadable, never a
-     * wrong PIN, so it cannot feed the lockout.
+     * wrong PIN, so it cannot feed the lockout. A key that is gone also latches
+     * tamper at this read, so a PIN set again before the next audit tick
+     * cannot hide the loss; a keystore that cannot answer is recorded as an
+     * operational failure instead.
      */
-    fun usablePinData(): PinData? =
-        getPinData()?.takeIf { it.algorithm != PinManager.KEYED_ALGORITHM || pinKeyAvailable() }
+    fun usablePinData(): PinData? {
+        val data = getPinData() ?: return null
+        if (data.algorithm != PinManager.KEYED_ALGORITHM) return data
+        val keyPresent = try {
+            pinKeyAvailable()
+        } catch (e: Exception) {
+            ProtectedPrefsStore.markOperationalFailure()
+            return null
+        }
+        if (!keyPresent) {
+            ProtectedPrefsStore.markTampered()
+            return null
+        }
+        return data
+    }
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
@@ -321,13 +346,16 @@ class SecurityStateRepository(
 
     fun getSecurityState(): SecurityState = enforcementStateStore.getSecurityState()
 
-    fun setSecurityState(state: SecurityState) {
+    /** Stores [state]; true when it is stored. */
+    fun setSecurityState(state: SecurityState): Boolean {
         // Leaving the countdown drops the device-protected record before the
         // state is stored: a restart between the two writes then leaves no
-        // record that could run a wipe after a disarm.
+        // record that could run a wipe after a disarm. A failed write keeps the
+        // stored countdown, and the sync below records it again.
         if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
-        enforcementStateStore.setSecurityState(state)
+        val stored = enforcementStateStore.setSecurityState(state)
         syncLockedBootCountdown()
+        return stored
     }
 
     /**
@@ -338,10 +366,12 @@ class SecurityStateRepository(
      */
     fun getWipeDeadline(): Long = enforcementStateStore.getWipeDeadline()
 
-    fun setWipeDeadline(deadline: Long) {
+    /** Stores [deadline] (0: none); true when it is stored. */
+    fun setWipeDeadline(deadline: Long): Boolean {
         if (deadline > 0L) clock.persistNow()
-        enforcementStateStore.setWipeDeadline(deadline)
+        val stored = enforcementStateStore.setWipeDeadline(deadline)
         syncLockedBootCountdown()
+        return stored
     }
 
     /**

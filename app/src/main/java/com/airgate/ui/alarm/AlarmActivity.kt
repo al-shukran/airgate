@@ -28,6 +28,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -143,9 +144,18 @@ class AlarmActivity : ComponentActivity() {
                                 threatEngine.cancelPendingWipe()
                             }
                             scope.launch {
-                                disarmed.await()
-                                stopAlarmAudioAndVibration()
-                                finish()
+                                if (disarmed.await()) {
+                                    stopAlarmAudioAndVibration()
+                                    finish()
+                                } else {
+                                    // The disarm was not stored: the countdown runs on.
+                                    disarmVerified = false
+                                    Toast.makeText(
+                                        this@AlarmActivity,
+                                        ThreatEngine.CANCEL_NOT_SAVED_MESSAGE,
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             }
                         }
                     )

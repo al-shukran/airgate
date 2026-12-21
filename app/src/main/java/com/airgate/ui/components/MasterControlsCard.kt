@@ -163,14 +163,16 @@ fun MasterControlsCard(
                 }
                 // The preset only enforces strict limits; the owner's own
                 // choices for Dry Run and Device Protection Bypassed alarms
-                // are never touched.
+                // are never touched, in either direction. Off puts the
+                // preset's limits back to their defaults and keeps every
+                // other setting.
                 val newConfig = if (on) {
                     AppConfig.aggressivePreset().copy(
                         dryRunMode = config.dryRunMode,
                         deviceProtectionAlarmEnabled = config.deviceProtectionAlarmEnabled
                     )
                 } else {
-                    AppConfig(isEnabled = config.isEnabled)
+                    config.withoutPreset()
                 }
                 onConfigChange(newConfig)
                 // The preset enables the watchdog; keep the safety-net

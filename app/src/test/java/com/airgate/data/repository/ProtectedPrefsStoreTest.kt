@@ -344,14 +344,15 @@ class ProtectedPrefsStoreTest {
     // --- Keystore-unavailable / encryption failure: fail closed, never plaintext ---
 
     @Test
-    fun keystoreUnavailable_protectString_throws_andLatchesTamperFlag() {
+    fun keystoreUnavailable_protectString_throws_andRecordsAKeystoreFailure() {
         val fallback = storeWithFallback()
 
         val ex = assertThrows(IllegalStateException::class.java) {
             fallback.protectString("k", "PLAIN")
         }
         assertTrue("the refusal must be explicit", ex.message!!.contains("plaintext"))
-        assertTrue("a refused write must set the tamper flag", fallback.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", fallback.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -363,36 +364,39 @@ class ProtectedPrefsStoreTest {
     }
 
     @Test
-    fun keystoreUnavailable_protectedPutString_refusesToPersist_andLatchesTamperFlag() {
+    fun keystoreUnavailable_protectedPutString_refusesToPersist_andRecordsAKeystoreFailure() {
         val fallback = storeWithFallback()
 
         val result = fallback.protectedPutString("k", "PLAIN")
 
         assertFalse("a refused write must return false", result)
         assertNull("a refused write must never persist the value", prefs.getString("k", null))
-        assertTrue("a refused write must set the tamper flag", fallback.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", fallback.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun keystoreUnavailable_protectedPutInt_refusesToPersist_andLatchesTamperFlag() {
+    fun keystoreUnavailable_protectedPutInt_refusesToPersist_andRecordsAKeystoreFailure() {
         val fallback = storeWithFallback()
 
         val result = fallback.protectedPutInt("k", 7)
 
         assertFalse("a refused write must return false", result)
         assertNull("a refused write must never persist an int as plaintext", prefs.getString("k", null))
-        assertTrue(fallback.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", fallback.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun keystoreUnavailable_protectedPutBoolean_refusesToPersist_andLatchesTamperFlag() {
+    fun keystoreUnavailable_protectedPutBoolean_refusesToPersist_andRecordsAKeystoreFailure() {
         val fallback = storeWithFallback()
 
         val result = fallback.protectedPutBoolean("k", true)
 
         assertFalse("a refused write must return false", result)
         assertNull("a refused write must never persist a boolean as plaintext", prefs.getString("k", null))
-        assertTrue(fallback.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", fallback.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -420,7 +424,8 @@ class ProtectedPrefsStoreTest {
 
         flaky.protectedPutString("k", "SECRET")
         assertNull("the first write must refuse while crypto is unavailable", prefs.getString("k", null))
-        assertTrue("a refused write must set the tamper flag", flaky.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", flaky.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
 
         flaky.protectedPutString("k", "SECRET")
         val stored = prefs.getString("k", null)
@@ -457,32 +462,35 @@ class ProtectedPrefsStoreTest {
 
         assertEquals("each access must re-attempt rather than cache the failure", 2, calls)
         assertNull("every refused write must leave nothing persisted", prefs.getString("k", null))
-        assertTrue("the refused writes must latch the tamper flag", store.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", store.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
         assertFalse("the tamper flag is a latched boolean, not a counter", store.consumeTamperFlag())
     }
 
     @Test
-    fun encryptFailure_protectString_throws_andLatchesTamperFlag() {
+    fun encryptFailure_protectString_throws_andRecordsAKeystoreFailure() {
         val failing = ProtectedPrefsStore(MockSharedPreferences(), EncryptThrowingPrefsCrypto())
 
         assertThrows(IllegalStateException::class.java) {
             failing.protectString("k", "SECRET")
         }
-        assertTrue(failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun hmacFailure_protectString_throws_andLatchesTamperFlag() {
+    fun hmacFailure_protectString_throws_andRecordsAKeystoreFailure() {
         val failing = ProtectedPrefsStore(MockSharedPreferences(), HmacThrowingPrefsCrypto())
 
         assertThrows(IllegalStateException::class.java) {
             failing.protectString("k", "SECRET")
         }
-        assertTrue(failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun encryptFailure_protectedPutString_refusesToPersist_andLatchesTamperFlag() {
+    fun encryptFailure_protectedPutString_refusesToPersist_andRecordsAKeystoreFailure() {
         val prefsF = MockSharedPreferences()
         val failing = ProtectedPrefsStore(prefsF, EncryptThrowingPrefsCrypto())
 
@@ -490,11 +498,12 @@ class ProtectedPrefsStoreTest {
 
         assertFalse("an encrypt failure must return false", result)
         assertNull("an encrypt failure must never fall back to plaintext", prefsF.getString("k", null))
-        assertTrue("an encrypt failure must set the tamper flag", failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun hmacFailure_protectedPutString_refusesToPersist_andLatchesTamperFlag() {
+    fun hmacFailure_protectedPutString_refusesToPersist_andRecordsAKeystoreFailure() {
         val prefsF = MockSharedPreferences()
         val failing = ProtectedPrefsStore(prefsF, HmacThrowingPrefsCrypto())
 
@@ -502,11 +511,12 @@ class ProtectedPrefsStoreTest {
 
         assertFalse("an hmac failure must return false", result)
         assertNull("an hmac failure must never fall back to plaintext", prefsF.getString("k", null))
-        assertTrue("an hmac failure must set the tamper flag", failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun decryptFailure_unprotectString_failsClosed_andLatchesTamperFlag() {
+    fun decryptFailure_unprotectString_failsClosed_andRecordsAKeystoreFailure() {
         // A stored blob that throws while decrypting must fail closed to the
         // default and latch the tamper flag, never surface partial/plaintext.
         val healthy = ProtectedPrefsStore(MockSharedPreferences(), JvmPrefsCrypto())
@@ -514,7 +524,8 @@ class ProtectedPrefsStoreTest {
         val failing = ProtectedPrefsStore(MockSharedPreferences(), EncryptThrowingPrefsCrypto())
 
         assertEquals("DEFAULT", failing.unprotectString("k", blob, "DEFAULT"))
-        assertTrue(failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     // --- protectedPutAll (atomic batch commit) ---
@@ -545,7 +556,8 @@ class ProtectedPrefsStoreTest {
         assertFalse("a refused batch must return false", result)
         assertNull("no entry may persist when the batch is refused", prefs.getString("k1", null))
         assertNull("no entry may persist when the batch is refused", prefs.getString("k2", null))
-        assertTrue(fallback.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", fallback.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -573,7 +585,8 @@ class ProtectedPrefsStoreTest {
         assertNull("the entry protected before the failure must not be persisted", prefsF.getString("k1", null))
         assertNull("the failed entry must not be persisted", prefsF.getString("k2", null))
         assertNull("the entry after the failure must not be persisted", prefsF.getString("k3", null))
-        assertTrue("a refused batch must latch the tamper flag", failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -586,11 +599,12 @@ class ProtectedPrefsStoreTest {
         assertFalse("an hmac failure must refuse the whole batch", result)
         assertNull(prefsF.getString("k1", null))
         assertNull(prefsF.getString("k2", null))
-        assertTrue(failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
-    fun protectedPutAll_commitFailure_returnsFalse_andLatchesTamperFlag() {
+    fun protectedPutAll_commitFailure_returnsFalse_andRecordsAnOperationalFailure() {
         // A prefs whose commit() fails at the disk layer: encryption succeeded
         // for every entry, but the atomic commit reports failure. The batch must
         // report false (the caller must not treat it as persisted) and latch the
@@ -601,7 +615,8 @@ class ProtectedPrefsStoreTest {
         val result = failing.protectedPutAll(listOf("k1" to "V1"))
 
         assertFalse("a failed commit must return false", result)
-        assertTrue("a failed commit must latch the tamper flag", failing.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", failing.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -612,7 +627,8 @@ class ProtectedPrefsStoreTest {
         prefs.edit().putString("k", "enc:AAAA:BBBB:CCCC").commit()
 
         assertEquals("DEFAULT", fallback.protectedGetString("k", "DEFAULT"))
-        assertTrue("an unverifiable blob must set the tamper flag", fallback.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", fallback.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test

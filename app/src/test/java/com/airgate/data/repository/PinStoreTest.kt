@@ -281,7 +281,8 @@ class PinStoreTest {
         assertFalse(result)
         assertNull("a refused save must never persist the credential", prefs.getString("pin_record", null))
         assertFalse(pinStore.isPinSet())
-        assertTrue("a refused write must latch the tamper flag", noCryptoStore.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", noCryptoStore.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -298,7 +299,8 @@ class PinStoreTest {
 
         assertFalse("a failed commit must report failure", result)
         assertFalse("a failed commit must not persist the record", failingStore.isPinSet())
-        assertTrue("a failed commit must latch the tamper flag", protectedStore.consumeTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", protectedStore.consumeTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     // --- getPinData: record reading and fail-closed parsing ---

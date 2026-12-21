@@ -20,6 +20,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.repository.LockedBootCountdown
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
@@ -62,7 +63,18 @@ class LockedBootSyncTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val prefs = InMemorySharedPreferences()
     private val lockedPrefs = InMemorySharedPreferences()
-    private val crypto = JvmPrefsCrypto()
+    /** Fails, like a Keystore error, to encrypt the security state while [failState] is set. */
+    private class StateWriteFails(private val d: PrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by d {
+        var failState = false
+        override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
+            if (failState && String(aad, Charsets.UTF_8) == "security_state") {
+                throw java.security.ProviderException("Keystore operation failed")
+            }
+            return d.encrypt(data, aad)
+        }
+    }
+
+    private val crypto = StateWriteFails()
     private var elapsed = 1_000_000L
     private val countdown get() = LockedBootCountdown(lockedPrefs, { 1 }, { elapsed })
     private lateinit var repository: SecurityStateRepository
@@ -99,6 +111,7 @@ class LockedBootSyncTest {
     @After
     fun clearTamperLatch() {
         ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
     }
 
     private fun arm(dryRun: Boolean, includeFrp: Boolean = false) {
@@ -131,6 +144,22 @@ class LockedBootSyncTest {
         engine().cancelPendingWipe()
 
         assertNull(countdown.pending())
+    }
+
+    @Test
+    fun aDisarmThatWasNotStored_keepsTheRecord() {
+        engine().executeWipeState()
+        crypto.failState = true
+
+        assertEquals(false, engine().cancelPendingWipe())
+
+        crypto.failState = false
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(
+            "a countdown still stored keeps running before the first unlock",
+            LockedBootCountdown.Pending(120_000L, live = true, includeFrp = false),
+            countdown.pending()
+        )
     }
 
     @Test

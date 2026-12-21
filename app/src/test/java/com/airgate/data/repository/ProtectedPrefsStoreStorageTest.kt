@@ -433,7 +433,8 @@ class ProtectedPrefsStoreStorageTest {
         repository.setSecurityState(SecurityState.WIPING)
 
         assertNull("a failed write must never persist plaintext", prefs.getString("security_state", null))
-        assertTrue("a failed write must latch the tamper flag", repository.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", repository.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -445,7 +446,8 @@ class ProtectedPrefsStoreStorageTest {
 
         assertNull("a failed PIN write must never persist the hash in plaintext", prefs.getString("pin_hash", null))
         assertNull("a failed PIN write must never persist the salt in plaintext", prefs.getString("pin_salt", null))
-        assertTrue("a failed PIN write must latch the tamper flag", repository.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", repository.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
         assertFalse("with nothing persisted the PIN cannot be usable", repository.isPinUsable())
     }
 
@@ -464,7 +466,8 @@ class ProtectedPrefsStoreStorageTest {
         broken.setSecurityState(SecurityState.WIPING)
 
         assertEquals("the prior encrypted value must survive the refused write", before, prefs.getString("security_state", null))
-        assertTrue("the refused write must latch the tamper flag", broken.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
 
         val reloaded = SecurityStateRepository(prefs)
         assertEquals(

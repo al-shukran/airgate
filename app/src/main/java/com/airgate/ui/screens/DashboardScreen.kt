@@ -317,20 +317,25 @@ fun DashboardScreen(
                         onVerified = {
                             showAcknowledgeAlarmPinDialog = false
                             val acknowledged = SecurityStateRepository.writeAsync {
-                                if (cancelsWipe) {
+                                val saved = if (cancelsWipe) {
                                     // Cancelling a pending wipe requires the owner's PIN;
                                     // merely acknowledging never stops a scheduled wipe.
                                     threatEngine.cancelPendingWipe()
                                 } else {
                                     repository.clearPendingAlarm()
+                                    true
                                 }
-                                repository.getSecurityState()
+                                saved to repository.getSecurityState()
                             }
-                            pendingAlarm = null
                             coroutineScope.launch {
-                                securityState = acknowledged.await()
+                                val (saved, state) = acknowledged.await()
+                                securityState = state
+                                // A disarm that was not stored keeps its banner.
+                                if (saved) pendingAlarm = null
                                 snackbarHostState.showSnackbar(
-                                    message = if (cancelsWipe)
+                                    message = if (!saved)
+                                        ThreatEngine.CANCEL_NOT_SAVED_MESSAGE
+                                    else if (cancelsWipe)
                                         "Pending wipe cancelled and alarm acknowledged."
                                     else
                                         "Alarm acknowledged.",

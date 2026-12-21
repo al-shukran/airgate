@@ -788,7 +788,8 @@ class SecurityStateRepositoryTest {
         val stored = prefs.getString("security_state", null)
         assertNotNull(stored)
         assertTrue("the prior encrypted value must survive the refused write", stored!!.startsWith("enc:"))
-        assertTrue("the refused write must latch the tamper flag", broken.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
         assertEquals("the in-memory view advances for the current process", SecurityState.WIPING, broken.getSecurityState())
 
         val reloaded = SecurityStateRepository(prefs, JvmPrefsCrypto())
@@ -809,7 +810,8 @@ class SecurityStateRepositoryTest {
         broken.setStreak(5)
 
         assertEquals("the in-memory streak advances for the current process", 5, broken.getStreak())
-        assertTrue(broken.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
 
         val reloaded = SecurityStateRepository(prefs, JvmPrefsCrypto())
         assertEquals("the refused streak write must not reach disk", 3, reloaded.getStreak())
@@ -851,7 +853,8 @@ class SecurityStateRepositoryTest {
 
         assertFalse("with nothing persisted the PIN cannot be set", broken.isPinSet())
         assertFalse(broken.isPinUsable())
-        assertTrue("the refused PIN write must latch the tamper flag", broken.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test
@@ -898,7 +901,8 @@ class SecurityStateRepositoryTest {
             byteArrayOf(1, 2, 3).toList(),
             repository.getPinData()?.hash?.toList()
         )
-        assertTrue("the refused save must latch the tamper flag", broken.consumeStateTamperFlag())
+        assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
+        assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
     }
 
     @Test

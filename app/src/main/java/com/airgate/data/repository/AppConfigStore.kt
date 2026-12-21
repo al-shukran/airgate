@@ -111,8 +111,11 @@ internal class AppConfigStore(
         // concurrent save would pair the saved config with the older values.
         synchronized(markerLock) {
             val raw = rawConfig()
+            val failures = ProtectedPrefsStore.operationalFailures()
             val config = buildConfig(repair) ?: return null
-            configCache = CachedConfig(config, raw)
+            // A config read while the Keystore failed holds fallbacks, not the
+            // stored values: it is not kept, so the next read reads them again.
+            if (ProtectedPrefsStore.operationalFailures() == failures) configCache = CachedConfig(config, raw)
             return config
         }
     }

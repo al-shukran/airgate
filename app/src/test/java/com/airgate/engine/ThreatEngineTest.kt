@@ -1410,9 +1410,10 @@ class ThreatEngineTest {
     }
 
     @Test
-    fun `reconcilePendingWipe is a no-op when no wipe deadline was recorded`() {
-        // A legacy countdown (pre-persistence) has no recorded deadline; its own
-        // pending alarm governs, and reconciling must not invent a new one.
+    fun `reconcilePendingWipe starts a full grace window again when no wipe deadline can be read`() {
+        // A countdown whose deadline write failed (or one from before the
+        // deadline was stored) would otherwise never end after a restart. It
+        // gets a full grace window again, never an immediate wipe.
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60), armedPinVerified = true)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         assertEquals(0L, repository.getWipeDeadline())
@@ -1421,7 +1422,8 @@ class ThreatEngineTest {
 
         engine.reconcilePendingWipe()
 
-        assertTrue(scheduler.scheduleDelays.isEmpty())
+        assertEquals(listOf(60_000L), scheduler.scheduleDelays)
+        assertTrue(repository.getWipeDeadline() > 0L)
         assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
     }
 
