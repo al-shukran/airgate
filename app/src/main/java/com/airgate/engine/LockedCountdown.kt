@@ -1,0 +1,71 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */package com.airgate.engine
+
+import android.content.Context
+import android.os.UserManager
+import com.airgate.data.repository.LockedBootCountdown
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.WipeResult
+import com.airgate.policy.WipeController
+
+/**
+ * Runs a wipe countdown after a restart while the phone is still locked
+ * (before the first unlock), from the record in [LockedBootCountdown]. Nothing
+ * else Airgate stores can be read then, so the detectors, the audit and the
+ * alarm screens start at the first unlock; only the countdown keeps running.
+ *
+ *  - Time left: the exact alarm is set again for that time only. If it cannot
+ *    be set, the first unlock reconciles the countdown and fails closed there.
+ *  - Deadline passed, real countdown: the wipe runs. A refused wipe (the Device
+ *    Owner may not answer before the first unlock) is tried again every
+ *    [RETRY_MS] while the phone stays locked, and the first unlock runs it again.
+ *  - Deadline passed, simulated countdown: nothing runs now; the first unlock
+ *    records the simulated wipe.
+ */
+internal object LockedCountdown {
+    const val RETRY_MS = 30_000L
+
+    /** Name of the background thread that runs the locked countdown. */
+    const val THREAD_NAME = "locked-countdown"
+
+    /** Runs [task] off the main thread (the wipe is a binder call); replaced by tests. */
+    internal var background: (Runnable) -> Unit = { Thread(it, THREAD_NAME).start() }
+
+    /** Builds the wipe the locked path runs; replaced by tests. */
+    internal var wipeFactory: (Context) -> (AppConfig) -> WipeResult = { context ->
+        { config -> DhizukuManager(context).use { WipeController(context, it).executeWipe(config) } }
+    }
+
+    fun isUserUnlocked(context: Context): Boolean =
+        context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+
+    fun run(context: Context) {
+        val appContext = context.applicationContext
+        run(LockedBootCountdown(appContext), GraceWipeScheduler(appContext), wipeFactory(appContext))
+    }
+
+    fun run(countdown: LockedBootCountdown, scheduler: GraceWipeScheduler, wipe: (AppConfig) -> WipeResult) {
+        val pending = countdown.pending() ?: return
+        if (pending.remainingMs > 0L) {
+            scheduler.scheduleDelay(pending.remainingMs)
+            return
+        }
+        if (!pending.live) return
+        val result = wipe(AppConfig(dryRunMode = false, includeFRPData = pending.includeFrp))
+        if (result != WipeResult.ACCEPTED) scheduler.scheduleDelay(RETRY_MS)
+    }
+}

@@ -47,6 +47,18 @@ class PlatformLimitsDocTest {
     }
 
     @Test
+    fun `SECURITY md states what runs before the first unlock after a restart`() {
+        assertTrue(limits.contains("Before the first unlock after a restart, only a running countdown runs"))
+        assertTrue(limits.contains("learns whether a countdown runs, its mode and when it ends"))
+        assertTrue(limits.contains("A countdown can be cancelled only after unlocking"))
+    }
+
+    @Test
+    fun `the user guide says how to cancel a countdown after a restart`() {
+        assertTrue(doc("user-guide.md").contains("unlock the phone and disarm with your Armed PIN before the deadline"))
+    }
+
+    @Test
     fun `the user guide points to the limits`() {
         assertTrue(doc("user-guide.md").contains("what a stopped app cannot report, is listed under \"Design limits\" in `SECURITY.md`"))
     }
