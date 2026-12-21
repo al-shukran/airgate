@@ -4,6 +4,10 @@
 # dependency verification metadata or the buildSrc dependency lock is missing or
 # repeats a component, when a workflow runs sdkmanager itself instead of tools/install-sdk-packages.sh or boots an
 # emulator without verifying the packages first, or when the Robolectric jars are not test inputs.
+# Also fails when dependency verification is lowered from strict (property, start flag, build code, init script,
+# metadata rewrite, trusted artifacts, ignored keys) or a dependency lock is missing, when CI can skip a change or has
+# no gate job, when a job holding release secrets does not wait for CI, and when no CodeQL job builds the Java/Kotlin
+# code.
 # Usage: tools/check-supply-chain.sh [repo-root]
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -98,8 +102,82 @@ if [[ -f "$meta" ]] && grep -o '<component [^>]*>' "$meta" | sort | uniq -d | gr
   fail=1
 fi
 
-if ! [[ -f "$root/buildSrc/gradle.lockfile" ]]; then
-  echo "buildSrc/gradle.lockfile is missing"
+if [[ -f "$meta" ]] && grep -Eq '<(trusted-artifacts|ignored-keys)' "$meta"; then
+  echo "gradle/verification-metadata.xml trusts artifacts or ignores keys without checking them"
+  fail=1
+fi
+
+for lock in buildSrc/gradle.lockfile app/gradle.lockfile settings-gradle.lockfile; do
+  if ! [[ -f "$root/$lock" ]]; then
+    echo "$lock is missing"
+    fail=1
+  fi
+done
+
+# Gradle lowers dependency verification to lenient or off from a property, a start flag (--dependency-verification,
+# -F) or build code, and skips it from an init script (--init-script, -I) or a metadata rewrite
+# (--write-verification-metadata, -M), which accepts any checksum. Only strict is accepted wherever a mode is named;
+# build code may not set the mode at all. Every Gradle script, properties file and Makefile in the tree is read, so a
+# file applied, included or copied into the Gradle user home is read too.
+weak_modes() {
+  local text
+  text="$(cat)"
+  { grep -oEi "dependency[.-]?verification(mode)?([[:space:]=]+[\"']?[^[:space:]\"')]*)?" <<<"$text" || true
+    grep -E "gradlew|GRADLE|(^|[[:space:]/\"'])gradle([[:space:]\"']|$)" <<<"$text" |
+      grep -oE "(^|[[:space:]\"'])(-[FIM]|--init-script|--write-verification-metadata)([[:space:]=]+[\"']?[^[:space:]\"']*|[^[:space:]\"']*)" || true
+  } | grep -Eiv "(verification|-F)[[:space:]=]+[\"']?strict$" || true
+}
+gradle_inputs=("$root"/gradle/wrapper/*)
+while IFS= read -r -d '' src; do gradle_inputs+=("$src"); done < <(find "$root" -mindepth 1 \( -name '.?*' -o -name build -o -name node_modules \) -type d -prune -o \
+  -type f \( -name '*.gradle' -o -name '*.kts' -o -name '*.properties' -o -name '*.mk' -o -name Makefile \) -print0)
+while IFS= read -r src; do gradle_inputs+=("$src"); done < <(find "$root/buildSrc/src/main" -type f 2>/dev/null)
+for src in "${gradle_inputs[@]}" "${files[@]}"; do
+  [[ -f "$src" ]] || continue
+  case "$src" in
+    *.yml | *.yaml) text="$(yq '.. | select(tag == "!!str")' "$src")" || { echo "cannot parse ${src#"$root"/} with yq"; fail=1; continue; } ;;
+    *.jar) continue ;;
+    *) text="$(cat "$src")" ;;
+  esac
+  if [[ -n "$(weak_modes <<<"$text")" ]]; then
+    echo "${src#"$root"/} lowers dependency verification (a mode other than strict, an init script or a metadata rewrite)"
+    fail=1
+  fi
+done
+
+# CI must run on every change, so its gate job always reports, and the gate must wait for every other job.
+ci="$root/.github/workflows/ci.yml"
+if [[ "$(yq '(.on | has("pull_request")) and (.on | has("workflow_call")) and
+  ([.on[] | select(tag == "!!map") | (has("paths") or has("paths-ignore"))] | any | not) and
+  (.jobs."ci-ok".if == "always()") and
+  ([.jobs | keys | .[] | select(. != "ci-ok")] | sort | join(",")) == ([.jobs."ci-ok".needs[]] | sort | join(","))' "$ci")" != true ]]; then
+  echo "ci.yml can skip a change, is not callable, or its ci-ok gate does not wait for every job"
+  fail=1
+fi
+
+# Every release job that holds secrets (an environment) waits for a job that runs ci.yml on the tagged commit.
+release="$root/.github/workflows/release.yml"
+ci_jobs=" $(yq '.jobs | to_entries | .[] | select(.value.uses == "./.github/workflows/ci.yml") | .key' "$release" | tr '\n' ' ')"
+while IFS= read -r job; do
+  [[ -z "$job" ]] && continue
+  gated=0
+  while IFS= read -r need; do
+    [[ -n "$need" && "$ci_jobs" == *" $need "* ]] && gated=1
+  done < <(job="$job" yq '[.jobs[strenv(job)].needs] | flatten | .[] | select(. != null)' "$release")
+  if [[ "$gated" -ne 1 ]] || [[ "$(job="$job" yq '.jobs[strenv(job)].if // ""' "$release")" != "" ]]; then
+    echo "release.yml: job $job holds release secrets without waiting for CI on the tagged commit"
+    fail=1
+  fi
+done < <(yq '.jobs | to_entries | .[] | select(.value | has("environment")) | .key' "$release")
+
+# Kotlin is only scanned when CodeQL watches a real build of it.
+codeql=0
+for wf in "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml; do
+  n="$(yq '[.jobs[] | select((.steps | any_c(.uses == "github/codeql-action/init@*" and .with.languages == "java-kotlin" and .with."build-mode" == "manual")) and
+    (.steps | any_c((.run // "") | test("gradlew .*assemble"))) and (.steps | any_c(.uses == "github/codeql-action/analyze@*")))] | length' "$wf")" || n=0
+  [[ "$n" -gt 0 ]] && codeql=1
+done
+if [[ "$codeql" -ne 1 ]]; then
+  echo "no CodeQL workflow analyzes java-kotlin with a manual build"
   fail=1
 fi
 

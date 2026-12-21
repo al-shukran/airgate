@@ -1,51 +1,12 @@
 name: CI
 
+# Runs on every change, so the required check "CI passed" always reports. The Release
+# workflow calls this workflow on the tagged commit before it signs anything.
 on:
   push:
     branches: [master]
-    paths:
-      - 'gradlew'
-      - 'gradlew.bat'
-      - 'gradle/**'
-      - 'gradle.properties'
-      - 'settings.gradle.kts'
-      - 'settings-gradle.lockfile'
-      - 'build.gradle.kts'
-      - 'buildSrc/**'
-      - 'app/build.gradle.kts'
-      - 'app/gradle.lockfile'
-      - 'app/src/**'
-      - 'Makefile'
-      - 'tools/*.sh'
-      - 'tools/sdk-packages.lock'
-      - '.github/workflows/**'
-      - '.github/actions/**'
-      # Read by SignaturePinLimitDocTest.
-      - 'README.md'
-      - 'SECURITY.md'
-      - 'user-guide.md'
   pull_request:
-    paths:
-      - 'gradlew'
-      - 'gradlew.bat'
-      - 'gradle/**'
-      - 'gradle.properties'
-      - 'settings.gradle.kts'
-      - 'settings-gradle.lockfile'
-      - 'build.gradle.kts'
-      - 'buildSrc/**'
-      - 'app/build.gradle.kts'
-      - 'app/gradle.lockfile'
-      - 'app/src/**'
-      - 'Makefile'
-      - 'tools/*.sh'
-      - 'tools/sdk-packages.lock'
-      - '.github/workflows/**'
-      - '.github/actions/**'
-      # Read by SignaturePinLimitDocTest.
-      - 'README.md'
-      - 'SECURITY.md'
-      - 'user-guide.md'
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -179,3 +140,20 @@ jobs:
             rm -rf "$ANDROID_HOME/build-tools/37.0.0" "$ANDROID_HOME/platforms/android-35" && tools/install-sdk-packages.sh --check "platforms;android-37.0" "build-tools;36.0.0" platform-tools emulator "system-images;android-35;default;x86_64" || kill -9 "$PPID"
           script: >-
             ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.build.abi=x86_64 -Pandroid.testInstrumentationRunnerArguments.notClass=com.airgate.ui.ScreenshotCaptureTest
+
+  # The one check the master ruleset requires: fails unless every job above succeeded.
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [checks, instrumented]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every CI job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
