@@ -43,6 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.policy.ShieldLayerStatus
+import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.policy.ShieldStatusChecker
 import com.airgate.ui.components.SectionLabel
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +60,9 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
     val context = LocalContext.current
     val shieldChecker = remember { ShieldStatusChecker(context) }
     var shieldStatuses by remember { mutableStateOf<List<ShieldLayerStatus>>(emptyList()) }
-    val activeLayers = shieldStatuses.count { it.isOk }
+    // Network breaches are only acted on while protection is enabled.
+    val networkMonitored = rememberStoredConfig(repository)?.isEnabled
+    val activeLayers = shieldStatuses.count { it.isOk } + if (networkMonitored == true) 1 else 0
     val shieldScope = rememberCoroutineScope()
 
     // The shield check does several system binder reads; keep it off the main thread.
@@ -150,7 +153,7 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
                         text = if (shieldStatuses.isEmpty()) {
                             "Checking…"
                         } else {
-                            "$activeLayers Layers Active"
+                            if (activeLayers == 1) "1 Layer Active" else "$activeLayers Layers Active"
                         },
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         fontWeight = FontWeight.Bold,
@@ -180,7 +183,7 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
                     icon = Icons.Filled.Wifi,
                     title = "Network & Connectivity",
                     explanation = "Monitors real-time network path attempts (Wi-Fi, Mobile Data, VPN, Ethernet) to ensure zero data exfiltration.",
-                    status = resolveVectorStatus(shieldStatuses, layerIndex = null)
+                    status = resolveNetworkStatus(networkMonitored)
                 )
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
@@ -219,11 +222,16 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
     }
 }
 
+internal fun resolveNetworkStatus(monitored: Boolean?): String = when (monitored) {
+    null -> "Checking…"
+    true -> "Active"
+    false -> "Paused"
+}
+
 internal fun resolveVectorStatus(
     shieldStatuses: List<ShieldLayerStatus>,
-    layerIndex: Int?
+    layerIndex: Int
 ): String = when {
-    layerIndex == null -> "Active"
     shieldStatuses.isEmpty() -> "Checking…"
     else -> shieldStatuses.getOrNull(layerIndex)?.status ?: "Unknown"
 }

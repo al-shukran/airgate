@@ -47,6 +47,7 @@ fun DashboardThreatScoreCard(
     streak: Int,
     wipeThreshold: Int,
     securityState: SecurityState,
+    isEnabled: Boolean,
     onNavigateToBreaches: () -> Unit
 ) {
     val strokeProgress = (streak.toFloat() / wipeThreshold.toFloat()).coerceIn(0f, 1f)
@@ -115,7 +116,9 @@ fun DashboardThreatScoreCard(
                 modifier = Modifier.clickable { onNavigateToBreaches() }
             ) {
                 Text(
-                    text = securityState.name.replace("_", " "),
+                    // A paused watchdog is not armed; an alarm or countdown still shows.
+                    text = if (!isEnabled && securityState == SecurityState.ARMED_COMPLIANT) "PAUSED"
+                    else securityState.name.replace("_", " "),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,

@@ -72,7 +72,7 @@ fun SimulatedWipeScreen(
                 .padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            WipeStatusStrip()
+            WipeStatusStrip(dryRun = config.dryRunMode)
 
             Spacer(modifier = Modifier.height(32.dp))
 
