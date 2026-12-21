@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Regression test for check-supply-chain.sh: the real tree passes, and each
 # weakened copy (tag-pinned action, missing wrapper checksum, missing
-# verification metadata, missing buildSrc lock) fails.
+# verification metadata, missing lock, verification lowered from strict, CI that
+# can skip a change, a release that does not wait for CI, no Kotlin CodeQL scan) fails.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -13,7 +14,9 @@ copy() {
   local dir
   dir="$(mktemp -d)"
   mkdir -p "$dir/.github/workflows" "$dir/gradle/wrapper" "$dir/buildSrc" "$dir/app"
-  cp "$root/app/build.gradle.kts" "$dir/app/"
+  cp "$root/app/build.gradle.kts" "$root/app/gradle.lockfile" "$dir/app/"
+  cp "$root/gradle.properties" "$root/Makefile" "$root/settings.gradle.kts" "$root/settings-gradle.lockfile" "$dir/"
+  cp "$root/buildSrc/build.gradle.kts" "$dir/buildSrc/"
   cp "$root"/.github/workflows/*.yml "$dir/.github/workflows/"
   cp "$root/gradle/wrapper/gradle-wrapper.properties" "$dir/gradle/wrapper/"
   cp "$root/gradle/verification-metadata.xml" "$dir/gradle/"
@@ -62,5 +65,35 @@ d="$(copy)"; sed -i.bak '/pre-emulator-launch-script:/,+1d' "$d/.github/workflow
 d="$(copy)"; sed -i.bak 's# || kill -9 "$PPID"##' "$d/.github/workflows/ci.yml"; expect_fail "package check that does not stop the boot" "$d"
 d="$(copy)"; sed -i.bak '/inputs.files(robolectricRuntime)/d' "$d/app/build.gradle.kts"; expect_fail "Robolectric jars not test inputs" "$d"
 d="$(copy)"; awk '/<component /{c++} c==1{b=b $0 ORS} {print} c==1 && /<\/component>/{printf "%s", b; c++}' "$root/gradle/verification-metadata.xml" >"$d/gradle/verification-metadata.xml"; expect_fail "component listed twice" "$d"
+
+# Dependency verification lowered from strict, or a lock missing.
+d="$(copy)"; echo 'org.gradle.dependency.verification=lenient' >>"$d/gradle.properties"; expect_fail "lenient verification in gradle.properties" "$d"
+d="$(copy)"; sed -i.bak 's#^org.gradle.jvmargs=.*#& -Dorg.gradle.dependency.verification=off#' "$d/gradle.properties"; expect_fail "verification off in org.gradle.jvmargs" "$d"
+d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew --dependency-verification=off#' "$d/Makefile"; expect_fail "verification off in a Makefile flag" "$d"
+d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew -F lenient#' "$d/Makefile"; expect_fail "verification lowered by the -F flag" "$d"
+d="$(copy)"; sed -i.bak 's#run: make verify-release #run: make verify-release GRADLE="./gradlew --dependency-verification=lenient" #' "$d/.github/workflows/release.yml"; expect_fail "verification lowered in a workflow flag" "$d"
+d="$(copy)"; yq -i '.env.GRADLE_OPTS = "-Dorg.gradle.dependency.verification=off"' "$d/.github/workflows/ci.yml"; expect_fail "verification off in workflow env" "$d"
+d="$(copy)"; echo 'gradle.startParameter.dependencyVerificationMode = org.gradle.api.artifacts.verification.DependencyVerificationMode.LENIENT' >>"$d/settings.gradle.kts"; expect_fail "verification mode set in build code" "$d"
+d="$(copy)"; sed -i.bak 's#</configuration>#<trusted-artifacts><trust group=".*" regex="true"/></trusted-artifacts></configuration>#' "$d/gradle/verification-metadata.xml"; expect_fail "every artifact trusted" "$d"
+d="$(copy)"; sed -i.bak 's#</configuration>#<ignored-keys><ignored-key id="0123456789ABCDEF"/></ignored-keys></configuration>#' "$d/gradle/verification-metadata.xml"; expect_fail "ignored keys" "$d"
+d="$(copy)"; rm "$d/app/gradle.lockfile"; expect_fail "missing app lock" "$d"
+d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew --dependency-verification=strict#' "$d/Makefile"
+"$check" "$d" >/dev/null || { echo "FAIL: an explicit strict verification flag was rejected"; exit 1; }; rm -rf "$d"
+
+# CI that can skip a change or pass without every job, and a release that does not wait for CI.
+d="$(copy)"; yq -i '.on.pull_request = {"paths": ["app/**"]}' "$d/.github/workflows/ci.yml"; expect_fail "CI path filter" "$d"
+d="$(copy)"; yq -i '.on.push.paths-ignore = ["**.md"]' "$d/.github/workflows/ci.yml"; expect_fail "CI paths-ignore" "$d"
+d="$(copy)"; yq -i 'del(.on.workflow_call)' "$d/.github/workflows/ci.yml"; expect_fail "CI not callable by the release" "$d"
+d="$(copy)"; yq -i 'del(.jobs."ci-ok")' "$d/.github/workflows/ci.yml"; expect_fail "no CI gate job" "$d"
+d="$(copy)"; yq -i '.jobs."ci-ok".needs = ["checks"]' "$d/.github/workflows/ci.yml"; expect_fail "CI gate that skips a job" "$d"
+d="$(copy)"; yq -i 'del(.jobs."ci-ok".if)' "$d/.github/workflows/ci.yml"; expect_fail "CI gate skipped when a job fails" "$d"
+d="$(copy)"; yq -i 'del(.jobs.release.needs)' "$d/.github/workflows/release.yml"; expect_fail "release without CI" "$d"
+d="$(copy)"; yq -i '.jobs.release.if = "always()"' "$d/.github/workflows/release.yml"; expect_fail "release that runs when CI fails" "$d"
+d="$(copy)"; yq -i '.jobs.ci.uses = "./.github/workflows/other.yml"' "$d/.github/workflows/release.yml"; expect_fail "release gated on another workflow" "$d"
+
+# No Kotlin code scanning with a real build.
+d="$(copy)"; rm "$d/.github/workflows/codeql.yml"; expect_fail "no CodeQL workflow" "$d"
+d="$(copy)"; yq -i '(.jobs[].steps[] | select(.with.languages == "java-kotlin")).with.build-mode = "none"' "$d/.github/workflows/codeql.yml"; expect_fail "Kotlin scanned without a build" "$d"
+d="$(copy)"; yq -i 'del(.jobs[].steps[] | select(.run // "" | test("gradlew")))' "$d/.github/workflows/codeql.yml"; expect_fail "CodeQL build step removed" "$d"
 
 echo "check-supply-chain tests passed"
