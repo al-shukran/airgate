@@ -272,6 +272,27 @@ class SafetyNetSchedulerTest {
     }
 
     @Test
+    fun exactAlarmRegrant_doesNotPostponeTheNextAudit() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val triggerAt = alarms[0].triggerAtTime
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val receiver = object : ScheduleExactAlarmReceiver() {
+            override fun startWatchdog(context: Context) {}
+        }
+
+        // Revoke and re-grant "Alarms & reminders" every two minutes.
+        repeat(3) {
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+            alarmManager.cancel(registeredPendingIntent()!!)
+            receiver.onReceive(context, Intent(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))
+        }
+
+        assertEquals(1, alarms.size)
+        assertEquals("the audit stays due when it was due", triggerAt, alarms[0].triggerAtTime)
+    }
+
+    @Test
     fun rearm_isStillGatedOnTheEnabledFlag() {
         arm(enabled = false)
 

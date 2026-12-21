@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - A changed boot count within one boot is no longer taken as a reboot by the clock that times countdowns, scoring windows and PIN lockouts. Reboots are told apart by the kernel's boot id, which apps cannot change. Without a readable boot id, a reboot is seen only when the uptime went back, and a reboot not seen ends a deadline later, never earlier.
-- The safety-net audit is scheduled again on every service start, at the time it was due or sooner. A registered PendingIntent was taken as a pending alarm, so after "Alarms & reminders" was turned off the periodic audit could stop.
+- The safety-net audit is scheduled again on every service start and when "Alarms & reminders" is turned on again, at the time it was due or sooner. A registered PendingIntent was taken as a pending alarm, so after "Alarms & reminders" was turned off the periodic audit could stop.
 - A validated network or USB data session that comes up while the watchdog is paused is reported once it is armed again (it was reported only after it dropped and came back, or after a restart).
 - A clock change made while the app was not running is reported on the next audit tick, not only at the next clock broadcast.
 

@@ -34,8 +34,9 @@ import kotlin.math.max
  * "Alarms & reminders" deletes it and restarts the app), so a registered
  * PendingIntent does not mean a pending alarm. The due time is stored instead:
  * a service start sets the alarm at the earlier of the stored due time and one
- * interval from now, so a restart never postpones the next audit, and the
- * receiver re-arms with `rearm = true` at one interval from now. Setting an
+ * interval from now, so a restart or a re-grant of exact alarms never postpones
+ * the next audit, and the alarm's own receiver re-arms with `rearm = true` at
+ * one interval from now. Setting an
  * alarm for the same PendingIntent replaces any existing one. A due time left
  * from an earlier boot can only make the next audit run sooner.
  */

@@ -54,8 +54,8 @@ class SafetyNetReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         Thread {
             try {
-                // The fired alarm's PendingIntent is still registered, so the
-                // plain schedule() would see it as pending and never re-arm.
+                // The stored due time is this alarm's own, now passed: the plain
+                // schedule() would set it again at once.
                 SafetyNetScheduler.schedule(appContext, rearm = true)
                 runAudit(appContext)
             } catch (e: Exception) {
