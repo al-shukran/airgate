@@ -1,0 +1,166 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */package com.airgate.engine
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.LockedBootCountdown
+import com.airgate.data.repository.ProtectedPrefsStore
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.SecurityState
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The device-protected countdown record follows the credential-encrypted state:
+ * a countdown that starts is recorded with its time and mode, and a disarm, an
+ * executed wipe or any other state change drops it, so the record never runs a
+ * countdown the owner already stopped.
+ */
+@RunWith(AndroidJUnit4::class)
+class LockedBootSyncTest {
+
+    @get:Rule
+    val keyStoreRule = AndroidKeyStoreRule()
+
+    private class Binder : DhizukuBinderWrapper {
+        override fun isPermissionGranted(): Boolean = true
+        override fun bindUserService(componentName: android.content.ComponentName, connection: Any): Boolean = true
+        override fun setGlobalSetting(admin: android.content.ComponentName, key: String, value: String): Boolean = true
+        override fun addUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
+        override fun clearUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
+        override fun wipeDevice(flags: Int): Boolean = true
+    }
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val prefs = InMemorySharedPreferences()
+    private val lockedPrefs = InMemorySharedPreferences()
+    private val crypto = JvmPrefsCrypto()
+    private var elapsed = 1_000_000L
+    private val countdown get() = LockedBootCountdown(lockedPrefs, { 1 }, { elapsed })
+    private lateinit var repository: SecurityStateRepository
+
+    private fun repository(withRecord: Boolean = true) = SecurityStateRepository(
+        prefs, crypto,
+        bootCountProvider = { 1 },
+        elapsedRealtimeProvider = { elapsed },
+        lockedBootCountdown = if (withRecord) countdown else null
+    )
+
+    private fun engine() = ThreatEngine(
+        context, repository, DhizukuManager(context, Binder()),
+        alarmNotifier = object : AlarmNotifier(context) {
+            override fun launch(event: BreachEvent) = Unit
+            override fun launchCountdown() = Unit
+            override fun launchWipeFailure() = Unit
+        },
+        graceWipeScheduler = object : GraceWipeScheduler(context, { elapsed }) {
+            override fun canScheduleExactAlarms() = true
+            override fun schedule(config: AppConfig) = WipeScheduleResult.EXACT_SCHEDULED
+            override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED
+            override fun cancel() = Unit
+        }
+    )
+
+    @Before
+    fun setUp() {
+        repository = repository()
+        repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        arm(dryRun = false)
+    }
+
+    @After
+    fun clearTamperLatch() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    private fun arm(dryRun: Boolean, includeFrp: Boolean = false) {
+        repository.saveConfig(
+            AppConfig(isEnabled = true, dryRunMode = dryRun, graceWindowSeconds = 120, includeFRPData = includeFrp),
+            armedPinVerified = true
+        )
+    }
+
+    @Test
+    fun aCountdownThatStarts_isRecordedWithItsTimeAndMode() {
+        arm(dryRun = false, includeFrp = true)
+        engine().executeWipeState()
+        elapsed += 20_000L
+
+        assertEquals(LockedBootCountdown.Pending(100_000L, live = true, includeFrp = true), countdown.pending())
+    }
+
+    @Test
+    fun aSimulatedCountdown_isRecordedAsSimulated() {
+        arm(dryRun = true)
+        engine().executeWipeState()
+
+        assertEquals(false, countdown.pending()?.live)
+    }
+
+    @Test
+    fun theDisarm_dropsTheRecord() {
+        engine().executeWipeState()
+        engine().cancelPendingWipe()
+
+        assertNull(countdown.pending())
+    }
+
+    @Test
+    fun anExecutedWipe_dropsTheRecord() {
+        engine().executeWipeState()
+        elapsed += 120_000L
+        engine().reconcilePendingWipe()
+
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertNull(countdown.pending())
+    }
+
+    @Test
+    fun aCountdownFromBeforeTheRecord_isRecordedAtTheNextWatchdogStart() {
+        repository = repository(withRecord = false)
+        engine().executeWipeState()
+        assertNull(countdown.pending())
+
+        elapsed += 30_000L
+        repository = repository()
+        engine().reconcilePendingWipe()
+
+        assertEquals(90_000L, countdown.pending()?.remainingMs)
+    }
+
+    @Test
+    fun aStaleRecord_isDroppedAtTheNextWatchdogStart() {
+        countdown.record(remainingMs = 0L, live = true, includeFrp = false)
+
+        engine().reconcilePendingWipe()
+
+        assertNull(countdown.pending())
+    }
+}

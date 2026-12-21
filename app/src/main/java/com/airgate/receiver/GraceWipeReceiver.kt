@@ -25,6 +25,7 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.GraceWipeScheduler
+import com.airgate.engine.LockedCountdown
 import com.airgate.engine.ThreatEngine
 
 /**
@@ -33,6 +34,10 @@ import com.airgate.engine.ThreatEngine
  * so the guard is pin-testable in a pure JVM): an attacker who rolls the wall
  * clock back cannot make an elapsed deadline look unreached, because the guard
  * never consults the wall clock.
+ *
+ * The receiver is direct-boot aware: an alarm set again after a restart can
+ * fire while the phone is still locked, when only the countdown record in
+ * device-protected storage can be read, and [LockedCountdown] handles it.
  */
 open class GraceWipeReceiver(
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
@@ -72,13 +77,17 @@ open class GraceWipeReceiver(
         // Dhizuku server is slow or wedged. onReceive must never run it on the main
         // thread: goAsync keeps the broadcast alive while a background thread runs
         // the deadline guard and the wipe, then finishes the result.
-        val pendingResult = goAsync()
+        val pendingResult: PendingResult? = goAsync()
         Thread {
             try {
+                if (!LockedCountdown.isUserUnlocked(context)) {
+                    LockedCountdown.run(context)
+                    return@Thread
+                }
                 val repository = createRepository(context)
                 executeIfDeadlineReached(context, repository, deadline, elapsedRealtimeProvider())
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }.apply { name = THREAD_NAME }.start()
     }

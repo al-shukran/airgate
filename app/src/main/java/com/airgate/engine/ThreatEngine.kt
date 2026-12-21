@@ -289,6 +289,10 @@ class ThreatEngine(
      */
     fun reconcilePendingWipe() {
         synchronized(wipeTransitionLock) {
+            // The device-protected copy that runs the countdown before the first
+            // unlock after a restart: written for a countdown from before it
+            // existed, dropped when no countdown runs.
+            repository.syncLockedBootCountdown()
             // A running countdown is a wipe already decided: pausing the watchdog
             // does not stop it. Only a PIN-verified disarm (cancelPendingWipe)
             // moves the state out of COUNTDOWN_WIPE.
