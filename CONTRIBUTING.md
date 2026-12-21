@@ -31,7 +31,7 @@ Thanks for your interest. Airgate is a personal, security-critical tool: it is a
 | `make build` | debug APK assembles |
 | `make android-test` | instrumented tests on a device or the `s4_dev` emulator |
 
-`make verify` runs `unit`, `lint`, and `build` in sequence. CI mirrors them: the `checks` job (unit + lint + build) and the `instrumented` job (emulator) must both pass.
+`make verify` runs `unit`, `lint`, and `build` in sequence. CI mirrors them: the `checks` job (unit + lint + build, plus `tools/check-supply-chain.sh`) and the `instrumented` job (emulator) run on every pull request and every push to `master`, and the `CI passed` job fails unless both succeeded. `CI passed` is the check a pull request needs before it merges. CodeQL (`.github/workflows/codeql.yml`) scans the Kotlin code with a real debug build, the workflows and the Python tools every night.
 
 ## Release build
 
@@ -48,7 +48,7 @@ Every release:
 
 1. In one PR, bump `AG_VERSION_CODE` (always) and `AG_VERSION_NAME` (when something user-visible changed) in `gradle.properties`, and move the `Unreleased` entries of `CHANGELOG.md` under a `## [<versionName>] - <date>` heading (Keep a Changelog format). Merge it once CI is green.
 2. Tag the merge commit on `master` `v<versionName>` and push the tag.
-3. The Release workflow (`.github/workflows/release.yml`) waits for approval in the `release` environment. It then checks that the tag matches `AG_VERSION_NAME` and is on `master`, builds the APK signed with the environment secrets (`AIRGATE_KEYSTORE_BASE64`, `AIRGATE_STORE_PASSWORD`, `AIRGATE_KEY_ALIAS`, `AIRGATE_KEY_PASSWORD`), and runs `make verify-release` with the signing certificate of the previous release as the expected certificate. It creates a draft GitHub Release with the APK, `SHA256SUMS` and the changelog section, downloads the assets again to verify them, and publishes the release.
+3. The Release workflow (`.github/workflows/release.yml`) first runs the whole CI workflow on the tagged commit, without the signing secrets; nothing is approved, built or signed unless it passes. It then waits for approval in the `release` environment, checks that the tag matches `AG_VERSION_NAME` and is on `master`, builds the APK signed with the environment secrets (`AIRGATE_KEYSTORE_BASE64`, `AIRGATE_STORE_PASSWORD`, `AIRGATE_KEY_ALIAS`, `AIRGATE_KEY_PASSWORD`), and runs `make verify-release` with the signing certificate of the previous release as the expected certificate. It creates a draft GitHub Release with the APK, `SHA256SUMS` and the changelog section, downloads the assets again to verify them, and publishes the release.
 4. Smoke-test the published APK on the target phone.
 
 ## Code style

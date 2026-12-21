@@ -11,8 +11,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The full CI (unit tests, lint, supply-chain guard, release audit, instrumented tests) on the tagged commit,
+  # in a job without the signing secrets. Nothing is approved, built or signed unless it passes.
+  ci:
+    name: CI on the tagged commit
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   release:
     name: Build, verify and publish the signed APK
+    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Waits for the required reviewer; the signing secrets exist only in this environment.

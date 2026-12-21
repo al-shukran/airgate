@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI runs on every change and reports one `CI passed` check. The Release workflow runs the full CI on the tagged commit and signs nothing unless it passes.
+- CodeQL scans the Kotlin code with a real build, the workflows and the Python tools every night.
+- The supply-chain check fails when Gradle dependency verification is set to anything but strict (property, start flag or build code), when the verification metadata trusts artifacts or ignores keys, and when the app or settings dependency lock is missing.
+
 ### Security
 
 - A changed boot count within one boot is no longer taken as a reboot by the clock that times countdowns, scoring windows and PIN lockouts. Reboots are told apart by the kernel's boot id, which apps cannot change. Without a readable boot id, a reboot is seen only when the uptime went back, and a reboot not seen ends a deadline later, never earlier.
