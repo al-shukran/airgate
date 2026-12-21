@@ -392,6 +392,10 @@ class SecurityStateRepository(
 
     fun setWipeRetryPending(pending: Boolean) = enforcementStateStore.setWipeRetryPending(pending)
 
+    fun getWipeRanLive(): Boolean? = enforcementStateStore.getWipeRanLive()
+
+    fun setWipeRanLive(live: Boolean) = enforcementStateStore.setWipeRanLive(live)
+
     fun getCountdownLive(): Boolean? = enforcementStateStore.getCountdownLive()
 
     fun setCountdownLive(live: Boolean) = enforcementStateStore.setCountdownLive(live)

@@ -242,7 +242,7 @@ class WatchdogService : Service(), SignalListener {
 
         val notification = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
             .setContentTitle("Airgate")
-            .setContentText("Monitoring active — device offline")
+            .setContentText("Open Airgate to see the protection status")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentIntent(pendingIntent)
             .setOngoing(true)

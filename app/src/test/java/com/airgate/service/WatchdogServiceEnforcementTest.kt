@@ -16,6 +16,7 @@
 
 package com.airgate.service
 
+import android.app.Notification
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -53,6 +55,18 @@ class WatchdogServiceEnforcementTest {
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext<Context>()
+
+    @Test
+    fun foregroundNotification_claimsNeitherMonitoringNorOffline() {
+        val controller = Robolectric.buildService(WatchdogService::class.java).create()
+        try {
+            val text = shadowOf(controller.get()).lastForegroundNotification
+                .extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+            assertEquals("Open Airgate to see the protection status", text)
+        } finally {
+            controller.destroy()
+        }
+    }
 
     @Test
     fun enqueueEnforcement_runsOnTheDedicatedWorkerAndNeverInline() {

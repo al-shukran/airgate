@@ -51,6 +51,9 @@ fun SimulatedWipeScreen(
 ) {
     var showPinDialog by remember { mutableStateOf(false) }
     val config = rememberStoredConfig(repository) ?: return
+    // The mode of the wipe that ran, not the Dry-Run setting, which may have changed since.
+    val ranLive = remember { repository.getWipeRanLive() }
+    val dryRun = ranLive?.not() ?: config.dryRunMode
     val streak = remember { repository.getStreak() }
     val threshold = config.wipeThreshold.coerceAtLeast(1)
     val progress = (streak.toFloat() / threshold.toFloat()).coerceIn(0f, 1f)
@@ -72,7 +75,7 @@ fun SimulatedWipeScreen(
                 .padding(horizontal = 24.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            WipeStatusStrip()
+            WipeStatusStrip(dryRun = dryRun)
 
             Spacer(modifier = Modifier.height(32.dp))
 
@@ -81,7 +84,7 @@ fun SimulatedWipeScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = if (config.dryRunMode) "SIMULATED WIPE" else "FACTORY RESET PENDING",
+                text = if (dryRun) "SIMULATED WIPE" else "FACTORY RESET PENDING",
                 color = WipePalette.headline,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
@@ -91,7 +94,7 @@ fun SimulatedWipeScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = if (config.dryRunMode) {
+                text = if (dryRun) {
                     "Breach threat threshold reached. This simulation demonstrates the airgap wipe without destroying any data."
                 } else {
                     "Breach threat threshold reached. A non-recoverable zero-fill factory reset will begin immediately."
@@ -114,14 +117,14 @@ fun SimulatedWipeScreen(
 
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (config.dryRunMode) {
+                color = if (dryRun) {
                     WipePalette.beacon.copy(alpha = 0.14f)
                 } else {
                     MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
                 },
                 border = BorderStroke(
                     1.dp,
-                    if (config.dryRunMode) {
+                    if (dryRun) {
                         WipePalette.beacon.copy(alpha = 0.45f)
                     } else {
                         MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
@@ -137,18 +140,18 @@ fun SimulatedWipeScreen(
                             .size(8.dp)
                             .clip(CircleShape)
                             .background(
-                                if (config.dryRunMode) WipePalette.beacon
+                                if (dryRun) WipePalette.beacon
                                 else MaterialTheme.colorScheme.error
                             )
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = if (config.dryRunMode) "SIMULATION — NO DATA WILL BE DESTROYED"
+                        text = if (dryRun) "SIMULATION — NO DATA WILL BE DESTROYED"
                         else "LIVE WIPE — THIS DEVICE WILL BE FACTORY-RESET",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
                         letterSpacing = 0.4.sp,
-                        color = if (config.dryRunMode) WipePalette.beacon
+                        color = if (dryRun) WipePalette.beacon
                         else MaterialTheme.colorScheme.error
                     )
                 }
@@ -183,7 +186,7 @@ fun SimulatedWipeScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = if (config.dryRunMode) {
+                text = if (dryRun) {
                     "Recovering from a simulated wipe requires your Armed PIN"
                 } else {
                     "This device will be wiped. Recovery is not possible in live mode."
@@ -197,7 +200,7 @@ fun SimulatedWipeScreen(
                 PinVerifyDialog(
                     repository = repository,
                     title = "Reset Threat Score",
-                    description = if (config.dryRunMode) {
+                    description = if (dryRun) {
                         "Recovering from a simulated wipe requires your Armed PIN."
                     } else {
                         "This device will be wiped. Recovery is not possible in live mode."

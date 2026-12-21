@@ -61,6 +61,7 @@ internal class EnforcementStateStore(
         private const val KEY_PENDING_ALARM_IS_COUNTDOWN = "pending_alarm_is_countdown"
         private const val KEY_WIPE_RETRY_PENDING = "wipe_retry_pending"
         private const val KEY_COUNTDOWN_LIVE = "countdown_live"
+        private const val KEY_WIPE_RAN_LIVE = "wipe_ran_live"
 
         /**
          * Process-wide monitor serializing the streak's read-modify-write across
@@ -299,6 +300,16 @@ internal class EnforcementStateStore(
 
     fun setCountdownLive(live: Boolean) {
         store.protectedPutBoolean(KEY_COUNTDOWN_LIVE, live)
+    }
+
+    // --- Mode of the wipe that ran ---
+
+    /** Whether the executed wipe was a real one, or null when none is recorded. */
+    fun getWipeRanLive(): Boolean? =
+        store.protectedGetString(KEY_WIPE_RAN_LIVE, "").toBooleanStrictOrNull()
+
+    fun setWipeRanLive(live: Boolean) {
+        store.protectedPutBoolean(KEY_WIPE_RAN_LIVE, live)
     }
 
     // --- Acknowledged-pending-alarm marker ---

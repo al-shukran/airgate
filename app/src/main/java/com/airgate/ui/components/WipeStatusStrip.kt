@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.airgate.ui.theme.WipePalette
 
 @Composable
-fun WipeStatusStrip() {
+fun WipeStatusStrip(dryRun: Boolean) {
     Surface(
         shape = RoundedCornerShape(50),
         color = WipePalette.container.copy(alpha = 0.6f),
@@ -59,7 +59,7 @@ fun WipeStatusStrip() {
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = "DRY-RUN SIMULATION MODE",
+                text = if (dryRun) "DRY-RUN SIMULATION MODE" else "LIVE WIPE MODE",
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
                 letterSpacing = 1.1.sp,

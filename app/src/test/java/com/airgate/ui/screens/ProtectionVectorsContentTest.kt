@@ -35,7 +35,9 @@ class ProtectionVectorsContentTest {
     }
 
     @Test
-    fun `network vector remains active because it has no shield row`() {
-        assertEquals("Active", resolveVectorStatus(emptyList(), null))
+    fun `network vector follows the protection switch`() {
+        assertEquals("Active", resolveNetworkStatus(true))
+        assertEquals("Paused", resolveNetworkStatus(false))
+        assertEquals("Checking…", resolveNetworkStatus(null))
     }
 }

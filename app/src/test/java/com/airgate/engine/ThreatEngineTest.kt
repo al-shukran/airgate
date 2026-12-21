@@ -1324,11 +1324,30 @@ class ThreatEngineTest {
         assertEquals(1, notifier.wipeFailures)
 
         mockBinder.wipeAccepted = true
+        // Dry-Run switched on after the refusal: the retry is still a real wipe.
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0), armedPinVerified = true)
         engine.retryRejectedWipe()
 
+        assertEquals(true, repository.getWipeRanLive())
+        assertEquals(
+            "The system accepted the factory reset. This device is being erased.",
+            repository.getPendingAlarm()?.description
+        )
         assertTrue(mockBinder.wipeCalled)
         assertEquals(SecurityState.WIPING, repository.getSecurityState())
         assertFalse(repository.isWipeRetryPending())
+    }
+
+    @Test
+    fun `a simulated wipe is recorded and reported as simulated`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 0), armedPinVerified = true)
+        val engine = ThreatEngine(context, repository, DhizukuManager(context, MockDhizukuBinder()), customWindowMs = 0L, alarmNotifier = notifier)
+
+        engine.processStateTamperBreach("tamper")
+
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals(false, repository.getWipeRanLive())
+        assertEquals("A simulated wipe ran. No data was erased.", repository.getPendingAlarm()?.description)
     }
 
     @Test

@@ -209,6 +209,7 @@ fun DashboardScreen(
                 streak = streak,
                 wipeThreshold = config.wipeThreshold,
                 securityState = securityState,
+                isEnabled = currentConfig.isEnabled,
                 onNavigateToBreaches = onNavigateToBreaches
             )
 

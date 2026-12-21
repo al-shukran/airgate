@@ -39,6 +39,7 @@ The dashboard is your daily overview and the place you will check most often.
 
 **The threat score meter.** The large hero card shows the accumulated streak against the wipe threshold — here **2 of 3 points**, labelled "ARMED COMPLIANT". The state can be:
 - **ARMED COMPLIANT** — protection is on and the score is below the threshold. This is the state you want the phone to be in 99% of the time.
+- **PAUSED** — protection is switched off and no alarm or countdown is pending.
 - **ALARM ACTIVE** — a breach added a point but did not reach the threshold yet.
 - **COUNTDOWN WIPE / WIPING** — the threshold was reached and the wipe path is running (see step 8). A countdown appears only when a precise wipe deadline can be armed; if exact-alarm access is unavailable, the path fails closed to an immediate wipe.
 
