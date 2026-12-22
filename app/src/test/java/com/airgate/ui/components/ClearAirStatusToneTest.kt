@@ -157,6 +157,17 @@ class ClearAirStatusToneTest {
         assertPill("At Risk", PillTone.Problem)
     }
 
+    /** Dry-Run is drawn as confirmed, live mode as a problem. */
+    @Test
+    fun modePill() {
+        start()
+
+        draw { ModeLabel(dryRun = true) }
+        assertPill("DRY", PillTone.Confirmed)
+        draw { ModeLabel(dryRun = false) }
+        assertPill("LIVE", PillTone.Problem)
+    }
+
     @Test
     fun snackbar_day() = assertSnackbar(dark = false)
 
