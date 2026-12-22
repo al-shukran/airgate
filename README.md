@@ -14,8 +14,8 @@
 
 ### Monitoring
 
-- **14 violation signals** across three scoring groups — Wireless, USB, and System Tamper — each with its own trigger, response tier, and alarm/point behavior (see the [violation matrix](#violation-matrix) below).
-- **Always-on watchdog** — a foreground service (`WatchdogService`) drives four detectors (network, radio state, USB, system settings). Most events are caught instantly by system broadcasts (airplane-mode flips, USB attach, time/SIM changes); the rest are audited by a 10-second background poll, which also reads the live Bluetooth and airplane-mode state so a radio that was already on (or airplane mode already off) when monitoring started is still detected. A network or USB data session that comes up while the watchdog is paused is reported once it is armed again, and a clock change made while the app was not running is reported when it runs again. The network detector's connectivity listener self-heals: if it cannot register, the audit tick retries with backoff and raises a `MONITOR_REGISTRATION_FAILED` violation instead of failing silently.
+- **16 violation signals** across three scoring groups — Wireless, USB, and System Tamper — each with its own trigger, response tier, and alarm/point behavior (see the [violation matrix](#violation-matrix) below).
+- **Always-on watchdog** — a foreground service (`WatchdogService`) drives four detectors (network, radio state, USB, system settings). Most events are caught instantly by system broadcasts (airplane-mode flips, USB attach, time/SIM changes); the rest are audited by a 10-second background poll, which also reads the live Bluetooth, Wi-Fi hotspot, NFC and airplane-mode state so a radio that was already on (or airplane mode already off) when monitoring started is still detected. A network or USB data session that comes up while the watchdog is paused is reported once it is armed again, and a clock change made while the app was not running is reported when it runs again. The network detector's connectivity listener self-heals: if it cannot register, the audit tick retries with backoff and raises a `MONITOR_REGISTRATION_FAILED` violation instead of failing silently.
 - **Survives process death** — a 15-minute AlarmManager safety-net re-runs the full posture audit even if the service is killed.
 
 ### Threat scoring & response
@@ -53,7 +53,7 @@ Regenerate the user guide's screenshots with `make screens`, `make screens-dark`
 
 - **Zero Network Purity:** 100% offline application. `android.permission.INTERNET` is explicitly omitted from `AndroidManifest.xml`.
 - **Dhizuku Device Owner Interop:** Executes privileged policy enforcement (`DevicePolicyManager`) via Binder calls without requiring factory resets.
-- **Weighted Tiered Accounting:** Monitors 14 multi-vector signals (Wi-Fi transceiver, validated network, airplane mode, Bluetooth, USB tethering / host-link / data function, ADB and developer-options settings, OTG ethernet, system clock skew, SIM state, device-protection loss, monitor registration health) and maintains persistent threat streaks against configurable wipe thresholds. ADB and developer-options enforcement is verified through device-policy restrictions, and their settings are polled as well.
+- **Weighted Tiered Accounting:** Monitors 16 multi-vector signals (Wi-Fi transceiver, validated network, airplane mode, Bluetooth, Wi-Fi hotspot, NFC, USB tethering / host-link / data function, ADB and developer-options settings, OTG ethernet, system clock skew, SIM state, device-protection loss, monitor registration health) and maintains persistent threat streaks against configurable wipe thresholds. ADB and developer-options enforcement is verified through device-policy restrictions, and their settings are polled as well.
 - **Self-Defense Audit:** Periodically checks DO status and package signature integrity. The expected signature is pinned inside the APK, so a rewritten and re-signed build can change it; this is a documented design limit (see `SECURITY.md`).
 - **Dry-Run Harness:** Offline simulation mode for safe dry-run testing of threat triggers without destructive system resets.
 - **Notification-Gated Arming:** The watchdog can only be *newly* enabled while the Armed PIN is usable, the app can post notifications, Bluetooth state can be read, and exact-alarm access is granted, so a device whose alarm path could be entirely silent, whose Bluetooth detection is blind, or whose precise wipe deadline could never fire on time is never armed. Notification, full-screen alarm or Bluetooth access revoked after arming raises an alarm.
@@ -71,6 +71,8 @@ Every monitored condition, its trigger, response tier, whether it shows the full
 | Validated network | Any validated internet is present — Wi-Fi, cellular, ethernet or Bluetooth PAN | ALARM_STREAK | ✓ | ✓ | |
 | Airplane mode off | Airplane mode is off — including if it was already off when monitoring started | ALARM_STREAK | ✓ | ✓ | |
 | Bluetooth activity | Bluetooth is on — including if it was already on when monitoring started | ALARM_STREAK | ✓ | ✓ | Passive proximity events (device found / bond changed) are logged only |
+| Wi-Fi hotspot on | The Wi-Fi hotspot is on — including if it was already on when monitoring started | ALARM | ✓ | ✗ | Alarm and hardening only: no point, never a wipe |
+| NFC turned on | NFC is on — including if it was already on when monitoring started | LOG_ONLY | ✗ | ✗ | Audit-log only |
 
 ### USB
 

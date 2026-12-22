@@ -39,6 +39,8 @@ enum class ViolationType(
     VALIDATED_NETWORK(ScoringGroup.WIRELESS, ResponseTier.ALARM_STREAK, 1, "Network connection detected"),
     AIRPLANE_MODE_OFF(ScoringGroup.WIRELESS, ResponseTier.ALARM_STREAK, 1, "Airplane mode off"),
     BLUETOOTH_ACTIVITY(ScoringGroup.WIRELESS, ResponseTier.ALARM_STREAK, 1, "Bluetooth activity detected"),
+    WIFI_HOTSPOT_ENABLED(ScoringGroup.WIRELESS, ResponseTier.ALARM, 1, "Wi-Fi hotspot on"),
+    NFC_ENABLED(ScoringGroup.WIRELESS, ResponseTier.LOG_ONLY, 1, "NFC turned on"),
 
     TETHERING_RNDIS(ScoringGroup.USB, ResponseTier.ALARM_STREAK, 1, "USB tethering on"),
     USB_HOST_LINK(ScoringGroup.USB, ResponseTier.ALARM_STREAK, 1, "USB device connected"),
