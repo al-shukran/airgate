@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- This app never stores secrets (config, PIN state), so both
+<!-- The app stores the Armed PIN record, settings and enforcement state; none of it may leave the device, so both
      cloud backups and device-to-device transfers are fully excluded, matching
      android:allowBackup="false". -->
 <data-extraction-rules>

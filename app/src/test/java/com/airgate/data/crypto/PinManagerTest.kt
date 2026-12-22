@@ -16,6 +16,7 @@
 
 package com.airgate.data.crypto
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -140,7 +141,7 @@ class PinManagerTest {
     }
 
     @Test
-    fun `verifyPin is constant-time and same-length hashes do not leak timing`() {
+    fun `verifyPin rejects two wrong PINs whose hashes have the same length`() {
         val pin = "123456"
         val salt = pinManager.generateSalt()
         val correctHash = pinManager.hashPin(pin, salt)
@@ -149,6 +150,16 @@ class PinManagerTest {
         // Both should return the result without early termination
         assertFalse(pinManager.verifyPin("000000", salt, correctHash))
         assertFalse(pinManager.verifyPin("000000", salt, wrongHash))
+    }
+
+    @Test
+    fun `verifyPin compares hashes with MessageDigest isEqual, which runs in constant time`() {
+        val source = listOf(
+            File("src/main/java/com/airgate/data/crypto/PinManager.kt"),
+            File("app/src/main/java/com/airgate/data/crypto/PinManager.kt")
+        ).first { it.exists() }.readText()
+
+        assertTrue(source.contains("MessageDigest.isEqual(computedHash, expectedHash)"))
     }
 
     @Test
