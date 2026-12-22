@@ -102,7 +102,7 @@ Spacing 4, 8, 12, 16, 20 (screen gutter), 24, 32. Radius: island 24, dialog 28, 
 |---|---|
 | Island | column gap 14, padding 16, radius 24, island fill, hairline. Eyebrow then a hairline rule. Variants: wash (roseWash, for the alarm banner), bad (1.5 dp rose border, permissions card while missing), quiet (raised fill, Developer testing), dim (transparent, inactive category). |
 | Capsule | primary ink fill, onPrimary label, min height 56, pressed scale 0.98. quiet = raised fill + ink label; line = 1.5 dp edge outline (harness buttons); danger = rose fill (Clear Threat Streak, Acknowledge, Disarm, Yes Go Live, Reset Defaults); disabled = raised + ink3, not clickable. Small = 44 high, 22 dp side padding. |
-| Switch | 46 x 28 track; off = raised fill, 1.5 dp ink3 border, ink3 knob left; on = primary fill, onPrimary knob right. The Switch stays the click target of its row, as today. |
+| Switch | 46 x 28 track; off = raised fill, 1.5 dp ink3 border, ink3 knob left; on = primary fill, onPrimary knob right. Whole row is toggleable (as today the Switch only; keep the Switch the click target). |
 | Stop slider | hairline track, ink fill to the thumb, ink thumb 22 with a 4 dp island halo (no shadow), 3 dp ink3 stops only when 10 or fewer values. Ranges, steps and labels exactly as ThresholdsTimersCard.kt:29. |
 | Segmented | raised track, selected segment = primary fill (no inset shadow). Self-Tamper Response: "Instant Wipe", "Alarm + Streak". |
 | Tabs (Guide) | rowT labels, 1 dp hairline rule, 2 dp ink rule under the selected tab. |
@@ -145,8 +145,6 @@ Clear Air outline family: 24 x 24 grid, stroke 1.75, round caps and joins, no fi
 - **Settings**: Required Permissions island (bad border while anything is missing), System Colors island, Master Preferences, Posture & Tamper Alarms, PIN Security, Thresholds & Timers, Hardening & Wipe, Developer & Offline Testing (quiet), Done capsule, "Reset to factory defaults" rose text action. Each permission row: name rowT + pill, hint small, quiet small capsule(s). Battery optimization uses the neutral pill words "Exempt" / "Not exempt".
 - **Alarm**: paper, centred ring 88 (roseWash, rose 1 dp, shield-alert glyph 44), eyebrow category in rose, display title, body ink2, danger capsule pinned at the bottom, footnote small ink2. No tab bar (as today the alarm is its own activity).
 - **Wipe** (decision 2 option A): crimson gradient in both themes, status strip, beacon 92 (amber ring, pulse 1600 ms, off under reduced motion), display title, body #FCA5A5, panels (24 radius, 60 % container, 28 % border), amber progress bar, destructive-actions list with 18 dp check glyphs, status pill, white capsule "Reset Threat Score" (no icon), footnote. Dialog on this screen uses the normal themed dialog.
-
-Dialog frames fade the last lines of the body. The fade is the scroll cue for 200 % text: draw it only when the body scrolls. Otherwise the whole body, the PIN field included, is fully visible.
 
 ## Accessibility and usability
 Contrast: all text pairs at least 4.5:1, edges and glyph strokes at least 3:1. Touch targets 48 dp (switch row, text actions, tabs, chips 36 + 6 padding each side). Every status is a word. Reduced motion: no scale, no spring, no beacon pulse. Font scale 200 %: frames `*-big.png` show lock, setup, dashboard, alarm banner, alarm countdown, settings, guide violations, dry-run dialog, weaken dialog and live wipe; text wraps, nothing clips, tab labels stay. RTL: not designed (app has no RTL strings today).
