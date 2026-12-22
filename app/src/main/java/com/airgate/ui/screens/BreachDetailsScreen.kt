@@ -18,11 +18,9 @@ package com.airgate.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -33,9 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.ui.components.BackNavigationTopAppBar
 import com.airgate.ui.components.BreachDetailsEmptyState
@@ -43,6 +39,8 @@ import com.airgate.ui.components.SectionLabel
 import com.airgate.ui.components.ThreatScoreHeroCard
 import com.airgate.ui.components.ViolationGroupCard
 import com.airgate.ui.components.rememberStoredConfig
+import com.airgate.ui.components.scoreTone
+import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.scoreColor
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,6 +58,7 @@ fun BreachDetailsScreen(
     val isViolated = streak > 0
     val statusColor = MaterialTheme.colorScheme.scoreColor(streak, config.wipeThreshold)
     val progressFraction = (streak.toFloat() / config.wipeThreshold.toFloat()).coerceIn(0f, 1f)
+    val pointTone = scoreTone(streak, config.wipeThreshold)
 
     val groupedVts = vtCounts.entries.groupBy { it.key.scoringGroup }
     val currentGrouped = groupedVts.filter { (group, _) -> repository.isScoringGroupClaimedToday(group) }
@@ -70,8 +69,7 @@ fun BreachDetailsScreen(
         topBar = {
             BackNavigationTopAppBar(
                 title = "Security Activity",
-                onBack = onBack,
-                titleFontSize = 18.sp
+                onBack = onBack
             )
         }
     ) { innerPadding ->
@@ -80,11 +78,10 @@ fun BreachDetailsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(modifier = Modifier.height(4.dp))
-
             ThreatScoreHeroCard(
                 streak = streak,
                 wipeThreshold = config.wipeThreshold,
@@ -103,7 +100,8 @@ fun BreachDetailsScreen(
                         entries = entries,
                         repository = repository,
                         active = true,
-                        statusColor = statusColor
+                        statusColor = statusColor,
+                        pointTone = pointTone
                     )
                 }
             }
@@ -117,7 +115,8 @@ fun BreachDetailsScreen(
                         entries = entries,
                         repository = repository,
                         active = false,
-                        statusColor = statusColor
+                        statusColor = statusColor,
+                        pointTone = pointTone
                     )
                 }
             }
@@ -132,12 +131,9 @@ fun BreachDetailsScreen(
             ) {
                 Text(
                     text = "What triggers a violation?",
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp
+                    style = ClearAirType.rowTitle
                 )
             }
-
-            Spacer(modifier = Modifier.height(20.dp))
         }
     }
 }

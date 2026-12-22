@@ -128,7 +128,8 @@ class ClearAirContrastTest {
         entries = mapOf(ViolationType.VALIDATED_NETWORK to 3).entries.toList(),
         repository = repository().apply { recordVtReason(ViolationType.VALIDATED_NETWORK, REASON) },
         active = false,
-        statusColor = MaterialTheme.colorScheme.scoreColor(0, 3)
+        statusColor = MaterialTheme.colorScheme.scoreColor(0, 3),
+        pointTone = PillTone.Confirmed
     )
 
     @Composable
