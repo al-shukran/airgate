@@ -27,6 +27,7 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -52,7 +53,7 @@ class SystemSettingsPollInstrumentedTest {
     fun usbDebuggingOn_isReadAndReported() {
         ProtectedPrefsStore.consumeProcessTamperFlag()
         val prefs = context.getSharedPreferences("settings_poll_test_" + UUID.randomUUID(), Context.MODE_PRIVATE)
-        val repository = SecurityStateRepository(prefs, null)
+        val repository = SecurityStateRepository(prefs, PrivateKeystoreCrypto())
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = true))
         val events = mutableListOf<BreachEvent>()

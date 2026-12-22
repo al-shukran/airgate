@@ -21,6 +21,7 @@ import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -101,7 +102,7 @@ class PinLockoutOverflowInstrumentedTest {
 
         val store = PinStore(
             prefs = prefs,
-            store = ProtectedPrefsStore(prefs),
+            store = ProtectedPrefsStore(prefs, PrivateKeystoreCrypto()),
             clock = clock
         )
 
@@ -129,7 +130,7 @@ class PinLockoutOverflowInstrumentedTest {
 
         val store = PinStore(
             prefs = prefs,
-            store = ProtectedPrefsStore(prefs),
+            store = ProtectedPrefsStore(prefs, PrivateKeystoreCrypto()),
             clock = clock
         )
 
