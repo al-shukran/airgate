@@ -132,7 +132,7 @@ verify: unit lint build
 clean:
 	$(GRADLE) clean
 
-# Capture README + user-guide screenshots. adb screencap returns black because
+# Capture user-guide screenshots. adb screencap returns black because
 # the app sets FLAG_SECURE, but the emulator's own screenshot (`adb emu
 # screenrecord screenshot`) captures the real display including the system bars,
 # so we drive the app with an instrumented test that parks on each view (it
@@ -156,8 +156,8 @@ define wait_and_shot
 	mv /tmp/ag-shot-$(strip $(1))/Screenshot_*.png $(strip $(2))
 endef
 
-# Capture the full set of light-theme screenshots: art/screens/screen-light.png
-# for the README hero shot, and art/screens/guide/*-light.png for user-guide.md.
+# Capture the full set of light-theme screenshots for user-guide.md:
+# art/screens/screen-light.png and art/screens/guide/*-light.png.
 screens: emulator build
 	@mkdir -p art/screens/guide
 	@$(GRADLE) :app:assembleDebugAndroidTest
