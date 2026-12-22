@@ -189,6 +189,7 @@ private fun vectorTone(shieldStatuses: List<ShieldLayerStatus>, layerIndex: Int)
     else -> PillTone.Problem
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VectorStatusRow(
     @DrawableRes icon: Int,
@@ -216,10 +217,17 @@ private fun VectorStatusRow(
                 modifier = Modifier.size(24.dp)
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(text = title, style = ClearAirType.rowTitle, color = scheme.onSurface)
-            Text(text = explanation, style = ClearAirType.small, color = scheme.onSurfaceVariant)
+        // The pill moves under the text instead of squeezing it until a word breaks.
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(text = title, style = ClearAirType.rowTitle, color = scheme.onSurface)
+                Text(text = explanation, style = ClearAirType.small, color = scheme.onSurfaceVariant)
+            }
+            Pill(text = status, tone = tone)
         }
-        Pill(text = status, tone = tone)
     }
 }
