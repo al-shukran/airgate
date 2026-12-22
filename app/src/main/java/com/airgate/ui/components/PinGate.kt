@@ -70,12 +70,17 @@ internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecisio
         is StoredPin.NotSet -> PinGateDecision.NoPinConfigured
         is StoredPin.Lost -> PinGateDecision.PinUnreadable
         is StoredPin.CouldNotCheck -> PinGateDecision.CheckFailed
-        is StoredPin.Usable -> PinGateDecision.Verify(
-            expectedHash = pin.data.hash,
-            salt = pin.data.salt,
-            iterations = pin.data.iterations,
-            algorithm = pin.data.algorithm
-        )
+        // No attempt is accepted while the failed attempts or the lockout cannot be read.
+        is StoredPin.Usable -> if (repository.readPinLockoutUntil() == null) {
+            PinGateDecision.CheckFailed
+        } else {
+            PinGateDecision.Verify(
+                expectedHash = pin.data.hash,
+                salt = pin.data.salt,
+                iterations = pin.data.iterations,
+                algorithm = pin.data.algorithm
+            )
+        }
     }
 
 /**

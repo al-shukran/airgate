@@ -116,6 +116,20 @@ internal class ProtectedPrefsStore(
         /** Audit ticks in a row with a crypto-provider failure before the tamper response. */
         const val OPERATIONAL_FAILURE_TICKS = 3
 
+        /** Failures met on this thread, also inside [withoutTamperLatch]; see [readNow]. */
+        private val failuresOnThread = ThreadLocal.withInitial { 0L }
+
+        /**
+         * The result of [read], or null when the crypto provider failed on this
+         * thread while it ran. A failed read is no value: what [read] returned
+         * holds fallbacks then, so it is not stored, cached or decided on.
+         */
+        fun <T : Any> readNow(read: () -> T): T? {
+            val before = failuresOnThread.get()
+            val value = read()
+            return value.takeIf { failuresOnThread.get() == before }
+        }
+
         private val operationalFailureSeen = java.util.concurrent.atomic.AtomicBoolean(false)
         private val operationalFailureTicks = java.util.concurrent.atomic.AtomicInteger(0)
         private val operationalFailureCount = java.util.concurrent.atomic.AtomicLong(0)
@@ -127,6 +141,7 @@ internal class ProtectedPrefsStore(
          * Quiet inside [withoutTamperLatch], like [markTampered].
          */
         fun markOperationalFailure() {
+            failuresOnThread.set(failuresOnThread.get()!! + 1)
             if (quietFailures.get() == true) return
             operationalFailureSeen.set(true)
             operationalFailureCount.incrementAndGet()
@@ -577,7 +592,10 @@ internal class ProtectedPrefsStore(
         changes: MutableMap<String, String?>
     ): Boolean {
         val absent = readStoredString(KEY_MANIFEST) == null
-        val firstManifest = absent && !isAnchored()
+        // Without the marker a missing manifest could be a deleted one: not rebuilt.
+        val anchored = !absent || (readNow { isAnchored() }
+            ?: throw CryptoUnavailableException("the state marker could not be read", null))
+        val firstManifest = absent && !anchored
         val current = readManifestOrThrow()
         if (!absent && current != null && current.containsAll(keys)) return false
         val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
@@ -617,7 +635,8 @@ internal class ProtectedPrefsStore(
                 return
             }
             val present = presentProtectedKeys()
-            if (present.isEmpty() || isAnchored()) return
+            // A marker that cannot be read now may exist: the manifest is not rebuilt.
+            if (present.isEmpty() || readNow { isAnchored() } != false) return
             val blob = try {
                 protectString(KEY_MANIFEST, encodeManifest(present))
             } catch (e: IllegalStateException) {
@@ -739,9 +758,17 @@ internal class ProtectedPrefsStore(
 
     /**
      * The live-armed marker held outside the preferences file
-     * ([PrefsCrypto.isLiveArmed]); false when no keystore can be reached.
+     * ([PrefsCrypto.isLiveArmed]); false when no keystore can be reached. A
+     * failed read is recorded as operational, so no config is kept from it.
      */
-    fun isLiveArmed(): Boolean = runCatching { keystore?.isLiveArmed() == true }.getOrDefault(false)
+    fun isLiveArmed(): Boolean = markerOrFalse { it.isLiveArmed() }
+
+    private fun markerOrFalse(read: (PrefsCrypto) -> Boolean): Boolean = try {
+        keystore?.let(read) == true
+    } catch (e: Exception) {
+        markOperationalFailure()
+        false
+    }
 
     /** Sets or clears the live-armed marker; returns false when that failed. */
     fun recordLiveArmed(live: Boolean): Boolean = runCatching { keystore?.recordLiveArmed(live) != null }.getOrDefault(false)
@@ -753,8 +780,8 @@ internal class ProtectedPrefsStore(
     fun recordWipeDeadline(deadline: Long): Boolean =
         runCatching { keystore?.recordWipeDeadline(deadline) != null }.getOrDefault(false)
 
-    /** The clock floor held outside the file ([PrefsCrypto.clockFloor]); null when none or unreadable. */
-    fun clockFloor(): Long? = runCatching { keystore?.clockFloor() }.getOrNull()
+    /** The clock floor held outside the file ([PrefsCrypto.clockFloor]), null when none; a failure when it could not be read. */
+    fun clockFloor(): Result<Long?> = runCatching { checkNotNull(keystore) { "no crypto available" }.clockFloor() }
 
     /** Raises that floor; returns false when that failed. */
     fun recordClockFloor(floor: Long): Boolean =
@@ -768,7 +795,7 @@ internal class ProtectedPrefsStore(
 
     private fun isAnchored(): Boolean {
         if (anchorSeen) return true
-        val anchored = runCatching { keystore?.isStateAnchored() == true }.getOrDefault(false)
+        val anchored = markerOrFalse { it.isStateAnchored() }
         if (anchored) anchorSeen = true
         return anchored
     }

@@ -74,7 +74,7 @@ class PinLockoutIntegrityTest {
     fun `the counter saturates instead of overflowing`() {
         store.protectedPutString("pin_failed_attempts_protected", Int.MAX_VALUE.toString())
 
-        val next = pinStore.incrementPinFailedAttempts()
+        val next = requireNotNull(pinStore.incrementPinFailedAttempts())
 
         assertEquals(Int.MAX_VALUE, next)
         assertTrue(PinLockoutPolicy.lockoutMs(next) > 0L)

@@ -128,15 +128,19 @@ internal class EnforcementStateStore(
             // cached raw value describe the same stored value.
             synchronized(securityStateLock) {
                 val locked = store.readRawPref(KEY_SECURITY_STATE)
-                try {
-                    val s = readSecurityStateOrFailClosed(locked)
-                    securityStateCache = CachedSecurityState(s, locked)
-                    s
-                } catch (e: CryptoUnavailableException) {
-                    // The Keystore failed: alarmed for now, not cached, so the
-                    // stored state is read again once the Keystore answers.
-                    SecurityState.ALARM_ACTIVE
+                var fallback = SecurityState.ALARM_ACTIVE
+                val s = ProtectedPrefsStore.readNow {
+                    try {
+                        readSecurityStateOrFailClosed(locked).also { fallback = it }
+                    } catch (e: CryptoUnavailableException) {
+                        fallback
+                    }
                 }
+                // The Keystore failed: alarmed for now, not cached or published, so
+                // the stored state is read again once the Keystore answers.
+                if (s == null) return fallback
+                securityStateCache = CachedSecurityState(s, locked)
+                s
             }
         }
         // Re-sync the process-wide flow on every read so it converges to the
@@ -195,12 +199,16 @@ internal class EnforcementStateStore(
         }
         // Written but now deleted or unreadable (tamper is latched) reads as
         // the highest Threat Limit: damaging the stored score never lowers it.
-        val stored = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
-        val streak = stored
-            ?: if (prefs.contains(KEY_STREAK) || store.wasWritten(KEY_STREAK)) AppConfig.MAX_WIPE_THRESHOLD else 0
+        var stored: Int? = null
+        var streak = 0
+        val read = ProtectedPrefsStore.readNow {
+            stored = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
+            streak = stored
+                ?: if (prefs.contains(KEY_STREAK) || store.wasWritten(KEY_STREAK)) AppConfig.MAX_WIPE_THRESHOLD else 0
+        }
         // That limit is not cached: after a transient keystore error the stored
         // score is read again instead of staying at the limit.
-        if (stored != null || streak == 0) {
+        if (read != null && (stored != null || streak == 0)) {
             streakCache = streak
             streakRawCache = raw
         }
@@ -221,11 +229,14 @@ internal class EnforcementStateStore(
         // synchronized getter/setter below do not release it): the computed value
         // is always derived from the just-read value and the write always lands
         // before another writer can run. The returned value is the value that was
-        // actually persisted (negative results are clamped to zero by setStreak),
+        // actually persisted (negative results are clamped to zero),
         // so callers can rely on it matching a subsequent read.
-        val newStreak = getStreak() + byWeight
-        val clamped = newStreak.coerceAtLeast(0)
-        setStreak(clamped)
+        // A point is not counted when the score cannot be read or stored now.
+        val current = ProtectedPrefsStore.readNow { getStreak() } ?: return@synchronized getStreak()
+        val clamped = (current + byWeight).coerceAtLeast(0)
+        if (!store.protectedPutInt(KEY_STREAK, clamped)) return@synchronized current
+        streakCache = clamped
+        streakRawCache = store.readRawPref(KEY_STREAK)
         clamped
     }
 
@@ -241,7 +252,10 @@ internal class EnforcementStateStore(
      * wipe still fires on time. A plain deadline from an earlier version is
      * moved over at open ([migrateLegacyWipeDeadline]).
      */
-    fun getWipeDeadline(): Long = synchronized(deadlineLock) {
+    fun getWipeDeadline(): Long = readWipeDeadline() ?: 0L
+
+    /** Like [getWipeDeadline], but null when neither copy could be read now. */
+    fun readWipeDeadline(): Long? = synchronized(deadlineLock) {
         val outside = store.wipeDeadline()
         if (outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
             val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
@@ -252,7 +266,7 @@ internal class EnforcementStateStore(
             store.readProtectedValue(KEY_WIPE_DEADLINE)?.toLongOrNull()
         } catch (e: CryptoUnavailableException) {
             // The Keystore failed: no verdict on the stored copy.
-            return@synchronized outside ?: 0L
+            return@synchronized outside
         }
         if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
         outside ?: stored ?: 0L

@@ -71,6 +71,8 @@ fun AuthPinScreen(
     // "Try again" raises this to read the PIN once more.
     var pinReads by remember { mutableIntStateOf(0) }
     val storedPin = pinReads.let { repository.readPin() }
+    // Null while the failed attempts or the lockout cannot be read: no PIN is accepted then.
+    val storedLockout = remember(pinReads) { repository.readPinLockoutUntil() }
     val isSetupMode = storedPin is StoredPin.NotSet
     val activity = androidx.activity.compose.LocalActivity.current
     // Re-provision mode: the owner is setting a fresh PIN because the stored
@@ -80,12 +82,13 @@ fun AuthPinScreen(
     val inSetupMode = isSetupMode || reProvisionMode
     val pinUnreadable = !inSetupMode && storedPin is StoredPin.Lost
     // The keystore failed: the PIN may be fine, so it is never set again from here.
-    val pinCheckFailed = !inSetupMode && storedPin is StoredPin.CouldNotCheck
+    val pinCheckFailed = !inSetupMode && !pinUnreadable &&
+        (storedPin is StoredPin.CouldNotCheck || storedLockout == null)
     var pinText by remember { mutableStateOf("") }
     var confirmPinText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(repository.getMonotonicNow()) }
-    var lockoutUntil by remember { mutableLongStateOf(repository.getPinLockoutUntil()) }
+    var lockoutUntil by remember { mutableLongStateOf(storedLockout ?: 0L) }
     var isSubmitting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -283,9 +286,17 @@ fun AuthPinScreen(
                         reProvisionMode = true
                     } else if (pinCheckFailed) {
                         errorMessage = ""
+                        repository.readPinLockoutUntil()?.let { lockoutUntil = it }
+                        now = repository.getMonotonicNow()
                         pinReads++
                     } else {
                         if (isSubmitting) return@PrimaryActionButton
+                        // The lockout as stored now; one that cannot be read is refused by the gate below.
+                        repository.readPinLockoutUntil()?.let { until ->
+                            lockoutUntil = until
+                            now = repository.getMonotonicNow()
+                            if (until > now) return@PrimaryActionButton
+                        }
                         val pinToVerify = pinText
                         isSubmitting = true
                         scope.launch {
@@ -309,9 +320,14 @@ fun AuthPinScreen(
                                     errorMessage = ""
                                 }
                                 is AuthPinSubmitDecision.IncorrectPin -> {
-                                    val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
-                                    if (deadline != null) lockoutUntil = deadline
-                                    errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                    val failure = SecurityStateRepository.write { repository.recordPinFailure() }
+                                    failure?.second?.let { lockoutUntil = it }
+                                    // An attempt that could not be counted gets no verdict.
+                                    errorMessage = if (failure == null) {
+                                        "The PIN could not be checked. Try again."
+                                    } else {
+                                        "Incorrect PIN. Attempt ${failure.first.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                    }
                                 }
                                 is AuthPinSubmitDecision.CheckFailed -> {
                                     errorMessage = "The PIN could not be checked. Try again."

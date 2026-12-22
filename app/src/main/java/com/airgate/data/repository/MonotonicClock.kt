@@ -172,13 +172,15 @@ internal class MonotonicClock(
         // readings run on the main thread); until it lands, readings of this
         // file already treat MACs as in use.
         if (macOn || prefs in markerQueued) return true
-        if (store.wasWritten(KEY_MAC_ON)) {
+        // Unreadable now: asked again at the next persist.
+        val recorded = ProtectedPrefsStore.readNow { store.wasWritten(KEY_MAC_ON) } ?: return true
+        if (recorded) {
             macOn = true
             return true
         }
         markerQueued += prefs
         SecurityStateRepository.writeAsync {
-            val stored = store.wasWritten(KEY_MAC_ON) || store.protectedPutString(KEY_MAC_ON, "1")
+            val stored = ProtectedPrefsStore.readNow { store.wasWritten(KEY_MAC_ON) } == true || store.protectedPutString(KEY_MAC_ON, "1")
             synchronized(lock) {
                 // A failed write is tried again at the next persist.
                 macOn = stored
@@ -219,8 +221,10 @@ internal class MonotonicClock(
     private fun rolledBackFloor(storedAnchor: Long): Long? {
         val store = store ?: return null
         if (floorChecked) return null
+        // A floor that cannot be read now is checked at the next reading.
+        val read = store.clockFloor().getOrElse { return null }
         floorChecked = true
-        val floor = store.clockFloor() ?: return null
+        val floor = read ?: return null
         floorRaised = maxOf(floorRaised, floor)
         if (floor <= storedAnchor) return null
         ProtectedPrefsStore.markTampered()
@@ -249,16 +253,22 @@ internal class MonotonicClock(
             runCatching { prefs.getString(KEY_MAC, null) }.getOrNull()
         )
         if (store != null && values != checked) {
-            checked = values
-            if (isTampered(store, values)) ProtectedPrefsStore.markTampered()
+            // A check the Keystore could not run is no verdict: the next reading runs it again.
+            val tampered = isTampered(store, values)
+            if (tampered != null) checked = values
+            if (tampered == true) ProtectedPrefsStore.markTampered()
         }
         return values
     }
 
-    private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean {
+    /** Null when the Keystore could not check it now. */
+    private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean? {
         // Once MACs are in use, every persisted anchor carries one.
-        if (values.mac == null) return macOn || prefs in markerQueued || store.wasWritten(KEY_MAC_ON)
-        val expected = store.macOrNull(payload(values.anchor, values.elapsed, values.boot, values.bootId)) ?: return false
+        if (values.mac == null) {
+            return macOn || prefs in markerQueued ||
+                (ProtectedPrefsStore.readNow { store.wasWritten(KEY_MAC_ON) } ?: return null)
+        }
+        val expected = store.macOrNull(payload(values.anchor, values.elapsed, values.boot, values.bootId)) ?: return null
         val stored = runCatching { Base64.getDecoder().decode(values.mac) }.getOrNull() ?: return true
         return !MessageDigest.isEqual(expected, stored)
     }

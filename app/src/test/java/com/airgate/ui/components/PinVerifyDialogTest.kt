@@ -33,6 +33,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.testutil.FailingReadsCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -277,6 +278,62 @@ class PinVerifyDialogTest {
         composeRule.onNodeWithText("The PIN could not be checked. Try again.").assertIsDisplayed()
         assertFalse(verified.value)
         assertEquals(0, repository.getPinFailedAttempts())
+    }
+
+    @Test
+    fun failedLockoutRead_isShownAsNotCheckedUntilItCanBeRead() = assertNotCheckedUntilRead("pin_lockout_until_protected")
+
+    @Test
+    fun failedAttemptCountRead_isShownAsNotCheckedUntilItCanBeRead() = assertNotCheckedUntilRead("pin_failed_attempts_protected")
+
+    /** An empty key prefix fails every read: a Keystore failure that lasts. */
+    @Test
+    fun lastingKeystoreFailure_isShownAsNotChecked_neverAsALockout() = assertNotCheckedUntilRead("")
+
+    private fun assertNotCheckedUntilRead(key: String) {
+        val crypto = FailingReadsCrypto()
+        val prefs = freshPrefs()
+        SecurityStateRepository(prefs, crypto).let { setPin(it, PIN); it.incrementPinFailedAttempts() }
+        val repository = SecurityStateRepository(prefs, crypto)
+        crypto.failMacFor += key
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        repeat(2) {
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+            composeRule.onNodeWithText("Verify").performClick()
+            composeRule.onNodeWithText("The PIN could not be checked. Try again.").assertIsDisplayed()
+            composeRule.onNodeWithText("Too many failed attempts", substring = true).assertDoesNotExist()
+        }
+        assertFalse(verified.value)
+
+        crypto.failMacFor.clear()
+        assertEquals(1, repository.getPinFailedAttempts())
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { verified.value }
+    }
+
+    @Test
+    fun lockoutReadAgainOnVerify_stillLocks() {
+        val crypto = FailingReadsCrypto()
+        val prefs = freshPrefs()
+        SecurityStateRepository(prefs, crypto).let {
+            setPin(it, PIN)
+            it.setPinLockoutUntil(it.getMonotonicNow() + 600_000L)
+        }
+        val repository = SecurityStateRepository(prefs, crypto)
+        crypto.failMacFor += "pin_lockout_until_protected"
+        composeRule.mainClock.autoAdvance = false
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+        crypto.failMacFor.clear()
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.mainClock.advanceTimeBy(100)
+
+        composeRule.onNodeWithText("Too many failed attempts", substring = true).assertIsDisplayed()
+        assertFalse(verified.value)
     }
 
     private object UnusableKey : javax.crypto.SecretKey {

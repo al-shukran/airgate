@@ -70,7 +70,7 @@ fun PinVerifyDialog(
     var pinText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(repository.getMonotonicNow()) }
-    var lockoutUntil by remember { mutableLongStateOf(repository.getPinLockoutUntil()) }
+    var lockoutUntil by remember { mutableLongStateOf(repository.readPinLockoutUntil() ?: 0L) }
     var isVerifying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -132,6 +132,13 @@ fun PinVerifyDialog(
             Button(
                 onClick = {
                     if (isLocked || isVerifying) return@Button
+                    // A lockout that could not be read when the dialog opened; one
+                    // that still cannot is refused by the gate below.
+                    repository.readPinLockoutUntil()?.let { until ->
+                        lockoutUntil = until
+                        now = repository.getMonotonicNow()
+                        if (until > now) return@Button
+                    }
                     // Fail closed: a missing or unreadable PIN must never authorize.
                     val pinToVerify = pinText
                     val pinManager = PinManager()
@@ -164,9 +171,14 @@ fun PinVerifyDialog(
                                         onVerified()
                                     }
                                     false -> {
-                                        val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
-                                        if (deadline != null) lockoutUntil = deadline
-                                        errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                        val failure = SecurityStateRepository.write { repository.recordPinFailure() }
+                                        failure?.second?.let { lockoutUntil = it }
+                                        // An attempt that could not be counted gets no verdict.
+                                        errorMessage = if (failure == null) {
+                                            "The PIN could not be checked. Try again."
+                                        } else {
+                                            "Incorrect PIN. Attempt ${failure.first.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                        }
                                     }
                                     // The keystore could not check the PIN: not a wrong attempt.
                                     null -> errorMessage = "The PIN could not be checked. Try again."

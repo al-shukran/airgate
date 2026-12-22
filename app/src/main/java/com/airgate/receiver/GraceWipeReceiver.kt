@@ -101,7 +101,9 @@ open class GraceWipeReceiver(
      * If the alarm fires before the deadline (early delivery), the one-shot alarm
      * is already spent, so instead of dropping the wipe the remaining delay is
      * re-armed on the monotonic clock: the absolute deadline never moves, and a
-     * wipe that fires early can never be lost.
+     * wipe that fires early can never be lost. The same holds while the Keystore
+     * cannot read the countdown: nothing is wiped or dropped, and the alarm is
+     * set again.
      */
     internal fun executeIfDeadlineReached(
         context: Context,
@@ -114,19 +116,30 @@ open class GraceWipeReceiver(
         // elapsed. Pausing the watchdog does not stop a running countdown: only a
         // PIN-verified disarm leaves COUNTDOWN_WIPE, which also guards against
         // stale alarms wiping after a disarm.
-        if (repository.getSecurityState() != SecurityState.COUNTDOWN_WIPE) return
+        val state = repository.readNow { repository.getSecurityState() } ?: return retryUnread(context, deadline, now)
+        if (state != SecurityState.COUNTDOWN_WIPE) return
         if (shouldSkipWipe(deadline, now)) {
             if (!rearmRemainingDelay(context, deadline, now)) {
                 // The re-arm could not be made exact: the remaining countdown can no
                 // longer be guaranteed, so fail closed and wipe now rather than leave
                 // a deadline the platform may never fire. The audit alarm records the
                 // exact-alarm-loss origin so it is not mistaken for a normal wipe.
-                executeWipeNow(context, repository, exactAlarmLost = true)
+                if (!executeWipeNow(context, repository, exactAlarmLost = true)) retryUnread(context, deadline, now)
             }
             return
         }
 
-        executeWipeNow(context, repository)
+        if (!executeWipeNow(context, repository)) retryUnread(context, deadline, now)
+    }
+
+    /**
+     * Tries again a countdown the Keystore cannot read now: at the deadline, or
+     * after [LockedCountdown.RETRY_MS] once it passed. The audit tick tries it
+     * too, also when no exact alarm can be set.
+     */
+    private fun retryUnread(context: Context, deadline: Long, now: Long) {
+        ThreatEngine.countdownUnread.set(true)
+        schedulerProvider(context.applicationContext).scheduleDelay(maxOf(deadline - now, LockedCountdown.RETRY_MS))
     }
 
     /**
@@ -151,8 +164,8 @@ open class GraceWipeReceiver(
         context: Context,
         repository: SecurityStateRepository,
         exactAlarmLost: Boolean = false
-    ) {
-        managerFactory(context.applicationContext).use { dhizukuManager ->
+    ): Boolean {
+        return managerFactory(context.applicationContext).use { dhizukuManager ->
             val threatEngine = ThreatEngine(context.applicationContext, repository, dhizukuManager)
             threatEngine.executeWipeState(graceElapsed = true, exactAlarmLost = exactAlarmLost)
         }

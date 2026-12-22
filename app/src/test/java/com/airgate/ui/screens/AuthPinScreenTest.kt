@@ -367,6 +367,40 @@ class AuthPinScreenTest {
         assertRetryThenUnlock(repository) { crypto.failMacFor.clear() }
     }
 
+    @Test
+    fun failedLockoutRead_offersARetryAndNoLockout() = assertRetryAfterFailing("pin_lockout_until_protected")
+
+    @Test
+    fun failedAttemptCountRead_offersARetryAndNoLockout() = assertRetryAfterFailing("pin_failed_attempts_protected")
+
+    /** An empty key prefix fails every read: a Keystore failure that lasts. */
+    @Test
+    fun lastingKeystoreFailure_offersARetryAndNoLockout() = assertRetryAfterFailing("")
+
+    private fun assertRetryAfterFailing(key: String) {
+        val crypto = FailingReadsCrypto()
+        val prefs = freshPrefs()
+        setPin(SecurityStateRepository(prefs, crypto), PIN)
+        val repository = SecurityStateRepository(prefs, crypto)
+        crypto.failMacFor += key
+        val authenticated = mutableStateOf(false)
+        launchScreen(repository) { authenticated.value = true }
+
+        repeat(2) {
+            composeRule.onNodeWithText("The PIN could not be checked. Try again.").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Too many failed attempts", substring = true).assertDoesNotExist()
+            composeRule.onNodeWithText("Try again").performScrollTo().performClick()
+            composeRule.waitForIdle()
+        }
+        assertFalse(authenticated.value)
+
+        crypto.failMacFor.clear()
+        composeRule.onNodeWithText("Try again").performScrollTo().performClick()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Unlock").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { authenticated.value }
+    }
+
     private fun assertRetryThenUnlock(repository: SecurityStateRepository, recover: () -> Unit) {
         val authenticated = mutableStateOf(false)
         launchScreen(repository) { authenticated.value = true }

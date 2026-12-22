@@ -108,8 +108,10 @@ internal class ViolationTracker(
             // Track occurrence count within the current scoring window.
             // The counter is reset when the window elapses and saturates at Int.MAX_VALUE,
             // so it can never grow without bound across many 10s polls.
-            val currentCount = readInt("$PREFIX_VT_COUNT$vtKey")
-            val lastTimestamp = readLong("$PREFIX_VT_TIMESTAMP$vtKey")
+            // Not counted while the stored count cannot be read.
+            val (currentCount, lastTimestamp) = ProtectedPrefsStore.readNow {
+                readInt("$PREFIX_VT_COUNT$vtKey") to readLong("$PREFIX_VT_TIMESTAMP$vtKey")
+            } ?: return
 
             val isVtDebounced = ageMs(lastTimestamp, now) < windowMs
             val newCount = if (isVtDebounced) {
@@ -127,18 +129,18 @@ internal class ViolationTracker(
      * scoring window (the daily point is consumed); later claims in the same
      * window return false. Only escalation-tier events call this, so a benign
      * record-only event can never spend the point that drives the wipe streak.
+     * A claim that cannot be read or stored now is not made (false).
      */
     fun claimScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Boolean {
         synchronized(counterLock) {
             val now = clock.now()
             val sgKey = violationType.scoringGroup.name
-            val lastSgDate = readLong("$PREFIX_SCORING_GROUP_DATE$sgKey")
+            val lastSgDate = ProtectedPrefsStore.readNow { readLong("$PREFIX_SCORING_GROUP_DATE$sgKey") } ?: return false
             val isSgDebounced = ageMs(lastSgDate, now) < windowMs
             if (!isSgDebounced) {
                 // The claim's window must survive a reboot: anchor the clock at it.
                 clock.persistNow()
-                write(listOf("$PREFIX_SCORING_GROUP_DATE$sgKey" to now.toString()))
-                return true
+                return write(listOf("$PREFIX_SCORING_GROUP_DATE$sgKey" to now.toString()))
             }
             return false
         }
@@ -146,7 +148,8 @@ internal class ViolationTracker(
 
     /**
      * Checks if the active alert count for this VT has reached notificationsPerBreach limit.
-     * Returns true if alarm display is allowed, false if rate-limited.
+     * Returns true if alarm display is allowed, false if rate-limited. Allowed,
+     * storing nothing, while the stored limit cannot be read.
      */
     fun shouldTriggerAlarmAlert(violationType: ViolationType, maxAlerts: Int, tailMinutes: Int): Boolean {
         synchronized(counterLock) {
@@ -155,8 +158,9 @@ internal class ViolationTracker(
             val alertTimestampKey = "$ALERT_TIMESTAMP_PREFIX$vtKey"
             val now = clock.now()
 
-            val lastAlertTime = readLong(alertTimestampKey)
-            val currentAlerts = readInt(alertCountKey)
+            val (lastAlertTime, currentAlerts) = ProtectedPrefsStore.readNow {
+                readLong(alertTimestampKey) to readInt(alertCountKey)
+            } ?: return true
             val tailMs = tailMinutes * 60 * 1000L
 
             // If this is the first alert or tail window has elapsed, reset counter to 1 and fire
@@ -283,11 +287,17 @@ internal class ViolationTracker(
         return Migration(moved + (KEY_MIGRATED to "1"), legacy)
     }
 
-    /** Persists [changes] as protected values, in one write with any plain records still to move. */
-    private fun write(changes: List<Pair<String, String>>) {
+    /**
+     * Persists [changes] as protected values, in one write with any plain records
+     * still to move; true when stored. Refused while it cannot be read whether
+     * plain records are left: they would later replace the newer values.
+     */
+    private fun write(changes: List<Pair<String, String>>): Boolean {
+        ProtectedPrefsStore.readNow { migrated() } ?: return false
         val pending = pendingMigration()
         val written = store.protectedPutAll(pending?.entries.orEmpty() + changes)
         if (written && pending != null) prefs.edit { pending.legacy.forEach { remove(it) } }
+        return written
     }
 
     /** A protected record, or plain records until they were moved over. Absent or unreadable is [NONE]. */

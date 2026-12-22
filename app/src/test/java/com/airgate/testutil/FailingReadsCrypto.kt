@@ -22,6 +22,9 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
     /** Preference keys whose MAC cannot be computed. */
     val failMacFor = mutableSetOf<String>()
 
+    /** Preference keys whose next MAC fails once. */
+    val failMacOnceFor = mutableSetOf<String>()
+
     /** Preference keys whose value cannot be decrypted. */
     val failDecryptFor = mutableSetOf<String>()
 
@@ -37,6 +40,7 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
     override fun hmac(data: ByteArray): ByteArray {
         val input = String(data, Charsets.ISO_8859_1)
         if (failMacFor.any { input.startsWith(it) }) fail()
+        if (failMacOnceFor.removeAll { input.startsWith(it) }) fail()
         return working.hmac(data)
     }
 
@@ -45,7 +49,10 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
         return working.decrypt(ciphertext, iv, aad)
     }
 
-    override fun isStateAnchored(): Boolean = if (failMarkers) fail() else anchored
+    /** Only the marker saying that protected state was written cannot be read. */
+    var failAnchor = false
+
+    override fun isStateAnchored(): Boolean = if (failMarkers || failAnchor) fail() else anchored
 
     override fun anchorState() {
         anchored = true
@@ -59,4 +66,17 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
     }
 
     override fun isLiveArmed(): Boolean = if (failMarkers) fail() else working.isLiveArmed()
+
+    override fun wipeDeadline(): Long? = if (failMarkers) fail() else working.wipeDeadline()
+
+    /** Only the clock floor cannot be read. */
+    var failClockFloor = false
+
+    override fun clockFloor(): Long? = if (failMarkers || failClockFloor) fail() else working.clockFloor()
+
+    /** Every stored value and marker cannot be read. */
+    fun failAll(failing: Boolean = true) {
+        failMarkers = failing
+        if (failing) failMacFor += "" else failMacFor.clear()
+    }
 }

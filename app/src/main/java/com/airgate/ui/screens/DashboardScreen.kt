@@ -59,10 +59,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
-import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -75,6 +75,7 @@ import com.airgate.ui.components.PendingAlarmBanner
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.ShieldStatusCard
+import com.airgate.ui.components.awaitStoredConfig
 import com.airgate.ui.components.rememberStoredConfig
 
 /**
@@ -96,10 +97,15 @@ fun DashboardScreen(
     val storedConfig = rememberStoredConfig(repository) ?: return
     val config = repository.getConfigWithoutRepair() ?: storedConfig
     var currentConfig by remember { mutableStateOf(config) }
+    // False while the Keystore cannot read the config: it shows fallbacks then, which are never saved.
+    var configRead by remember { mutableStateOf(repository.getConfigWithoutRepair() != null) }
     // A change made just before this screen opened (Settings saves on leaving)
     // may still be on the write thread: read the config again once it landed,
     // so a change made here never starts from the older copy.
-    LaunchedEffect(Unit) { currentConfig = SecurityStateRepository.write { repository.getConfig() } }
+    LaunchedEffect(Unit) {
+        currentConfig = awaitStoredConfig(repository)
+        configRead = true
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var showClearStreakPinDialog by remember { mutableStateOf(false) }
@@ -114,6 +120,13 @@ fun DashboardScreen(
     // start blocked). It is surfaced here until the owner acknowledges it (or
     // cancels a pending wipe) with the Armed PIN.
     var pendingAlarm by remember { mutableStateOf(repository.getPendingAlarm()) }
+    // Keeps the alarm shown while the Keystore cannot read it; false then.
+    fun refreshPendingAlarm(): Boolean {
+        val stored = repository.readNow { listOfNotNull(repository.getPendingAlarm()) } ?: return false
+        pendingAlarm = stored.firstOrNull()
+        return true
+    }
+    LaunchedEffect(Unit) { while (!refreshPendingAlarm()) delay(1_000) }
     var showAcknowledgeAlarmPinDialog by remember { mutableStateOf(false) }
     val dhizukuManager = remember { DhizukuManager(context.applicationContext) }
     DisposableEffect(dhizukuManager) { onDispose { dhizukuManager.close() } }
@@ -144,7 +157,7 @@ fun DashboardScreen(
                 notificationsGranted = repository.areNotificationsAllowed()
                 bluetoothConnectGranted = repository.isBluetoothConnectAllowed()
                 exactAlarmGranted = repository.canScheduleExactAlarms()
-                pendingAlarm = repository.getPendingAlarm()
+                refreshPendingAlarm()
                 shieldScope.launch {
                     shieldStatuses = withContext(Dispatchers.Default) { shieldChecker.check() }
                 }
@@ -152,6 +165,12 @@ fun DashboardScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun reportConfigUnread() {
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar("The settings could not be read. Try again.", duration = SnackbarDuration.Short)
+        }
     }
 
     Scaffold(
@@ -231,10 +250,12 @@ fun DashboardScreen(
                 },
                 onPauseRequested = { confirm -> pauseConfirm = confirm },
                 onConfigChange = { updated ->
+                    if (!configRead) return@MasterActivationCard reportConfigUnread()
                     val saved = SecurityStateRepository.writeAsync { repository.saveConfig(updated) }
                     coroutineScope.launch { currentConfig = saved.await() }
                 },
                 onVerifiedConfigChange = { updated ->
+                    if (!configRead) return@MasterActivationCard reportConfigUnread()
                     val saved = SecurityStateRepository.writeAsync { repository.saveConfig(updated, armedPinVerified = true) }
                     coroutineScope.launch { currentConfig = saved.await() }
                 }

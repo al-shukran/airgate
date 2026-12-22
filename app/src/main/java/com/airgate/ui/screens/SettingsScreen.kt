@@ -105,7 +105,7 @@ fun SettingsScreen(
     }
 
     // Nothing is shown until the stored config is read (see rememberStoredConfig).
-    val storedConfig = rememberStoredConfig(repository) ?: return
+    val storedConfig = rememberStoredConfig(repository, forEditing = true) ?: return
     var config by remember { mutableStateOf(storedConfig) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }

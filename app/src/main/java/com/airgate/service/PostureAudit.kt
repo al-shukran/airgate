@@ -60,6 +60,7 @@ class PostureAudit(
         val stateTampered = processPendingStateTamper()
         val pinTampered = checkPinCredentialTamper()
         retryRejectedWipe()
+        threatEngine.reconcileUnreadCountdown()
         checkAlarmAccess()
         // Last, so a Keystore failure this tick's own reads met counts for this tick.
         val keystoreOutage = processKeystoreOutage()
@@ -139,7 +140,8 @@ class PostureAudit(
     private fun processKeystoreOutage(): Boolean {
         if (!repository.consumeKeystoreOutage()) return false
         threatEngine.processStateTamperBreach(
-            reason = "The Android Keystore kept failing, so protected state could not be verified"
+            reason = "The Android Keystore kept failing, so protected state could not be verified",
+            keystoreOutage = true
         )
         return true
     }
@@ -155,10 +157,11 @@ class PostureAudit(
      * 12+, BLUETOOTH_CONNECT. Either can be revoked in system settings after
      * arming. While armed, a loss raises one alarm (no streak point, no wipe:
      * an OS update can revoke these too), and another only after the access
-     * came back and was lost again.
+     * came back and was lost again. Checked again at the next tick while the
+     * Keystore cannot read whether the watchdog is armed.
      */
     private fun checkAlarmAccess() {
-        val armed = repository.getConfig().isEnabled
+        val armed = repository.readConfig()?.isEnabled ?: return
         alarmAccessLost = reportLoss(armed && !repository.areNotificationsAllowed(), alarmAccessLost) {
             "Alarm notifications or full-screen alarms were turned off for Airgate while armed. Alarms cannot show over the lock screen."
         }
