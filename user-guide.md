@@ -29,7 +29,7 @@ Why you'd want this: the Armed PIN is the single key to the app. It guards:
 
 How it is stored: the PIN is never kept in plaintext. It is first keyed with a secret key that stays inside this phone's Android Keystore, then run through PBKDF2-HMAC-SHA256 (600,000 rounds) with a random salt, and only that scrambled value is stored. A copy of the stored data cannot be guessed away from this phone: every guess needs the phone's keystore. A PIN set with an earlier version (120,000 rounds, no keystore key) keeps working and is moved to the new form the next time you enter it correctly.
 
-After 5 wrong attempts the PIN locks out with an **exponential backoff** — 30 s, then 60 s, then 120 s, and so on, up to a maximum of 24 hours. Think of a door that freezes shut a little longer after every failed guess: slow enough that an attacker cannot hammer through it, but harmless if you simply mistyped.
+After 5 wrong attempts the PIN locks out with an **exponential backoff** — 30 s, then 60 s, then 120 s, and so on, up to a maximum of 24 hours. Think of a door that freezes shut a little longer after every failed guess: slow enough that an attacker cannot hammer through it, but harmless if you simply mistyped. If the phone cannot save the count of wrong attempts, Airgate checks no PIN at all, not even the right one, and says so on the screen; try again until it can.
 
 <img src="art/screens/mockups/pin-lock-light.png" alt="Armed PIN lock screen" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
 

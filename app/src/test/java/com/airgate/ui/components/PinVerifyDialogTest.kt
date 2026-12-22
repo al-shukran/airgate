@@ -314,6 +314,33 @@ class PinVerifyDialogTest {
     }
 
     @Test
+    fun countThatCannotBeSaved_isShownAndNoPinIsCheckedUntilItCan() {
+        val crypto = FailingReadsCrypto()
+        val repository = SecurityStateRepository(freshPrefs(), crypto)
+        setPin(repository, PIN)
+        repository.incrementPinFailedAttempts()
+        crypto.failEncryptFor += "pin_failed_attempts_protected"
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        listOf("000000", PIN).forEach { pin ->
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(pin)
+            composeRule.onNodeWithText(PIN_NOT_COUNTED_MESSAGE).assertDoesNotExist()
+            composeRule.onNodeWithText("Verify").performClick()
+            composeRule.waitUntil(timeoutMillis = 15_000) {
+                composeRule.onAllNodesWithText(PIN_NOT_COUNTED_MESSAGE).fetchSemanticsNodes().isNotEmpty() || verified.value
+            }
+            assertFalse(verified.value)
+        }
+
+        crypto.failEncryptFor.clear()
+        assertEquals(1, repository.getPinFailedAttempts())
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { verified.value }
+        assertEquals(0, repository.getPinFailedAttempts())
+    }
+
+    @Test
     fun lockoutReadAgainOnVerify_stillLocks() {
         val crypto = FailingReadsCrypto()
         val prefs = freshPrefs()

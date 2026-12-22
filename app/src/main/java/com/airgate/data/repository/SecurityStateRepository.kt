@@ -292,30 +292,19 @@ class SecurityStateRepository(
 
     fun getPinData(): PinData? = pinStore.getPinData()
 
+    /** Runs one PIN try; every PIN is checked through this ([PinStore.tryPin]). */
+    fun tryPin(check: () -> Boolean?): PinTry = pinStore.tryPin(check)
+
     fun getPinFailedAttempts(): Int = pinStore.getPinFailedAttempts()
 
     fun incrementPinFailedAttempts(): Int? = pinStore.incrementPinFailedAttempts()
 
     fun resetPinFailedAttempts() = pinStore.resetPinFailedAttempts()
 
-    /** Clears the failed-attempt count and any lockout: a correct or new PIN was entered. */
+    /** Clears the failed-attempt count and any lockout: a new PIN was set. */
     fun clearPinFailures() {
         resetPinFailedAttempts()
         setPinLockoutUntil(0L)
-    }
-
-    /**
-     * Counts one wrong PIN and, from [PinLockoutPolicy.MAX_ATTEMPTS] attempts on,
-     * sets a lockout deadline on the monotonic clock. Returns the attempt count
-     * and that deadline, or null when no lockout started. Returns null, storing
-     * nothing, when the count cannot be read now.
-     */
-    fun recordPinFailure(): Pair<Int, Long?>? {
-        val attempts = incrementPinFailedAttempts() ?: return null
-        if (attempts < PinLockoutPolicy.MAX_ATTEMPTS) return attempts to null
-        val deadline = getMonotonicNow() + PinLockoutPolicy.lockoutMs(attempts)
-        setPinLockoutUntil(deadline)
-        return attempts to deadline
     }
 
     /**

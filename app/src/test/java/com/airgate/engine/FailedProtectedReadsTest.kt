@@ -21,6 +21,7 @@ import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.LockedBootCountdown
+import com.airgate.data.repository.PinTry
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.detector.SystemSettingsDetector
@@ -155,7 +156,8 @@ class FailedProtectedReadsTest {
         // Only the decryption fails: a write would succeed.
         val same = open()
         crypto.failDecryptFor += "pin_failed_attempts_protected"
-        same.recordPinFailure()
+        assertEquals(PinTry.NotChecked, same.tryPin { false })
+        assertNull("nothing is counted", same.incrementPinFailedAttempts())
         crypto.failDecryptFor.clear()
 
         assertEquals(12, same.getPinFailedAttempts())

@@ -55,6 +55,7 @@ import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.ErrorText
 import com.airgate.ui.components.HeroIconBadge
 import com.airgate.ui.components.InfoIconRow
+import com.airgate.ui.components.PIN_NOT_COUNTED_MESSAGE
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.decideAuthPinSubmit
 import com.airgate.ui.components.upgradePinRecord
@@ -300,8 +301,9 @@ fun AuthPinScreen(
                         val pinToVerify = pinText
                         isSubmitting = true
                         scope.launch {
-                            // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
-                            val outcome = withContext(Dispatchers.Default) {
+                            // PBKDF2 (600k rounds) takes about a second; never block the UI
+                            // thread. On the thread that writes: the try is counted first.
+                            val outcome = SecurityStateRepository.write {
                                 decideAuthPinSubmit(repository, pinManager::checkPin, pinToVerify) {
                                     upgradePinRecord(repository, pinManager, pinToVerify, it)
                                 }
@@ -320,22 +322,15 @@ fun AuthPinScreen(
                                     errorMessage = ""
                                 }
                                 is AuthPinSubmitDecision.IncorrectPin -> {
-                                    val failure = SecurityStateRepository.write { repository.recordPinFailure() }
-                                    failure?.second?.let { lockoutUntil = it }
-                                    // An attempt that could not be counted gets no verdict.
-                                    errorMessage = if (failure == null) {
-                                        "The PIN could not be checked. Try again."
-                                    } else {
-                                        "Incorrect PIN. Attempt ${failure.first.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
-                                    }
+                                    outcome.lockedUntil?.let { lockoutUntil = it }
+                                    errorMessage = "Incorrect PIN. Attempt ${outcome.attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
                                 }
+                                is AuthPinSubmitDecision.Locked -> lockoutUntil = outcome.until
+                                is AuthPinSubmitDecision.NotCounted -> errorMessage = PIN_NOT_COUNTED_MESSAGE
                                 is AuthPinSubmitDecision.CheckFailed -> {
                                     errorMessage = "The PIN could not be checked. Try again."
                                 }
-                                is AuthPinSubmitDecision.Unlock -> {
-                                    SecurityStateRepository.write { repository.clearPinFailures() }
-                                    onAuthenticated()
-                                }
+                                is AuthPinSubmitDecision.Unlock -> onAuthenticated()
                             }
                             isSubmitting = false
                         }

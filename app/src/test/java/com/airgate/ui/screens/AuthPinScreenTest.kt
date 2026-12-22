@@ -44,6 +44,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.GraphicsMode
 import com.airgate.testutil.FailingReadsCrypto
+import com.airgate.ui.components.PIN_NOT_COUNTED_MESSAGE
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 
 /**
@@ -376,6 +377,33 @@ class AuthPinScreenTest {
     /** An empty key prefix fails every read: a Keystore failure that lasts. */
     @Test
     fun lastingKeystoreFailure_offersARetryAndNoLockout() = assertRetryAfterFailing("")
+
+    @Test
+    fun countThatCannotBeSaved_isShownAndNoPinIsCheckedUntilItCan() {
+        val crypto = FailingReadsCrypto()
+        val repository = SecurityStateRepository(freshPrefs(), crypto)
+        setPin(repository, PIN)
+        repository.incrementPinFailedAttempts()
+        crypto.failEncryptFor += "pin_failed_attempts_protected"
+        val authenticated = mutableStateOf(false)
+        launchScreen(repository) { authenticated.value = true }
+
+        listOf("000000", PIN).forEach { pin ->
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(pin)
+            composeRule.onNodeWithText(PIN_NOT_COUNTED_MESSAGE).assertDoesNotExist()
+            composeRule.onNodeWithText("Unlock").performScrollTo().performClick()
+            composeRule.waitUntil(timeoutMillis = 15_000) {
+                composeRule.onAllNodesWithText(PIN_NOT_COUNTED_MESSAGE).fetchSemanticsNodes().isNotEmpty() || authenticated.value
+            }
+            assertFalse(authenticated.value)
+        }
+
+        crypto.failEncryptFor.clear()
+        assertEquals(1, repository.getPinFailedAttempts())
+        composeRule.onNodeWithText("Unlock").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { authenticated.value }
+        assertEquals(0, repository.getPinFailedAttempts())
+    }
 
     private fun assertRetryAfterFailing(key: String) {
         val crypto = FailingReadsCrypto()

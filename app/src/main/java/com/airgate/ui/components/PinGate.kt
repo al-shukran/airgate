@@ -17,6 +17,7 @@
 package com.airgate.ui.components
 
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.PinTry
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.data.repository.StoredPin
 
@@ -83,6 +84,10 @@ internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecisio
         }
     }
 
+/** Shown when no PIN is checked because the wrong ones cannot be counted ([PinTry.NotCounted]). */
+internal const val PIN_NOT_COUNTED_MESSAGE =
+    "The PIN was not checked: the count of wrong PINs cannot be saved now. Try again."
+
 /**
  * Result of an unlock-screen PIN submit, resolved before any typed PIN is
  * verified.
@@ -96,8 +101,14 @@ internal sealed class AuthPinSubmitDecision {
     /** The typed PIN verified against the stored material; the owner is authenticated. */
     data object Unlock : AuthPinSubmitDecision()
 
-    /** The typed PIN did not match; the owner is refused and a failure may be counted. */
-    data object IncorrectPin : AuthPinSubmitDecision()
+    /** The typed PIN did not match; the failure is counted ([PinTry.Wrong]). */
+    data class IncorrectPin(val attempts: Int, val lockedUntil: Long?) : AuthPinSubmitDecision()
+
+    /** A lockout started since the screen last read it; the typed PIN was not checked. */
+    data class Locked(val until: Long) : AuthPinSubmitDecision()
+
+    /** Wrong PINs cannot be counted now, so the typed PIN was not checked. */
+    data object NotCounted : AuthPinSubmitDecision()
 
     /** No PIN is configured; the owner must set one before the app can be entered. */
     data object NoPinConfigured : AuthPinSubmitDecision()
@@ -111,7 +122,8 @@ internal sealed class AuthPinSubmitDecision {
 
 /**
  * Decides what an unlock-screen submit does. Shares [resolvePinGate] with the
- * verify dialog so the two PIN entry points can never disagree. [verifyPin] is
+ * verify dialog so the two PIN entry points can never disagree, and checks the
+ * PIN through [SecurityStateRepository.tryPin] like it. [verifyPin] is
  * injectable so the branch logic is exercised in pure-JVM tests without running
  * PBKDF2.
  */
@@ -125,15 +137,21 @@ internal fun decideAuthPinSubmit(
         is PinGateDecision.NoPinConfigured -> AuthPinSubmitDecision.NoPinConfigured
         is PinGateDecision.PinUnreadable -> AuthPinSubmitDecision.PinUnreadable
         is PinGateDecision.CheckFailed -> AuthPinSubmitDecision.CheckFailed
-        is PinGateDecision.Verify ->
-            when (verifyPin(typedPin, decision.salt, decision.expectedHash, decision.iterations, decision.algorithm)) {
-                true -> {
+        is PinGateDecision.Verify -> {
+            val result = repository.tryPin {
+                verifyPin(typedPin, decision.salt, decision.expectedHash, decision.iterations, decision.algorithm)
+            }
+            when (result) {
+                is PinTry.Correct -> {
                     onVerified(decision)
                     AuthPinSubmitDecision.Unlock
                 }
-                false -> AuthPinSubmitDecision.IncorrectPin
-                null -> AuthPinSubmitDecision.CheckFailed
+                is PinTry.Wrong -> AuthPinSubmitDecision.IncorrectPin(result.attempts, result.lockedUntil)
+                is PinTry.Locked -> AuthPinSubmitDecision.Locked(result.until)
+                is PinTry.NotCounted -> AuthPinSubmitDecision.NotCounted
+                is PinTry.NotChecked -> AuthPinSubmitDecision.CheckFailed
             }
+        }
     }
 }
 

@@ -72,6 +72,23 @@ sealed class StoredPin {
     data object CouldNotCheck : StoredPin()
 }
 
+/** How one PIN try ended ([PinStore.tryPin]). */
+sealed class PinTry {
+    data object Correct : PinTry()
+
+    /** A wrong PIN: [attempts] in a row now, and the lockout it started, if any. */
+    data class Wrong(val attempts: Int, val lockedUntil: Long?) : PinTry()
+
+    /** Not checked: a lockout runs until this [MonotonicClock.now] reading. */
+    data class Locked(val until: Long) : PinTry()
+
+    /** Not checked: the count of wrong PINs cannot be saved now. */
+    data object NotCounted : PinTry()
+
+    /** No verdict: the count, the lockout or the PIN could not be read or checked now. */
+    data object NotChecked : PinTry()
+}
+
 /**
  * Persistence of PIN credential material and its lockout state (failed-attempt
  * counter and exponential-backoff lockout deadline).
@@ -82,6 +99,9 @@ sealed class StoredPin {
  * attempts are entered from the lock screen and the verify dialog, which can
  * race a concurrent reset, so a lost update here would silently undercount
  * attempts and widen the brute-force window.
+ *
+ * A PIN is checked only through [tryPin], which saves the attempt as a failed
+ * one first: while the count cannot be saved, no PIN is checked at all.
  *
  * The counter and the deadline are protected values (encrypted, MACed, and
  * recorded in the store's manifest), like the credential itself: an edited,
@@ -141,6 +161,13 @@ internal class PinStore(
         private val lockoutLock = Any()
 
         /**
+         * Held for a whole [tryPin], so tries started together run one after the
+         * other. Not [lockoutLock]: a PIN check takes about a second, and opening a
+         * repository takes that lock on the main thread.
+         */
+        private val tryLock = Any()
+
+        /**
          * Repaired lockout deadlines not stored yet, by preferences file. A read
          * that finds the deadline deleted or unreadable computes the repair once
          * and hands its write to the write thread; until that write lands, every
@@ -148,6 +175,13 @@ internal class PinStore(
          * out by later reads. Guarded by itself, never held across keystore work.
          */
         private val pendingDeadlines = java.util.WeakHashMap<SharedPreferences, Long>()
+
+        /**
+         * The failed attempts as they should be stored, by preferences file, while
+         * the write that takes back a try or resets the count has failed. Every read
+         * returns them until a write succeeds. Guarded by [pendingDeadlines].
+         */
+        private val pendingAttempts = java.util.WeakHashMap<SharedPreferences, Int>()
     }
 
     /**
@@ -232,6 +266,7 @@ internal class PinStore(
      * the next wrong PIN locks instead of reopening the full attempt budget.
      */
     fun getPinFailedAttempts(): Int {
+        pendingAttempts()?.let { return it }
         if (!isMigrated(KEY_PIN_FAILED_ATTEMPTS)) {
             return runCatching { prefs.getInt(LEGACY_KEY_PIN_FAILED_ATTEMPTS, 0) }.getOrDefault(0).coerceAtLeast(0)
         }
@@ -239,13 +274,75 @@ internal class PinStore(
             ?: PinLockoutPolicy.MAX_ATTEMPTS
     }
 
-    /** Counts one failed attempt; null, storing nothing, when the count cannot be read now. */
+    private fun pendingAttempts(): Int? = synchronized(pendingDeadlines) { pendingAttempts[prefs] }
+
+    /**
+     * Runs one PIN try; [check] says whether the typed PIN is right, null when it
+     * could not be checked. The try is saved as a failed attempt, with the lockout
+     * that earns, before [check] runs, and taken back when the PIN is right or
+     * could not be checked. So a try that cannot be counted is never checked, right
+     * PIN or not, and one cut off by the end of the process stays counted. Slow:
+     * call it off the main thread.
+     */
+    fun tryPin(check: () -> Boolean?): PinTry {
+        synchronized(tryLock) {
+            val until = readPinLockoutUntil() ?: return PinTry.NotChecked
+            if (until > clock.now()) return PinTry.Locked(until)
+            val before = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return PinTry.NotChecked
+            val attempts = incrementPinFailedAttempts() ?: return PinTry.NotCounted
+            return when (check()) {
+                true -> {
+                    resetPinFailedAttempts()
+                    PinTry.Correct
+                }
+                false -> PinTry.Wrong(attempts, readPinLockoutUntil()?.takeIf { it > clock.now() })
+                null -> {
+                    saveFailures(before, until)
+                    PinTry.NotChecked
+                }
+            }
+        }
+    }
+
+    /**
+     * Counts one failed attempt and, from [PinLockoutPolicy.MAX_ATTEMPTS] on, starts
+     * the lockout it earns, in one write. Returns the count, or null when it cannot
+     * be read or saved now: nothing is counted then.
+     */
     fun incrementPinFailedAttempts(): Int? {
         synchronized(lockoutLock) {
-            val current = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return null
-            val count = if (current == Int.MAX_VALUE) Int.MAX_VALUE else current + 1
-            store.protectedPutString(KEY_PIN_FAILED_ATTEMPTS, count.toString())
-            return count
+            val until = readPinLockoutUntil() ?: return null
+            val before = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return null
+            val count = if (before == Int.MAX_VALUE) Int.MAX_VALUE else before + 1
+            val lockout = if (count < PinLockoutPolicy.MAX_ATTEMPTS) until else clock.now() + PinLockoutPolicy.lockoutMs(count)
+            if (saveFailures(count, lockout)) return count
+            // A failed disk write still changes the values in memory: put them back.
+            saveFailures(before, until)
+            return null
+        }
+    }
+
+    /**
+     * Stores the count and the lockout deadline in one write; true when they are
+     * stored. Until they are, every read in this process returns them.
+     */
+    private fun saveFailures(attempts: Int, lockoutUntil: Long): Boolean {
+        synchronized(lockoutLock) {
+            synchronized(pendingDeadlines) {
+                pendingAttempts[prefs] = attempts
+                pendingDeadlines[prefs] = lockoutUntil
+            }
+            if (lockoutUntil > 0L) clock.persistNow()
+            val stored = store.protectedPutAll(
+                listOf(KEY_PIN_FAILED_ATTEMPTS to attempts.toString(), KEY_PIN_LOCKOUT_UNTIL to lockoutUntil.toString())
+            )
+            if (stored) {
+                synchronized(pendingDeadlines) {
+                    pendingAttempts.remove(prefs)
+                    pendingDeadlines.remove(prefs)
+                }
+            }
+            return stored
         }
     }
 
@@ -253,9 +350,7 @@ internal class PinStore(
         synchronized(lockoutLock) {
             // Written as zero rather than removed, so a later deletion of either
             // key is detected instead of reading as a reset.
-            if (store.protectedPutAll(listOf(KEY_PIN_FAILED_ATTEMPTS to "0", KEY_PIN_LOCKOUT_UNTIL to "0"))) {
-                dropPendingDeadline(null)
-            }
+            saveFailures(0, 0L)
             prefs.edit {
                 remove(LEGACY_KEY_PIN_FAILED_ATTEMPTS)
                 remove(LEGACY_KEY_PIN_LOCKOUT_UNTIL)

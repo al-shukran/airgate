@@ -169,7 +169,7 @@ class AuthPinSubmitDecisionTest {
         val pinManager = PinManager()
 
         assertEquals(
-            AuthPinSubmitDecision.IncorrectPin,
+            AuthPinSubmitDecision.IncorrectPin(attempts = 1, lockedUntil = null),
             decideAuthPinSubmit(repository, pinManager::verifyPin, "000000")
         )
     }
@@ -179,7 +179,7 @@ class AuthPinSubmitDecisionTest {
         setReadablePin("123456")
 
         assertEquals(
-            AuthPinSubmitDecision.IncorrectPin,
+            AuthPinSubmitDecision.IncorrectPin(attempts = 1, lockedUntil = null),
             decideAuthPinSubmit(repository, rejectAll, "123456")
         )
     }
@@ -215,7 +215,7 @@ class AuthPinSubmitDecisionTest {
         val pinManager = PinManager()
 
         assertEquals(
-            AuthPinSubmitDecision.IncorrectPin,
+            AuthPinSubmitDecision.IncorrectPin(attempts = 1, lockedUntil = null),
             decideAuthPinSubmit(repository, pinManager::verifyPin, "12")
         )
     }
