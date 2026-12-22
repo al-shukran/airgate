@@ -131,15 +131,32 @@ class DhizukuServerIdentityTest {
         val context = object : ContextWrapper(null) {
             override fun getPackageName(): String = "com.airgate"
         }
-        val bridge = DhizukuDpmBridge(
+        // A connection that starts, so that only the identity check can refuse the owner.
+        val started = object : DhizukuBinderWrapper {
+            override fun isPermissionGranted() = true
+            override fun bindUserService(componentName: ComponentName, connection: Any) = true
+            override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
+            override fun addUserRestriction(admin: ComponentName, key: String) = true
+            override fun clearUserRestriction(admin: ComponentName, key: String) = true
+            override fun wipeDevice(flags: Int) = true
+        }
+        fun bridge(trusted: Boolean) = DhizukuDpmBridge(
             context = context,
-            connection = DhizukuConnection(context, null),
+            connection = DhizukuConnection(context, started),
             wrapper = null,
-            identityChecker = DhizukuServerIdentityChecker { _, _ -> false }
+            identityChecker = DhizukuServerIdentityChecker { _, _ -> trusted },
+            ownerResolver = object : DhizukuOwnerResolver {
+                override fun ownerPackageName(): String = DhizukuServerIdentity.PACKAGE_NAME
+                override fun ownerComponent(): ComponentName = validComponent
+            }
         )
 
-        assertFalse(bridge.getAdminComponent() != null)
-        assertFalse(bridge.wrappedDpm() != null)
+        assertEquals(validComponent, bridge(trusted = true).getAdminComponent())
+
+        val untrusted = bridge(trusted = false)
+        assertEquals(null, untrusted.getAdminComponent())
+        assertFalse(untrusted.availability() == DhizukuAvailability.AUTHORIZED)
+        assertEquals(null, untrusted.wrappedDpm())
     }
 
     @Test
