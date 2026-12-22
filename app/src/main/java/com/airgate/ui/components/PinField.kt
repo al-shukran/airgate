@@ -106,7 +106,7 @@ fun PinField(
                             },
                             shape = shape
                         )
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     innerTextField()

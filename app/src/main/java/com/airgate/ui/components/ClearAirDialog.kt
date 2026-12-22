@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -51,14 +52,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 
 /**
  * The dialog shell: an island at radius 28 with the title, the [body] in ink2, an
  * optional [content] block under it, and "Cancel" beside a small capsule ([danger]
  * for a destructive action). The body and [content] scroll together between the
- * fixed title and actions, a fade marks body text cut by the bottom edge, and the
- * window behind is dimmed.
+ * fixed title and actions, a fade marks body text cut by the bottom edge, the
+ * window behind is dimmed, and the dialog stays above the keyboard.
  */
 @Composable
 fun ClearAirDialog(
@@ -81,7 +83,10 @@ fun ClearAirDialog(
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
-        modifier = Modifier.border(1.dp, scheme.outlineVariant, shape),
+        // The dialog keeps itself clear of the system bars and the keyboard. Left to
+        // the window, the keyboard covers the actions of a tall dialog.
+        properties = DialogProperties(decorFitsSystemWindows = false),
+        modifier = Modifier.safeDrawingPadding().border(1.dp, scheme.outlineVariant, shape),
         shape = shape,
         containerColor = container,
         tonalElevation = 0.dp,
