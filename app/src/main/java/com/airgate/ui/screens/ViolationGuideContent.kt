@@ -99,15 +99,15 @@ internal val guideItems: List<ViolationGuideInfo> = listOf(
         violationType = ViolationType.WIFI_HOTSPOT_ENABLED,
         trigger = "the Wi-Fi hotspot is on \u2014 including if it was already on when monitoring started",
         alarmScreen = true,
-        addsPoint = false,
-        note = "Alarm and hardening only: no point, and never a wipe."
+        addsPoint = true,
+        note = "After an update, one already on at the first armed start raises the alarm without a point."
     ),
     ViolationGuideInfo(
         violationType = ViolationType.NFC_ENABLED,
         trigger = "NFC is on \u2014 including if it was already on when monitoring started",
-        alarmScreen = false,
-        addsPoint = false,
-        note = "Log entry only, for auditing. No alarm screen and no point."
+        alarmScreen = true,
+        addsPoint = true,
+        note = "After an update, one already on at the first armed start raises the alarm without a point."
     ),
     ViolationGuideInfo(
         violationType = ViolationType.TETHERING_RNDIS,

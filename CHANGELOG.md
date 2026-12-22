@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Wi-Fi hotspot and NFC are monitored like Bluetooth: either one that is on raises an alarm and adds a Wireless threat point, also when it was already on at the start, and shows in the wireless row of Shield Status. After an update from an earlier version, NFC or a hotspot that is on raises an alarm without a point at the first start. Left on, it adds a point at a later start, and at Threat Limit 1 that starts the wipe, so turn it off.
+
 ### Security
 
 - A Keystore operation that fails is no longer read as tampering with the stored state. It starts the tamper response only when it fails on three audit checks in a row, so a single Keystore error no longer wipes an armed or paused phone. A changed, deleted or older stored value still starts the tamper response at once. A check of the stored file that a Keystore error interrupted runs again before the next write and at the next audit check, and settings read during a Keystore error are read again once it answers.

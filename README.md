@@ -71,8 +71,8 @@ Every monitored condition, its trigger, response tier, whether it shows the full
 | Validated network | Any validated internet is present — Wi-Fi, cellular, ethernet or Bluetooth PAN | ALARM_STREAK | ✓ | ✓ | |
 | Airplane mode off | Airplane mode is off — including if it was already off when monitoring started | ALARM_STREAK | ✓ | ✓ | |
 | Bluetooth activity | Bluetooth is on — including if it was already on when monitoring started | ALARM_STREAK | ✓ | ✓ | Passive proximity events (device found / bond changed) are logged only |
-| Wi-Fi hotspot on | The Wi-Fi hotspot is on — including if it was already on when monitoring started | ALARM | ✓ | ✗ | Alarm and hardening only: no point, never a wipe |
-| NFC turned on | NFC is on — including if it was already on when monitoring started | LOG_ONLY | ✗ | ✗ | Audit-log only |
+| Wi-Fi hotspot on | The Wi-Fi hotspot is on — including if it was already on when monitoring started | ALARM_STREAK | ✓ | ✓ | After an update, one already on at the first armed start raises the alarm without a point |
+| NFC turned on | NFC is on — including if it was already on when monitoring started | ALARM_STREAK | ✓ | ✓ | After an update, one already on at the first armed start raises the alarm without a point |
 
 ### USB
 

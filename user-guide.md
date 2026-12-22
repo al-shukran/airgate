@@ -75,7 +75,9 @@ When you'd use it:
 - **After a breach** — look up the violation to understand what happened and what to fix.
 - **To tune false alarms** — the notes column explains the important exceptions, such as "a power-only charger or power bank is not a violation" and "passive Bluetooth proximity events are logged only".
 
-Three entries are special. **Wi-Fi transceiver enabled** and **NFC turned on** are **LOG_ONLY** — they appear in the catalogue and in Activity, but never raise an alarm and never add a point; they exist purely as an audit trail. **Wi-Fi hotspot on** raises the alarm and re-asserts the restrictions, but adds no point and never leads to a wipe. Most things that fire an alarm also add a point; the posture/tamper alarm (Device Protection Bypassed, step 6) is off by default until you enable it.
+One entry is special: **Wi-Fi transceiver enabled** is **LOG_ONLY** — it appears in the catalogue and in Activity, but it never raises an alarm and never adds a point. It exists purely as an audit trail. Most things that fire an alarm also add a point; the posture/tamper alarm (Device Protection Bypassed, step 6) is off by default until you enable it.
+
+**Wi-Fi hotspot on** and **NFC turned on** are scored like Bluetooth, with one exception. When Airgate is updated from a version that did not monitor them, a hotspot or NFC that is already on at the first armed start raises the alarm but adds no point. Turn it off then: if it is left on, a later start adds a point, and at Threat Limit 1 that point starts the wipe. NFC is on by default on many phones, so check it before arming a new install too.
 
 <img src="art/screens/mockups/guide-violations-light.png" alt="Violations guide" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
 

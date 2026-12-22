@@ -23,6 +23,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.nfc.NfcManager
@@ -51,16 +52,22 @@ import java.util.UUID
 class RadioStateDetector(
     private val context: Context,
     private val listener: SignalListener,
+    /** Called when the poll has read the hotspot or NFC as off [OFF_POLLS_TO_SETTLE] times in a row. */
+    private val onSettledOff: (ViolationType) -> Unit = {},
     private val isArmed: () -> Boolean = { true }
 ) : BroadcastReceiver() {
 
     // The broadcast receiver runs on the service's receiver thread while the
-    // poll runs on the audit thread, so the episode latches are guarded.
+    // poll runs on the audit thread, so the episode latches are guarded. A live
+    // read is made under the same lock: a broadcast handled between the read and
+    // the latch would otherwise be undone by the older value.
     private val radioLatchLock = Any()
     private var bluetoothReported = false
     private var airplaneReported = false
     private var hotspotReported = false
     private var nfcReported = false
+    private var hotspotOffPolls = 0
+    private var nfcOffPolls = 0
 
     override fun onReceive(context: Context, intent: Intent) {
         if (!isArmed()) {
@@ -68,49 +75,37 @@ class RadioStateDetector(
             return
         }
         val action = intent.action
+        val bluetoothState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+        val hotspotState = intent.getIntExtra(EXTRA_WIFI_AP_STATE, UNKNOWN_STATE)
+        val nfcState = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, UNKNOWN_STATE)
         // The airplane-mode setting is authoritative only for the airplane
         // broadcast (which fires on a real toggle). The raw (nullable) read is
         // passed through to the episode latch so an unreadable setting never
         // opens an episode — identical to the poll's failure semantics. Only the
         // broadcast decision function below coerces a failed read to airplane-ON
         // (safe), so a read error never fabricates a breach.
-        val rawAirplaneOn = if (action == Intent.ACTION_AIRPLANE_MODE_CHANGED) {
-            readAirplaneModeOn()
-        } else {
-            null
-        }
-        val isAirplaneModeOn = action == Intent.ACTION_AIRPLANE_MODE_CHANGED && (rawAirplaneOn ?: true)
-        val bluetoothState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
-        val hotspotState = intent.getIntExtra(EXTRA_WIFI_AP_STATE, UNKNOWN_STATE)
-        val nfcState = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, UNKNOWN_STATE)
+        var rawAirplaneOn: Boolean? = null
 
         // The state-change broadcasts consult the shared episode latches: the
         // latch moves even when nothing is emitted (e.g. airplane turning back on
         // clears it), and an already-reported episode is never reported a second
         // time.
-        val latch = when (action) {
-            Intent.ACTION_AIRPLANE_MODE_CHANGED -> synchronized(radioLatchLock) {
-                val r = resolveAirplaneState(airplaneReported, rawAirplaneOn)
-                airplaneReported = r.nextReported
-                r
+        val latch = synchronized(radioLatchLock) {
+            when (action) {
+                Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
+                    rawAirplaneOn = readAirplaneModeOn()
+                    resolveAirplaneState(airplaneReported, rawAirplaneOn).also { airplaneReported = it.nextReported }
+                }
+                BluetoothAdapter.ACTION_STATE_CHANGED ->
+                    resolveBluetoothState(bluetoothReported, bluetoothState).also { bluetoothReported = it.nextReported }
+                ACTION_WIFI_AP_STATE_CHANGED ->
+                    resolveSwitchState(hotspotReported, isHotspotOn(hotspotState)).also { hotspotReported = it.nextReported }
+                NfcAdapter.ACTION_ADAPTER_STATE_CHANGED ->
+                    resolveSwitchState(nfcReported, isNfcOn(nfcState)).also { nfcReported = it.nextReported }
+                else -> null
             }
-            BluetoothAdapter.ACTION_STATE_CHANGED -> synchronized(radioLatchLock) {
-                val r = resolveBluetoothState(bluetoothReported, bluetoothState)
-                bluetoothReported = r.nextReported
-                r
-            }
-            ACTION_WIFI_AP_STATE_CHANGED -> synchronized(radioLatchLock) {
-                val r = resolveSwitchState(hotspotReported, isHotspotOn(hotspotState))
-                hotspotReported = r.nextReported
-                r
-            }
-            NfcAdapter.ACTION_ADAPTER_STATE_CHANGED -> synchronized(radioLatchLock) {
-                val r = resolveSwitchState(nfcReported, isNfcOn(nfcState))
-                nfcReported = r.nextReported
-                r
-            }
-            else -> null
         }
+        val isAirplaneModeOn = action == Intent.ACTION_AIRPLANE_MODE_CHANGED && (rawAirplaneOn ?: true)
 
         resolveBreach(action, isAirplaneModeOn, bluetoothState, hotspotState, nfcState)
             ?.takeIf { latch == null || latch.shouldEmit }
@@ -132,45 +127,41 @@ class RadioStateDetector(
             resetLatches()
             return
         }
-        val bluetoothState = readBluetoothState()
-        val bluetoothResult = synchronized(radioLatchLock) {
-            val r = resolveBluetoothState(bluetoothReported, bluetoothState)
-            bluetoothReported = r.nextReported
-            r
+        val (bluetoothState, bluetoothResult) = synchronized(radioLatchLock) {
+            val state = readBluetoothState()
+            state to resolveBluetoothState(bluetoothReported, state).also { bluetoothReported = it.nextReported }
         }
         if (bluetoothResult.shouldEmit) {
             listener.onBreachDetected(bluetoothPollBreach(bluetoothState))
         }
 
-        val airplaneOn = readAirplaneModeOn()
         val airplaneResult = synchronized(radioLatchLock) {
-            val r = resolveAirplaneState(airplaneReported, airplaneOn)
-            airplaneReported = r.nextReported
-            r
+            resolveAirplaneState(airplaneReported, readAirplaneModeOn()).also { airplaneReported = it.nextReported }
         }
         if (airplaneResult.shouldEmit) {
             listener.onBreachDetected(airplanePollBreach())
         }
 
-        val hotspotState = readHotspotState()
-        val hotspotResult = synchronized(radioLatchLock) {
-            val r = resolveSwitchState(hotspotReported, isHotspotOn(hotspotState))
-            hotspotReported = r.nextReported
-            r
+        val (hotspotState, hotspotResult) = synchronized(radioLatchLock) {
+            val state = readHotspotState(context)
+            val on = isHotspotOn(state)
+            hotspotOffPolls = nextOffPolls(hotspotOffPolls, on)
+            state to resolveSwitchState(hotspotReported, on).also { hotspotReported = it.nextReported }
         }
         if (hotspotResult.shouldEmit) {
             listener.onBreachDetected(hotspotPollBreach(hotspotState))
         }
+        if (hotspotOffPolls == OFF_POLLS_TO_SETTLE) onSettledOff(ViolationType.WIFI_HOTSPOT_ENABLED)
 
-        val nfcEnabled = readNfcEnabled()
         val nfcResult = synchronized(radioLatchLock) {
-            val r = resolveSwitchState(nfcReported, nfcEnabled)
-            nfcReported = r.nextReported
-            r
+            val on = readNfcEnabled(context)
+            nfcOffPolls = nextOffPolls(nfcOffPolls, on)
+            resolveSwitchState(nfcReported, on).also { nfcReported = it.nextReported }
         }
         if (nfcResult.shouldEmit) {
             listener.onBreachDetected(nfcPollBreach())
         }
+        if (nfcOffPolls == OFF_POLLS_TO_SETTLE) onSettledOff(ViolationType.NFC_ENABLED)
     }
 
     private fun resetLatches() {
@@ -179,6 +170,8 @@ class RadioStateDetector(
             airplaneReported = false
             hotspotReported = false
             nfcReported = false
+            hotspotOffPolls = 0
+            nfcOffPolls = 0
         }
     }
 
@@ -212,30 +205,6 @@ class RadioStateDetector(
         }
     }
 
-    /**
-     * State of the tethered hotspot, or [UNKNOWN_STATE] when it cannot be read.
-     * `getWifiApState` is a system API missing from the public SDK that apps
-     * holding ACCESS_WIFI_STATE can call. A local-only hotspot is not part of
-     * this read; only its broadcast reports it.
-     */
-    internal fun readHotspotState(): Int {
-        return try {
-            val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            WifiManager::class.java.getMethod("getWifiApState").invoke(wifiManager) as Int
-        } catch (e: Exception) {
-            UNKNOWN_STATE
-        }
-    }
-
-    // Null (no NFC adapter, or a failed read) leaves the episode latch untouched.
-    private fun readNfcEnabled(): Boolean? {
-        return try {
-            context.getSystemService(NfcManager::class.java)?.defaultAdapter?.isEnabled
-        } catch (e: Exception) {
-            null
-        }
-    }
-
     fun getIntentFilter(): IntentFilter {
         return IntentFilter().apply {
             TRUSTED_BROADCAST_ACTIONS.forEach(::addAction)
@@ -251,6 +220,51 @@ class RadioStateDetector(
         private const val WIFI_AP_STATE_ENABLED = 13
         private const val WIFI_AP_STATE_FAILED = 14
         private const val UNKNOWN_STATE = -1
+
+        /**
+         * Polls in a row (about a minute) that must read the hotspot or NFC as
+         * off before it counts as off at the start. NFC reads as off while its
+         * service is still starting after a boot, so one such read is no proof.
+         */
+        internal const val OFF_POLLS_TO_SETTLE = 6
+
+        /** The off-poll count after one more reading; stops just past the limit so it is passed once. */
+        private fun nextOffPolls(previous: Int, on: Boolean?): Int =
+            if (on == false) minOf(previous + 1, OFF_POLLS_TO_SETTLE + 1) else 0
+
+        /**
+         * State of the tethered hotspot, or [UNKNOWN_STATE] when it cannot be read.
+         * `getWifiApState` is a system API missing from the public SDK that apps
+         * holding ACCESS_WIFI_STATE can call: the non-SDK lists published for
+         * API 29 to 36 allow it, so plain reflection works. A local-only hotspot is not part of this read; only its broadcast
+         * reports it.
+         */
+        internal fun readHotspotState(context: Context): Int {
+            return try {
+                val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                WifiManager::class.java.getMethod("getWifiApState").invoke(wifiManager) as Int
+            } catch (e: Exception) {
+                UNKNOWN_STATE
+            }
+        }
+
+        /** Whether the tethered hotspot is on; null when it cannot be read. */
+        internal fun readHotspotOn(context: Context): Boolean? =
+            readHotspotState(context).takeIf { it != UNKNOWN_STATE }?.let { it == WIFI_AP_STATE_ENABLED }
+
+        /** Whether NFC is on; a phone without NFC reads as off, a failed read as null. */
+        internal fun readNfcEnabled(context: Context): Boolean? {
+            return try {
+                val adapter = context.getSystemService(NfcManager::class.java)?.defaultAdapter
+                when {
+                    adapter != null -> adapter.isEnabled
+                    context.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC) -> null
+                    else -> false
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
 
         /**
          * Outcome of one radio-state observation for either mechanism: whether a
@@ -328,7 +342,8 @@ class RadioStateDetector(
                 nextReported = on ?: previousReported
             )
 
-        // FAILED can be the last state sent, with no DISABLED after it.
+        // FAILED is off: the platform sends it when the hotspot could not start or
+        // broke down, and no DISABLED has to follow it.
         private fun isHotspotOn(state: Int): Boolean? = when (state) {
             WIFI_AP_STATE_ENABLED -> true
             WIFI_AP_STATE_DISABLED, WIFI_AP_STATE_FAILED -> false

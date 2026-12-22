@@ -336,11 +336,11 @@ class RadioStateDetectorInstrumentedTest {
                     assertEquals("RADIO_POLL", breach.rawMetadata["source"])
                 }
                 ViolationType.WIFI_HOTSPOT_ENABLED -> {
-                    assertEquals(ResponseTier.ALARM, breach.tier)
+                    assertEquals(ResponseTier.ALARM_STREAK, breach.tier)
                     assertEquals("RADIO_POLL", breach.rawMetadata["source"])
                 }
                 ViolationType.NFC_ENABLED -> {
-                    assertEquals(ResponseTier.LOG_ONLY, breach.tier)
+                    assertEquals(ResponseTier.ALARM_STREAK, breach.tier)
                     assertEquals("RADIO_POLL", breach.rawMetadata["source"])
                 }
                 else -> throw AssertionError("unexpected poll breach ${breach.violationType}")
@@ -359,7 +359,7 @@ class RadioStateDetectorInstrumentedTest {
     @Test
     fun hotspotState_isReadableOnADevice() {
         // The read is not in the public SDK, so only a real image proves the app may call it.
-        val state = RadioStateDetector(context, RecordingListener()).readHotspotState()
+        val state = RadioStateDetector.readHotspotState(context)
 
         assertTrue("hotspot state could not be read: $state", state in 10..14)
     }

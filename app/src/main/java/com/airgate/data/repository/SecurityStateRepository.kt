@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
  *  - [AppConfigStore]: AppConfig persistence
  *  - [ViolationTracker]: per-violation-type breach scoring and alert rate limiting
  *  - [SelfDefenseStateStore]: Dhizuku transient-failure state
+ *  - [UpdateExemptionStore]: signals not yet scored after an update
  */
 class SecurityStateRepository(
     private val prefs: SharedPreferences,
@@ -60,6 +61,7 @@ class SecurityStateRepository(
     private val bootIdProvider: () -> String? = { null },
     private val pinKeyAvailable: () -> Boolean = PinManager::pinKeyExists,
     private val lockedBootCountdown: LockedBootCountdown? = null,
+    updatedInstallProvider: () -> Boolean = { false },
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -70,7 +72,8 @@ class SecurityStateRepository(
         { canScheduleExactAlarms(context) },
         bootCountProvider = { bootCount(context) },
         bootIdProvider = { bootId },
-        lockedBootCountdown = LockedBootCountdown(context)
+        lockedBootCountdown = LockedBootCountdown(context),
+        updatedInstallProvider = { isUpdatedInstall(context) }
     )
 
     companion object {
@@ -135,6 +138,17 @@ class SecurityStateRepository(
         }.getOrNull()
 
         /**
+         * True unless this install is known to be the first one. Android sets the
+         * install and update times to the same value on a first install and only
+         * moves the update time on an update. They are compared for equality, so a
+         * clock set back in between does not matter.
+         */
+        fun isUpdatedInstall(context: Context): Boolean = runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.lastUpdateTime != info.firstInstallTime
+        }.getOrDefault(true)
+
+        /**
          * The alarm's full-screen notification path is usable only when the app can
          * post notifications AND can send full-screen intents. On Android 14+ the
          * full-screen-intent permission is independently revocable (it is not
@@ -182,8 +196,12 @@ class SecurityStateRepository(
     private val configStore = AppConfigStore(prefs, store)
     private val violationTracker = ViolationTracker(prefs, store, clock) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
+    private val updateExemptionStore = UpdateExemptionStore(store)
 
     init {
+        // Read before the writes below. State without the exemption record is from
+        // an earlier version, whatever the install times say.
+        val freshInstall = store.isUnused() && !updatedInstallProvider()
         store.ensureManifest()
         // Plain records of earlier builds become protected ones, values unchanged,
         // only after the integrity checks above: a write before them would seal
@@ -191,6 +209,7 @@ class SecurityStateRepository(
         pinStore.migrateLegacyLockout()
         violationTracker.migrate()
         enforcementStateStore.migrateLegacyWipeDeadline()
+        if (freshInstall) updateExemptionStore.endAll()
     }
 
     fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()
@@ -579,6 +598,12 @@ class SecurityStateRepository(
      */
     fun claimScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Boolean =
         violationTracker.claimScoringGroupPoint(violationType, windowMs)
+
+    /** True while [violationType] raises its alarm without a point after an update (see [UpdateExemptionStore]). */
+    fun isExemptAfterUpdate(violationType: ViolationType): Boolean = updateExemptionStore.isExempt(violationType)
+
+    /** From now on [violationType] is scored normally. */
+    fun endUpdateExemption(violationType: ViolationType) = updateExemptionStore.end(violationType)
 
     fun shouldTriggerAlarmAlert(violationType: ViolationType, maxAlerts: Int, tailMinutes: Int): Boolean =
         violationTracker.shouldTriggerAlarmAlert(violationType, maxAlerts, tailMinutes)

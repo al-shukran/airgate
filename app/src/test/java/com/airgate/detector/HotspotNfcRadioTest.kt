@@ -52,11 +52,12 @@ class HotspotNfcRadioTest {
     class HotspotWifiManager : ShadowWifiManager() {
         var apState = AP_DISABLED
         var apStateReadFails = false
+        var duringRead: () -> Unit = {}
 
         @Implementation
         protected fun getWifiApState(): Int {
             if (apStateReadFails) throw SecurityException("hotspot state unavailable")
-            return apState
+            return apState.also { duringRead() }
         }
     }
 
@@ -149,7 +150,38 @@ class HotspotNfcRadioTest {
     }
 
     @Test
-    fun `nfc broadcast raises one log entry per on episode`() {
+    fun `a broadcast that arrives during the poll's read is not undone by it`() {
+        hotspotBroadcast(AP_ENABLED)
+        wifi.apState = AP_ENABLED
+        // Turned off after the poll has read "on" and before it has applied it.
+        val broadcast = Thread { hotspotBroadcast(AP_DISABLED) }
+        wifi.duringRead = {
+            broadcast.start()
+            broadcast.join(500)
+        }
+        detector.checkRadioState()
+        broadcast.join()
+        wifi.duringRead = {}
+        assertEquals("a hotspot already off raises no second alarm", listOf(HOTSPOT), signals())
+
+        hotspotBroadcast(AP_ENABLED)
+        assertEquals("the next on episode is reported", listOf(HOTSPOT, HOTSPOT), signals())
+    }
+
+    @Test
+    fun `a hotspot that failed is off, so the next one is reported by the poll`() {
+        wifi.apState = AP_ENABLED
+        detector.checkRadioState()
+        wifi.apState = AP_FAILED
+        detector.checkRadioState()
+        wifi.apState = AP_ENABLED
+        detector.checkRadioState()
+
+        assertEquals(listOf(HOTSPOT, HOTSPOT), signals())
+    }
+
+    @Test
+    fun `nfc broadcast raises one alarm per on episode`() {
         nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
         assertEquals(NONE, signals())
 
@@ -258,8 +290,8 @@ class HotspotNfcRadioTest {
         const val AP_ENABLED = 13
         const val AP_FAILED = 14
 
-        val HOTSPOT = "WIFI_HOTSPOT_ENABLED" to ResponseTier.ALARM
-        val NFC = "NFC_ENABLED" to ResponseTier.LOG_ONLY
+        val HOTSPOT = "WIFI_HOTSPOT_ENABLED" to ResponseTier.ALARM_STREAK
+        val NFC = "NFC_ENABLED" to ResponseTier.ALARM_STREAK
         val NONE = emptyList<Pair<String, ResponseTier>>()
     }
 }

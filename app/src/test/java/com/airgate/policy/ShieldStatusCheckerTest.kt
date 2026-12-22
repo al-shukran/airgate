@@ -40,6 +40,8 @@ class ShieldStatusCheckerTest {
                                         val result = ShieldStatusChecker.resolveWirelessBlockade(
                                             airplaneOn,
                                             bluetoothOn,
+                                            hotspotOn = false,
+                                            nfcOn = false,
                                             restrictions
                                         )
                                         val hasOpenState = airplaneOn == false || bluetoothOn == true ||
@@ -69,10 +71,31 @@ class ShieldStatusCheckerTest {
     }
 
     @Test
+    fun `hotspot and NFC show in the wireless row the way Bluetooth does`() {
+        val locked = ShieldWirelessRestrictions(true, true, true, true, true, true)
+        fun row(bluetoothOn: Boolean? = false, hotspotOn: Boolean? = false, nfcOn: Boolean? = false) =
+            ShieldStatusChecker.resolveWirelessBlockade(true, bluetoothOn, hotspotOn, nfcOn, locked)
+
+        assertEquals("Blocked", row().status)
+        assertTrue(row().isOk)
+        assertEquals("Open: bluetooth on", row(bluetoothOn = true).subtitle)
+        assertEquals("Open: hotspot on", row(hotspotOn = true).subtitle)
+        assertEquals("Open: NFC on", row(nfcOn = true).subtitle)
+        assertEquals("Unknown: hotspot state unavailable", row(hotspotOn = null).subtitle)
+        assertEquals("Unknown: NFC state unavailable", row(nfcOn = null).subtitle)
+        listOf(row(hotspotOn = true), row(nfcOn = true)).forEach {
+            assertEquals("Exposed", it.status)
+            assertFalse(it.isOk)
+        }
+    }
+
+    @Test
     fun `wireless unavailable policy is unknown and never green`() {
         val result = ShieldStatusChecker.resolveWirelessBlockade(
             airplaneOn = true,
             bluetoothOn = false,
+            hotspotOn = false,
+            nfcOn = false,
             restrictions = null
         )
 
@@ -86,6 +109,8 @@ class ShieldStatusCheckerTest {
         val result = ShieldStatusChecker.resolveWirelessBlockade(
             airplaneOn = true,
             bluetoothOn = false,
+            hotspotOn = false,
+            nfcOn = false,
             restrictions = ShieldWirelessRestrictions(null, true, true, true, true, true)
         )
 

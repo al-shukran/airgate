@@ -21,7 +21,7 @@ package com.airgate.service
  *
  * [tick] re-arms the network-callback registration, reports the network and
  * USB state the detectors dropped while the watchdog was paused, then runs the
- * Wi-Fi radio-state poll, the Bluetooth/airplane radio-state poll, the
+ * Wi-Fi radio-state poll, the radio-state poll (Bluetooth, airplane mode, hotspot, NFC), the
  * system-settings poll, and the tamper-only check, in that order, then checkpoints the monotonic
  * clock so a reboot loses little countdown or scoring time. Every step is isolated so a
  * failing monitor — including one that throws an [Error] rather than an
