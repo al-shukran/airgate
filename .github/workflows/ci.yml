@@ -30,6 +30,11 @@ jobs:
           tools/install-sdk-packages-test.sh
           tools/verify-release-tools-test.sh
 
+      - name: Runner OS check
+        run: |
+          tools/check-runner-os-test.sh
+          tools/check-runner-os.sh
+
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
