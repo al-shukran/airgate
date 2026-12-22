@@ -27,7 +27,7 @@ Not drawn, because the code added them later:
 - Security Activity with protection off and below the threshold: pill "Paused", sentence "No threat points are recorded. Protection is paused." (`activity-empty` and `activity-inactive` show the protection-on wording).
 - A disarm that could not be saved: "The wipe was not cancelled: the disarm could not be saved. Enter your Armed PIN again." as a Home snackbar, and as a Toast on the alarm screen (system-drawn).
 
-The wipe actions card is titled "Simulated Destructive Actions" in both modes, in the code as in the frames; keep it.
+The wipe actions card is titled "Simulated Destructive Actions" in live mode too: that is current code copy, which the redesign does not change.
 
 ## Screens (code to frame ids)
 | Screen | Code | Frame ids |
