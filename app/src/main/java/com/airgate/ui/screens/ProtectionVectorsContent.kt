@@ -104,7 +104,7 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                SectionLabel("SHIELD ARCHITECTURE", letterSpacing = 1.8.sp)
+                SectionLabel("SHIELD ARCHITECTURE")
 
                 Spacer(modifier = Modifier.height(24.dp))
 

@@ -62,8 +62,8 @@ class MainActivity : ComponentActivity() {
     // Hoisted to class scope so the lifecycle observer and the
     // recomposition layer share the same single source of truth.
     private val currentScreen = mutableStateOf(Screen.AUTH_PIN)
-    // Appearance preference: off by default, so the app renders with its brand
-    // #0055EA accent. Toggled from Settings; the theme recomposes immediately.
+    // Appearance preference: off by default, so the app renders in the Clear Air
+    // colors. Toggled from Settings; the theme recomposes immediately.
     private val useSystemColors = mutableStateOf(false)
     private lateinit var themePrefs: ThemePrefsStore
     // Which Guide tab to open next (0 = Protection Vectors, 1 = Violations).

@@ -18,14 +18,10 @@ package com.airgate.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,20 +50,22 @@ fun HardeningWipeScopeCard(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Self-Tamper Response", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
             Text("Action taken if the app signature is tampered. Lost Device Owner status raises an alarm and never wipes.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = config.selfTamperTier == ResponseTier.INSTANT_WIPE,
-                    onClick = { onConfigChange(config.copy(selfTamperTier = ResponseTier.INSTANT_WIPE)) },
-                    label = { Text("Instant Wipe") },
-                    modifier = Modifier.testTag("self_tamper_instant_wipe_chip")
+            SegmentedControl(
+                listOf(
+                    Segment(
+                        label = "Instant Wipe",
+                        selected = config.selfTamperTier == ResponseTier.INSTANT_WIPE,
+                        testTag = "self_tamper_instant_wipe_chip",
+                        onClick = { onConfigChange(config.copy(selfTamperTier = ResponseTier.INSTANT_WIPE)) }
+                    ),
+                    Segment(
+                        label = "Alarm + Streak",
+                        selected = config.selfTamperTier == ResponseTier.ALARM_STREAK,
+                        testTag = "self_tamper_alarm_streak_chip",
+                        onClick = { onConfigChange(config.copy(selfTamperTier = ResponseTier.ALARM_STREAK)) }
+                    )
                 )
-                FilterChip(
-                    selected = config.selfTamperTier == ResponseTier.ALARM_STREAK,
-                    onClick = { onConfigChange(config.copy(selfTamperTier = ResponseTier.ALARM_STREAK)) },
-                    label = { Text("Alarm + Streak") },
-                    modifier = Modifier.testTag("self_tamper_alarm_streak_chip")
-                )
-            }
+            )
         }
     }
 }
