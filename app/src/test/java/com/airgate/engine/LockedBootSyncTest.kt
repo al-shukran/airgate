@@ -62,7 +62,21 @@ class LockedBootSyncTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val prefs = InMemorySharedPreferences()
-    private val lockedPrefs = InMemorySharedPreferences()
+
+    /** Like a full disk while [failCommits] is set: the change is made in memory, and the commit fails. */
+    private class FailingCommits(private val inner: SharedPreferences) : SharedPreferences by inner {
+        var failCommits = false
+        override fun edit(): SharedPreferences.Editor {
+            val editor = inner.edit()
+            return object : SharedPreferences.Editor by editor {
+                override fun remove(key: String?): SharedPreferences.Editor { editor.remove(key); return this }
+                override fun commit(): Boolean = editor.commit() && !failCommits
+            }
+        }
+    }
+
+    private val lockedPrefs = FailingCommits(InMemorySharedPreferences())
+
     /** Fails, like a Keystore error, to encrypt the security state while [failState] is set. */
     private class StateWriteFails(private val d: PrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by d {
         var failState = false
@@ -166,6 +180,60 @@ class LockedBootSyncTest {
             LockedBootCountdown.Pending(120_000L, live = true, includeFrp = false),
             countdown.pending()
         )
+    }
+
+    @Test
+    fun aRecordThatCannotBeCleared_refusesTheDisarmAndKeepsTheCountdown() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+        unlock()
+        lockedPrefs.failCommits = true
+
+        repeat(2) { assertEquals(false, engine().cancelPendingWipe()) }
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(50_000L, repository.getWipeRemainingMs())
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+
+        lockedPrefs.failCommits = false
+        assertEquals(true, engine().cancelPendingWipe())
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertNull(countdown.pending())
+    }
+
+    @Test
+    fun aRecordThatCannotBeCleared_blocksNeitherTheWipeNorAnAlarm() {
+        engine().executeWipeState()
+        lockedPrefs.failCommits = true
+        elapsed += 120_000L
+
+        engine().reconcilePendingWipe()
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+
+        assertEquals("an alarm state is stored", true, repository.setSecurityState(SecurityState.ALARM_ACTIVE))
+        assertEquals(SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+    }
+
+    @Test
+    fun aFailedClear_isReportedAndTheNextOneClearsTheFile() {
+        val name = "locked_clear"
+        val stored = LockedBootCountdown(context.getSharedPreferences(name, Context.MODE_PRIVATE), { boot }, { elapsed })
+        stored.record(wipeDeadline = 1L, remainingMs = 60_000L, live = true, includeFrp = false)
+        val dir = java.io.File(context.dataDir, "shared_prefs")
+        fun inFile() = java.io.File(dir, "$name.xml").readText().contains("countdown_deadline")
+        assertEquals(true, inFile())
+
+        dir.setWritable(false)
+        try {
+            assertEquals(false, stored.clear())
+            assertEquals("still in the file", true, inFile())
+        } finally {
+            dir.setWritable(true)
+        }
+
+        assertEquals(true, stored.clear())
+        assertEquals(false, inFile())
     }
 
     @Test

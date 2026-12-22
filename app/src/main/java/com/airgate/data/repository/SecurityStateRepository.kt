@@ -343,6 +343,13 @@ class SecurityStateRepository(
 
     fun getSecurityState(): SecurityState = enforcementStateStore.getSecurityState()
 
+    /**
+     * Drops the device-protected countdown record; false when it is still in the
+     * file. Only a disarm acts on the result: a wipe or an alarm goes on, and the
+     * next change of the state or the deadline clears the record again.
+     */
+    fun clearLockedBootCountdown(): Boolean = lockedBootCountdown?.clear() ?: true
+
     /** Stores [state]; true when it is stored. */
     fun setSecurityState(state: SecurityState): Boolean {
         // Leaving the countdown drops the device-protected record before the

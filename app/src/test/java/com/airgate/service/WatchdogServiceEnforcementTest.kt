@@ -29,6 +29,7 @@ import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.destroyAndWait
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -65,7 +66,7 @@ class WatchdogServiceEnforcementTest {
                 .extras.getCharSequence(Notification.EXTRA_TEXT).toString()
             assertEquals("Open Airgate to see the protection status", text)
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 
@@ -78,9 +79,23 @@ class WatchdogServiceEnforcementTest {
             controller.startCommand(0, 1)
             assertTrue("set once the audit loop runs", WatchdogService.isRunning)
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
         assertFalse("cleared when the service is destroyed", WatchdogService.isRunning)
+    }
+
+    @Test
+    fun destroyAndWait_returnsOnlyAfterTheWorkOfTheServiceEnded() {
+        val controller = Robolectric.buildService(WatchdogService::class.java).create().startCommand(0, 1)
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        controller.get().enqueueEnforcement(Runnable {
+            Thread.sleep(500)
+            done.set(true)
+        })
+
+        controller.destroyAndWait()
+
+        assertTrue("the enqueued work ended before the test does", done.get())
     }
 
     @Test
@@ -108,7 +123,7 @@ class WatchdogServiceEnforcementTest {
             assertEquals("watchdog-enforcement", workerNames[0])
             release.countDown()
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 
@@ -167,7 +182,7 @@ class WatchdogServiceEnforcementTest {
             // this service alongside the breach, and an executed wipe stays final.
             waitUntil(5_000) { repo.getStreak() == 1 }
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 

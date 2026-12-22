@@ -248,14 +248,20 @@ class ThreatEngine(
 
     /**
      * The PIN-verified disarm. Returns false, changing nothing else, when the
-     * disarmed state could not be stored: the countdown keeps running with its
-     * deadline, and the caller tells the owner to try again.
+     * device-protected countdown record could not be cleared (it could still
+     * run the wipe after a restart) or the disarmed state could not be stored:
+     * the countdown keeps running with its deadline, and the caller tells the
+     * owner to try again.
      */
     fun cancelPendingWipe(): Boolean {
         synchronized(wipeTransitionLock) {
             val previous = repository.getSecurityState()
             // 0 can also mean an unreadable deadline: never recorded as time left.
             val remainingMs = repository.getWipeRemainingMs().takeIf { it > 0L } ?: Long.MAX_VALUE
+            if (!repository.clearLockedBootCountdown()) {
+                repository.syncLockedBootCountdown(atMostMs = remainingMs)
+                return false
+            }
             if (!repository.setSecurityState(SecurityState.ARMED_COMPLIANT)) {
                 // Not stored: this process goes back to the stored state too, and
                 // the countdown record to the time that was left.

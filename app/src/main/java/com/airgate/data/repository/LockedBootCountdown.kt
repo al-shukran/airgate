@@ -90,10 +90,15 @@ class LockedBootCountdown internal constructor(
         }
     }
 
-    /** Drops the record; committed, so a disarm followed at once by a restart never leaves it behind. */
-    fun clear() = synchronized(lock) {
-        if (!prefs.contains(KEY_DEADLINE)) return@synchronized
-        prefs.edit(commit = true) { remove(KEY_DEADLINE); remove(KEY_WIPE_DEADLINE); remove(KEY_LIVE); remove(KEY_FRP) }
+    /**
+     * Drops the record; true when it is gone from the file. Committed, so a
+     * disarm followed at once by a restart never leaves it behind. A failed
+     * commit still removes the keys in memory, so the commit runs even when
+     * they are missing there: it writes the file again after a failure and
+     * nothing when the file is current.
+     */
+    fun clear(): Boolean = synchronized(lock) {
+        prefs.edit().remove(KEY_DEADLINE).remove(KEY_WIPE_DEADLINE).remove(KEY_LIVE).remove(KEY_FRP).commit()
     }
 
     /**
