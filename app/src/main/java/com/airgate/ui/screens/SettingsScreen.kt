@@ -562,9 +562,7 @@ fun SettingsScreen(
 
             PrimaryActionButton(
                 text = "Done",
-                onClick = onBack,
-                height = 54.dp,
-                cornerRadius = 16.dp
+                onClick = onBack
             )
 
             TextButton(

@@ -56,7 +56,7 @@ fun FriendlyStatusRow(title: String, subtitle: String, status: String, isOk: Boo
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
-                color = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                color = if (isOk) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
             )
         }
     }

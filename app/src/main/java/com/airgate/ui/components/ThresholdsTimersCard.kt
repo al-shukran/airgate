@@ -19,7 +19,6 @@ package com.airgate.ui.components
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
 import com.airgate.domain.model.AppConfig
 
 /**
@@ -30,7 +29,7 @@ fun ThresholdsTimersCard(
     config: AppConfig,
     onConfigChange: (AppConfig) -> Unit
 ) {
-    SettingsCard(title = "THRESHOLDS & TIMERS", verticalSpacing = 20.dp) {
+    SettingsCard(title = "THRESHOLDS & TIMERS") {
         // Threat Limit Slider (1 to 10)
         SliderSettingRow(
             title = "Threat Limit (wipeThreshold)",

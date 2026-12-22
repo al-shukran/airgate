@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun PinSecurityCard(onNavigateToPinManagement: () -> Unit) {
-    SettingsCard(title = "PIN SECURITY & AUTHENTICATION", verticalSpacing = 12.dp) {
+    SettingsCard(title = "PIN SECURITY & AUTHENTICATION") {
         Text(
             text = "Your 6+ digit Armed PIN is keyed by this phone's keystore and hashed using PBKDF2-HMAC-SHA256 (600,000 rounds), so a copy of the stored hash cannot be guessed away from this phone. It protects app entry, alarm disarm, streak clearing, and setting edits.",
             fontSize = 12.sp,
