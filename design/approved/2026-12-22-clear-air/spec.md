@@ -136,7 +136,6 @@ Clear Air outline family: 24 x 24 grid, stroke 1.75, round caps and joins, no fi
 | plane | `Icons.Filled.AirplanemodeActive` | `<path d="M12 3c.8 0 1.4.8 1.4 1.8V9l7 4v2l-7-2v4l2 1.5V20l-3.400-1-3.4 1v-1.500L10.600 17v-4l-7 2v-2l7-4V4.800C10.600 3.800 11.200 3 12 3z"/>` |
 | usb | `Icons.Filled.Usb` | `<path d="M12 4v15M9 7l3-3 3 3M12 16l-5-3v-3M12 13l5-3V8"/><circle cx="12" cy="20" r="1.5"/>` |
 | shieldbang | `Icons.Filled.GppMaybe` | `<path d="M12 3l7 3v5c0 4.6-3 8.3-7 10-4-1.7-7-5.4-7-10V6zM12 8v5M12 16v.1"/>` |
-| restart | `Icons.Filled.RestartAlt` | `<path d="M5 12a7 7 0 1 0 2.2-5.1M5 4v4h4"/>` |
 
 ## Screen notes (top to bottom; gaps 16 unless stated)
 - **Gate (AuthPinScreen, PinManagementScreen)**: emblem 56, display title, body, fields gap 14, error lines, [setup/change: note with shield glyph], capsule. Content vertically centred, 24 gutter, scrolls on small phones. Back arrow only on Change PIN.
@@ -145,7 +144,7 @@ Clear Air outline family: 24 x 24 grid, stroke 1.75, round caps and joins, no fi
 - **Guide**: tabs; vectors = hero island + Defense Layers island (disc 40 with glyph, title, explanation, pill); violations = search field (52), chip row (horizontal scroll), legend (collapsible, quiet island), group heading with glyph, items as islands (title, Alarm/Log only and 1 pt/No pt pills, trigger, note).
 - **Settings**: Required Permissions island (bad border while anything is missing), System Colors island, Master Preferences, Posture & Tamper Alarms, PIN Security, Thresholds & Timers, Hardening & Wipe, Developer & Offline Testing (quiet), Done capsule, "Reset to factory defaults" rose text action. Each permission row: name rowT + pill, hint small, quiet small capsule(s). Battery optimization uses the neutral pill words "Exempt" / "Not exempt".
 - **Alarm**: paper, centred ring 88 (roseWash, rose 1 dp, shield-alert glyph 44), eyebrow category in rose, display title, body ink2, danger capsule pinned at the bottom, footnote small ink2. No tab bar (as today the alarm is its own activity).
-- **Wipe** (decision 2 option A): crimson gradient in both themes, status strip, beacon 92 (amber ring, pulse 1600 ms, off under reduced motion), display title, body #FCA5A5, panels (24 radius, 60 % container, 28 % border), amber progress bar, destructive-actions list with 18 dp check glyphs, status pill, white capsule "Reset Threat Score", footnote. Dialog on this screen uses the normal themed dialog.
+- **Wipe** (decision 2 option A): crimson gradient in both themes, status strip, beacon 92 (amber ring, pulse 1600 ms, off under reduced motion), display title, body #FCA5A5, panels (24 radius, 60 % container, 28 % border), amber progress bar, destructive-actions list with 18 dp check glyphs, status pill, white capsule "Reset Threat Score" (no icon), footnote. Dialog on this screen uses the normal themed dialog.
 
 Dialog frames fade the last lines of the body. The fade is the scroll cue for 200 % text: draw it only when the body scrolls. Otherwise the whole body, the PIN field included, is fully visible.
 
