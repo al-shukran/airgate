@@ -1,0 +1,163 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.ui.components
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+
+/**
+ * The dialog shell: an island at radius 28 with the title, the [body] in ink2, an
+ * optional [content] block under it, and "Cancel" beside a small capsule ([danger]
+ * for a destructive action). The body and [content] scroll together between the
+ * fixed title and actions, a fade marks body text cut by the bottom edge, and the
+ * window behind is dimmed.
+ */
+@Composable
+fun ClearAirDialog(
+    title: String,
+    body: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    onDismissRequest: () -> Unit = onDismiss,
+    danger: Boolean = false,
+    confirmEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit = {}
+) {
+    val scheme = MaterialTheme.colorScheme
+    val container = AlertDialogDefaults.containerColor
+    val shape = RoundedCornerShape(28.dp)
+    val scrollState = rememberScrollState()
+    var bodyHeight by remember { mutableIntStateOf(0) }
+
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        modifier = Modifier.border(1.dp, scheme.outlineVariant, shape),
+        shape = shape,
+        containerColor = container,
+        tonalElevation = 0.dp,
+        title = { Text(title) },
+        text = {
+            DialogDim()
+            Column(
+                modifier = Modifier
+                    .bottomFade(container) { viewportHeight ->
+                        dialogFadeShown(scrollState.value, viewportHeight, bodyHeight)
+                    }
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = body,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.onSizeChanged { bodyHeight = it.height }
+                )
+                content()
+            }
+        },
+        confirmButton = {
+            PrimaryActionButton(
+                text = confirmLabel,
+                onClick = onConfirm,
+                modifier = Modifier.width(IntrinsicSize.Max),
+                enabled = confirmEnabled,
+                style = if (danger) CapsuleStyle.Danger else CapsuleStyle.Primary,
+                small = true
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = dismissEnabled) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+/** AlertDialog does not read the scheme's scrim, so the dim is set on the dialog's window. */
+@Composable
+private fun DialogDim() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val night = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    SideEffect { window.setDimAmount(if (night) 0.45f else 0.28f) }
+}
+
+/**
+ * The fade shows only while the bottom edge of the scroll region cuts the body text,
+ * so it is never drawn over what follows the body and is gone once the body is past.
+ */
+internal fun dialogFadeShown(scrollOffset: Int, viewportHeight: Int, bodyHeight: Int): Boolean =
+    scrollOffset + viewportHeight < bodyHeight
+
+/** A 16 dp fade to [color] at the bottom edge while [shown]; drawn only, so it adds no semantics. */
+private fun Modifier.bottomFade(color: Color, shown: (viewportHeight: Int) -> Boolean) = drawWithContent {
+    drawContent()
+    if (shown(size.height.toInt())) {
+        val fade = 16.dp.toPx()
+        val top = size.height - fade
+        drawRect(
+            brush = Brush.verticalGradient(listOf(color.copy(alpha = 0f), color), startY = top, endY = size.height),
+            topLeft = Offset(0f, top),
+            size = Size(size.width, fade)
+        )
+    }
+}
+
+/** Scrolls [content] into view when it appears or [key] changes: a new error or lockout line. */
+@Composable
+internal fun ScrolledIntoView(key: Any, content: @Composable () -> Unit) {
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(key) {
+        withFrameNanos { } // it can be scrolled to only once it is laid out
+        requester.bringIntoView()
+    }
+    Box(modifier = Modifier.bringIntoViewRequester(requester)) { content() }
+}
