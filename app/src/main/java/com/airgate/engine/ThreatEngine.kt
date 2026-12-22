@@ -254,9 +254,13 @@ class ThreatEngine(
     fun cancelPendingWipe(): Boolean {
         synchronized(wipeTransitionLock) {
             val previous = repository.getSecurityState()
+            // 0 can also mean an unreadable deadline: never recorded as time left.
+            val remainingMs = repository.getWipeRemainingMs().takeIf { it > 0L } ?: Long.MAX_VALUE
             if (!repository.setSecurityState(SecurityState.ARMED_COMPLIANT)) {
-                // Not stored: this process goes back to the stored state too.
+                // Not stored: this process goes back to the stored state too, and
+                // the countdown record to the time that was left.
                 repository.setSecurityState(previous)
+                repository.syncLockedBootCountdown(atMostMs = remainingMs)
                 return false
             }
             repository.setWipeDeadline(0L)

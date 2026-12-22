@@ -53,6 +53,7 @@ class PlatformLimitsDocTest {
         assertTrue(limits.contains("A countdown can be cancelled only after unlocking"))
         assertTrue(limits.contains("each restart delays the wipe by about 10 seconds at most"))
         assertTrue(limits.contains("a start-up interrupted before that point is not counted"))
+        assertTrue(limits.contains("A boot that ends before the first unlock does not count for them"))
     }
 
     @Test

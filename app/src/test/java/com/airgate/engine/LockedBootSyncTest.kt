@@ -279,6 +279,23 @@ class LockedBootSyncTest {
     }
 
     @Test
+    fun aDisarmThatWasNotStored_keepsTheTimeOfTheLockedBootsBefore() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+        unlock()
+        crypto.failState = true
+
+        repeat(2) { assertEquals(false, engine().cancelPendingWipe()) }
+
+        crypto.failState = false
+        assertEquals(50_000L, repository.getWipeRemainingMs())
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+        assertEquals("a stored disarm still drops the record", true, engine().cancelPendingWipe())
+        assertNull(countdown.pending())
+    }
+
+    @Test
     fun repeatedUnlocksAndRestarts_neverExtendTheCountdown() {
         arm(dryRun = false)
         engine().executeWipeState()

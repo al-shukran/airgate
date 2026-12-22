@@ -30,6 +30,7 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -66,6 +67,20 @@ class WatchdogServiceEnforcementTest {
         } finally {
             controller.destroy()
         }
+    }
+
+    /** The countdown service before the first unlock stops only while this is true. */
+    @Test
+    fun isRunning_isTrueFromTheStartOfTheServiceUntilItIsDestroyed() {
+        WatchdogService.isRunning = false
+        val controller = Robolectric.buildService(WatchdogService::class.java).create()
+        try {
+            controller.startCommand(0, 1)
+            assertTrue("set once the audit loop runs", WatchdogService.isRunning)
+        } finally {
+            controller.destroy()
+        }
+        assertFalse("cleared when the service is destroyed", WatchdogService.isRunning)
     }
 
     @Test
