@@ -142,6 +142,9 @@ fun PinVerifyDialog(
                         is PinGateDecision.PinUnreadable -> {
                             errorMessage = "PIN data is unreadable. Action blocked."
                         }
+                        is PinGateDecision.CheckFailed -> {
+                            errorMessage = "The PIN could not be checked. Try again."
+                        }
                         is PinGateDecision.Verify -> {
                             // PBKDF2 (600k rounds) takes about a second; verify off the UI thread.
                             isVerifying = true

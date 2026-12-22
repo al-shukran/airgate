@@ -201,9 +201,6 @@ class SecurityStateRepository(
      */
     fun consumeKeystoreOutage(): Boolean = ProtectedPrefsStore.consumeOperationalFailureStreak()
 
-    /** True while a Keystore failure is recorded that no audit tick has counted yet. */
-    fun isKeystoreFailurePending(): Boolean = ProtectedPrefsStore.isOperationalFailurePending()
-
     // --- PIN credentials & lockout ---
 
     fun isPinSet(): Boolean = pinStore.isPinSet()
@@ -214,45 +211,58 @@ class SecurityStateRepository(
      * not merely a present one: a present-but-unreadable PIN would leave the
      * owner able to arm the device but never able to pass the disarm gates.
      */
-    fun isPinUsable(): Boolean {
-        if (!isPinSet()) return false
-        return usablePinData() != null
-    }
+    fun isPinUsable(): Boolean = readPin() is StoredPin.Usable
+
+    /** The stored PIN record when it can be verified ([StoredPin.Usable]), else null. */
+    fun usablePinData(): PinData? = (readPin() as? StoredPin.Usable)?.data
 
     /**
-     * The stored PIN record when it can be verified: readable, and for a
-     * keystore-keyed record ([PinManager.KEYED_ALGORITHM]) its keystore key
-     * still exists. A keyed record whose key is gone is unreadable, never a
-     * wrong PIN, so it cannot feed the lockout. A key that is gone also latches
-     * tamper at this read, so a PIN set again before the next audit tick
-     * cannot hide the loss; a keystore that cannot answer is recorded as an
-     * operational failure instead.
+     * The state of the stored PIN. A record is usable when it is readable and,
+     * for a keystore-keyed one ([PinManager.KEYED_ALGORITHM]), its keystore key
+     * still exists. A keyed record whose key is gone is lost, never a wrong PIN,
+     * so it cannot feed the lockout. A lost PIN latches tamper at this read, so
+     * a PIN set again before the next audit tick cannot hide the loss; a
+     * keystore that cannot answer is recorded as an operational failure instead
+     * and reads as [StoredPin.CouldNotCheck].
      */
-    fun usablePinData(): PinData? {
-        val data = getPinData() ?: return null
-        if (data.algorithm != PinManager.KEYED_ALGORITHM) return data
+    fun readPin(): StoredPin {
+        val pin = pinStore.readPin()
+        if (pin !is StoredPin.Usable || pin.data.algorithm != PinManager.KEYED_ALGORITHM) return pin
         val keyPresent = try {
             pinKeyAvailable()
         } catch (e: Exception) {
             ProtectedPrefsStore.markOperationalFailure()
-            return null
+            return StoredPin.CouldNotCheck
         }
-        if (!keyPresent) {
-            ProtectedPrefsStore.markTampered()
-            return null
-        }
-        return data
+        if (keyPresent) return pin
+        ProtectedPrefsStore.markTampered()
+        return StoredPin.Lost
     }
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
      *
+     * Replacing a stored PIN that is not lost needs the old one: without
+     * [currentPinVerified] such a save latches tamper. A lost PIN latched it
+     * when it was read.
+     *
      * @return true when the credential was durably persisted; false when the
      *   write was refused or failed, in which case the previous credential (if
      *   any) remains usable.
      */
-    fun savePin(pinHash: ByteArray, salt: ByteArray, iterations: Int, algorithm: String): Boolean =
-        synchronized(pinWriteLock) { pinStore.savePin(pinHash, salt, iterations, algorithm) }
+    fun savePin(
+        pinHash: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        algorithm: String,
+        currentPinVerified: Boolean = false
+    ): Boolean = synchronized(pinWriteLock) {
+        val unverifiedReplace = !currentPinVerified && pinStore.isPinStored() &&
+            ProtectedPrefsStore.withoutTamperLatch { readPin() } !is StoredPin.Lost
+        val saved = pinStore.savePin(pinHash, salt, iterations, algorithm)
+        if (saved && unverifiedReplace) ProtectedPrefsStore.markTampered()
+        saved
+    }
 
     /**
      * Saves the PIN record only while the stored hash is still [expectedHash]
@@ -546,14 +556,23 @@ class SecurityStateRepository(
      * PIN to verify, and every save disarms (above), so the refusal is skipped:
      * it would leave the owner armed-but-unable-to-disarm.
      *
+     * While the Keystore fails, so the PIN could not be checked or the stored
+     * config could not be read, nothing is saved: the stored config stays.
+     *
      * Returns the effective config (which may differ from the requested one).
      */
     fun saveConfig(config: AppConfig, armedPinVerified: Boolean = false): AppConfig {
+        val failures = ProtectedPrefsStore.operationalFailures()
         val stored = configStore.getConfig()
-        if (!armedPinVerified && stored.isWeakenedBy(config) && isPinUsable()) return stored
+        val pin = readPin()
+        // A config read during a Keystore failure holds fallbacks: a change
+        // cannot be judged against it.
+        if (pin is StoredPin.CouldNotCheck || ProtectedPrefsStore.operationalFailures() != failures) return stored
+        val pinUsable = pin is StoredPin.Usable
+        if (!armedPinVerified && stored.isWeakenedBy(config) && pinUsable) return stored
         val enablingNow = config.isEnabled && !stored.isEnabled
         val effective = when {
-            config.isEnabled && !isPinUsable() -> config.copy(isEnabled = false)
+            config.isEnabled && !pinUsable -> config.copy(isEnabled = false)
             enablingNow && !notificationsAllowedProvider() -> config.copy(isEnabled = false)
             enablingNow && !bluetoothConnectAllowedProvider() -> config.copy(isEnabled = false)
             enablingNow && !exactAlarmAllowedProvider() -> config.copy(isEnabled = false)

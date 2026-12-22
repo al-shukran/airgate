@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.StoredPin
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
@@ -145,8 +146,9 @@ fun SettingsScreen(
     val queuedHolder = remember { arrayOfNulls<AppConfig>(1) }
     fun saveConfig(newConfig: AppConfig) {
         // While armed, a change that weakens enforcement waits for the Armed
-        // PIN; the config stays untouched until it is verified. An unusable PIN
-        // cannot be verified: the change goes on to the disarm below instead.
+        // PIN; the config stays untouched until it is verified. A missing or lost
+        // PIN cannot be verified: the change goes on to the disarm below instead.
+        // One the keystore could not check now is asked for as usual.
         // Judged against the saved config and any config still on the write
         // thread (armed as shown here, since an arm or pause is saved at once),
         // so undoing a change not handed to the write thread yet needs no PIN.
@@ -155,14 +157,16 @@ fun SettingsScreen(
         val saved = (repository.getConfigWithoutRepair() ?: config).copy(isEnabled = config.isEnabled)
         val queued = queuedHolder[0]?.copy(isEnabled = config.isEnabled)
         val weakens = saved.isWeakenedBy(newConfig) || queued?.isWeakenedBy(newConfig) == true
-        if (weakens && repository.isPinUsable()) {
+        val pin = repository.readPin()
+        val noPin = pin is StoredPin.NotSet || pin is StoredPin.Lost
+        if (weakens && !noPin) {
             weakeningConfirm = config to newConfig
             return
         }
-        // The watchdog must never be enabled without a usable Armed PIN.
+        // The watchdog must never be enabled without an Armed PIN.
         // Coerce here so the local UI state also snaps back, mirroring the
         // central guard in SecurityStateRepository.saveConfig().
-        val effective = if (newConfig.isEnabled && !repository.isPinUsable()) {
+        val effective = if (newConfig.isEnabled && noPin) {
             newConfig.copy(isEnabled = false)
         } else {
             newConfig
@@ -174,8 +178,10 @@ fun SettingsScreen(
             delay(300)
             val pending = config
             queuedHolder[0] = pending
-            SecurityStateRepository.write { repository.saveConfig(pending) }
+            val saved = SecurityStateRepository.write { repository.saveConfig(pending) }
             dirtyHolder[0] = false
+            // A save the repository refused is not shown as made.
+            if (config == pending) config = saved
         }
     }
     // Starts persisting the current config now, on the write thread. Used by
@@ -186,8 +192,12 @@ fun SettingsScreen(
         saveJobHolder[0]?.cancel()
         val pending = config
         queuedHolder[0] = pending
-        SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
+        val saved = SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
         dirtyHolder[0] = false
+        settingsScope.launch {
+            val effective = saved.await()
+            if (config == pending) config = effective
+        }
     }
     // Applies and persists at once a change whose Armed PIN was just verified.
     // The screen shows the saved result unless another change came in meanwhile.

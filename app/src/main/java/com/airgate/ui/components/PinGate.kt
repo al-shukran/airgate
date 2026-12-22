@@ -18,6 +18,7 @@ package com.airgate.ui.components
 
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.StoredPin
 
 /**
  * Result of resolving the armed-PIN gate for a security-sensitive action,
@@ -32,9 +33,12 @@ internal sealed class PinGateDecision {
 
     /**
      * A PIN is configured but its stored material cannot be read or decoded
-     * (tamper, corruption, keystore failure). The action is refused.
+     * (tamper, corruption, a deleted keystore key). The action is refused.
      */
     data object PinUnreadable : PinGateDecision()
+
+    /** The PIN could not be checked (a keystore error). The action is refused; a retry can succeed. */
+    data object CheckFailed : PinGateDecision()
 
     /**
      * PIN material is available; the typed PIN must be verified against it.
@@ -57,19 +61,22 @@ internal sealed class PinGateDecision {
  *
  * Returns [PinGateDecision.NoPinConfigured] when no PIN is on file,
  * [PinGateDecision.PinUnreadable] when a PIN exists but its material cannot be
- * read (never treated as authorization), and [PinGateDecision.Verify] with the
- * stored hash/salt/iterations/algorithm when verification should proceed.
+ * read (never treated as authorization), [PinGateDecision.CheckFailed] when the
+ * keystore failed, and [PinGateDecision.Verify] with the stored
+ * hash/salt/iterations/algorithm when verification should proceed.
  */
-internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecision {
-    if (!repository.isPinSet()) return PinGateDecision.NoPinConfigured
-    val pinData = repository.usablePinData() ?: return PinGateDecision.PinUnreadable
-    return PinGateDecision.Verify(
-        expectedHash = pinData.hash,
-        salt = pinData.salt,
-        iterations = pinData.iterations,
-        algorithm = pinData.algorithm
-    )
-}
+internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecision =
+    when (val pin = repository.readPin()) {
+        is StoredPin.NotSet -> PinGateDecision.NoPinConfigured
+        is StoredPin.Lost -> PinGateDecision.PinUnreadable
+        is StoredPin.CouldNotCheck -> PinGateDecision.CheckFailed
+        is StoredPin.Usable -> PinGateDecision.Verify(
+            expectedHash = pin.data.hash,
+            salt = pin.data.salt,
+            iterations = pin.data.iterations,
+            algorithm = pin.data.algorithm
+        )
+    }
 
 /**
  * Result of an unlock-screen PIN submit, resolved before any typed PIN is
@@ -112,6 +119,7 @@ internal fun decideAuthPinSubmit(
     return when (val decision = resolvePinGate(repository)) {
         is PinGateDecision.NoPinConfigured -> AuthPinSubmitDecision.NoPinConfigured
         is PinGateDecision.PinUnreadable -> AuthPinSubmitDecision.PinUnreadable
+        is PinGateDecision.CheckFailed -> AuthPinSubmitDecision.CheckFailed
         is PinGateDecision.Verify ->
             when (verifyPin(typedPin, decision.salt, decision.expectedHash, decision.iterations, decision.algorithm)) {
                 true -> {

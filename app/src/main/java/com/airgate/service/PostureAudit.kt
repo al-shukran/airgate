@@ -19,6 +19,7 @@ package com.airgate.service
 import android.content.Context
 import com.airgate.BuildConfig
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.StoredPin
 import com.airgate.defense.SelfDefenseManager
 import com.airgate.detector.SignalListener
 import com.airgate.dhizuku.DhizukuManager
@@ -190,12 +191,11 @@ class PostureAudit(
      * protected-state tamper. The failed read latches the store's tamper flag;
      * consuming it here keeps the next cycle's [processPendingStateTamper] from
      * double-firing the same read. A read that failed only because the Keystore
-     * did not answer is not escalated here: [processKeystoreOutage] counts it.
+     * did not answer is not a lost PIN: [processKeystoreOutage] counts it.
      */
     private fun checkPinCredentialTamper(): Boolean {
-        if (!repository.isPinSet()) return false
-        if (repository.isPinUsable()) return false
-        if (!repository.consumeStateTamperFlag() && repository.isKeystoreFailurePending()) return false
+        if (repository.readPin() !is StoredPin.Lost) return false
+        repository.consumeStateTamperFlag()
         threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"
         )

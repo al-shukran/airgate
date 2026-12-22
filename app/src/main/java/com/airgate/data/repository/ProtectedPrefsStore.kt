@@ -278,11 +278,17 @@ internal class ProtectedPrefsStore(
      * latches tamper, a crypto-provider failure is recorded as operational.
      */
     private fun verified(key: String, stored: String): String? = try {
-        tryUnprotect(key, stored) ?: run {
-            markTampered()
-            null
-        }
+        unprotectOrThrow(key, stored)
     } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /**
+     * [stored] verified and decrypted, or null (tamper is latched) when it fails
+     * verification. Throws [CryptoUnavailableException] when the Keystore failed.
+     */
+    fun unprotectOrThrow(key: String, stored: String): String? = tryUnprotect(key, stored) ?: run {
+        markTampered()
         null
     }
 
@@ -308,14 +314,11 @@ internal class ProtectedPrefsStore(
     fun readProtectedValue(key: String): String? {
         val stored = readStoredString(key) ?: run {
             // A readable manifest that lists the key means it was deleted. An
-            // unreadable one already latched tamper, unless the Keystore failed.
-            if (isRecorded(key)) markTampered()
+            // unreadable one already latched tamper, or throws when the Keystore failed.
+            if (readManifestOrThrow()?.contains(key) == true) markTampered()
             return null
         }
-        return tryUnprotect(key, stored) ?: run {
-            markTampered()
-            null
-        }
+        return unprotectOrThrow(key, stored)
     }
 
     /**
@@ -504,6 +507,24 @@ internal class ProtectedPrefsStore(
      */
     fun wasWritten(key: String): Boolean {
         val manifest = readManifest() ?: return true
+        return key in manifest
+    }
+
+    /**
+     * Like [wasWritten], but throws [CryptoUnavailableException] when the Keystore
+     * failed, also when only the marker that tells a deleted file from a fresh
+     * install could not be read.
+     */
+    fun wasWrittenOrThrow(key: String): Boolean {
+        if (!anchorSeen && readStoredString(KEY_MANIFEST) == null) {
+            try {
+                checkNotNull(keystore) { "no crypto available" }.isStateAnchored()
+            } catch (e: Exception) {
+                markOperationalFailure()
+                throw CryptoUnavailableException("keystore failed to read the state marker", e)
+            }
+        }
+        val manifest = readManifestOrThrow() ?: return true
         return key in manifest
     }
 

@@ -54,6 +54,25 @@ data class PinData(
 }
 
 /**
+ * What a read of the stored Armed PIN found. Only [Usable] can verify a PIN;
+ * [Lost] and [CouldNotCheck] are kept apart because only a lost PIN may be set
+ * again without the old one.
+ */
+sealed class StoredPin {
+    /** No PIN was ever set. */
+    data object NotSet : StoredPin()
+
+    /** The record is readable and, when it is keyed, its keystore key exists. */
+    data class Usable(val data: PinData) : StoredPin()
+
+    /** The record is damaged or deleted, or its keystore key is gone. Tamper is latched. */
+    data object Lost : StoredPin()
+
+    /** The Keystore failed now: no verdict on the PIN. Recorded as an operational failure. */
+    data object CouldNotCheck : StoredPin()
+}
+
+/**
  * Persistence of PIN credential material and its lockout state (failed-attempt
  * counter and exponential-backoff lockout deadline).
  *
@@ -134,10 +153,27 @@ internal class PinStore(
      * has since been deleted still counts as set (its read fails closed and
      * latches tamper), so deleting it never reopens first-run setup.
      */
-    fun isPinSet(): Boolean {
-        if (prefs.contains(KEY_PIN_RECORD)) return true
-        if (prefs.contains(KEY_PIN_HASH) && prefs.contains(KEY_PIN_SALT)) return true
-        return store.wasWritten(KEY_PIN_RECORD)
+    fun isPinSet(): Boolean = isPinStored() || store.wasWritten(KEY_PIN_RECORD)
+
+    /** True when a credential is in the file now, readable or not. */
+    fun isPinStored(): Boolean =
+        prefs.contains(KEY_PIN_RECORD) || (prefs.contains(KEY_PIN_HASH) && prefs.contains(KEY_PIN_SALT))
+
+    /**
+     * The stored credential; the keystore key of a keyed record is not checked
+     * here. A record that cannot be read latches tamper, a Keystore failure does not.
+     */
+    fun readPin(): StoredPin = try {
+        if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
+            StoredPin.NotSet
+        } else {
+            readPinData()?.let { StoredPin.Usable(it) } ?: run {
+                ProtectedPrefsStore.markTampered()
+                StoredPin.Lost
+            }
+        }
+    } catch (e: CryptoUnavailableException) {
+        StoredPin.CouldNotCheck
     }
 
     /**
@@ -157,18 +193,25 @@ internal class PinStore(
         return store.protectedPutAll(listOf(KEY_PIN_RECORD to record))
     }
 
-    fun getPinData(): PinData? {
-        if (prefs.contains(KEY_PIN_RECORD) || store.wasWritten(KEY_PIN_RECORD)) {
+    fun getPinData(): PinData? = try {
+        readPinData()
+    } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /** Throws [CryptoUnavailableException] when the Keystore failed. */
+    private fun readPinData(): PinData? {
+        if (prefs.contains(KEY_PIN_RECORD) || store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
             // The record is the source of truth once written. A present-but-
             // unreadable or deleted record is tamper/corruption and fails closed:
             // it never falls through to a legacy credential, so a downgrade
             // cannot mask a corrupted or deleted record.
-            val record = store.readProtectedValueOrNull(KEY_PIN_RECORD) ?: return null
+            val record = store.readProtectedValue(KEY_PIN_RECORD) ?: return null
             return parseRecord(record)
         }
-        val hashB64 = store.unprotectString(KEY_PIN_HASH, prefs.getString(KEY_PIN_HASH, null) ?: return null, "")
-        val saltB64 = store.unprotectString(KEY_PIN_SALT, prefs.getString(KEY_PIN_SALT, null) ?: return null, "")
-        if (hashB64.isEmpty() || saltB64.isEmpty()) return null
+        val hashB64 = store.unprotectOrThrow(KEY_PIN_HASH, prefs.getString(KEY_PIN_HASH, null) ?: return null)
+        val saltB64 = store.unprotectOrThrow(KEY_PIN_SALT, prefs.getString(KEY_PIN_SALT, null) ?: return null)
+        if (hashB64.isNullOrEmpty() || saltB64.isNullOrEmpty()) return null
         return try {
             val hash = Base64.getDecoder().decode(hashB64)
             val salt = Base64.getDecoder().decode(saltB64)

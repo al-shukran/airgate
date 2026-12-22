@@ -43,6 +43,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.GraphicsMode
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 
 /**
@@ -343,6 +344,50 @@ class AuthPinScreenTest {
         assertTrue(corrupted.isPinUsable())
     }
 
+    @Test
+    fun failedKeyLookup_offersARetryAndNoNewPin() {
+        var keyFails = false
+        val repository = SecurityStateRepository(
+            freshPrefs(),
+            pinKeyAvailable = { if (keyFails) throw java.security.KeyStoreException("keystore busy") else true }
+        )
+        setPin(repository, PIN, PinManager.KEYED_ALGORITHM)
+        keyFails = true
+
+        assertRetryThenUnlock(repository) { keyFails = false }
+    }
+
+    @Test
+    fun failedRecordRead_offersARetryAndNoNewPin() {
+        val crypto = FailingReadsCrypto()
+        val repository = SecurityStateRepository(freshPrefs(), crypto)
+        setPin(repository, PIN)
+        crypto.failMacFor += "pin_record"
+
+        assertRetryThenUnlock(repository) { crypto.failMacFor.clear() }
+    }
+
+    private fun assertRetryThenUnlock(repository: SecurityStateRepository, recover: () -> Unit) {
+        val authenticated = mutableStateOf(false)
+        launchScreen(repository) { authenticated.value = true }
+
+        composeRule.onNodeWithText("The PIN could not be checked. Try again.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Re-provision PIN").assertDoesNotExist()
+        // Still failing: the retry changes nothing.
+        composeRule.onNodeWithText("Try again").performScrollTo().performClick()
+        composeRule.onNodeWithText("Re-provision PIN").assertDoesNotExist()
+        composeRule.onNodeWithText("Create Armed PIN").assertDoesNotExist()
+        assertFalse(authenticated.value)
+        assertEquals(0, repository.getPinFailedAttempts())
+
+        recover()
+        composeRule.onNodeWithText("Try again").performScrollTo().performClick()
+        composeRule.onNodeWithText("The PIN could not be checked. Try again.").assertDoesNotExist()
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Unlock").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { authenticated.value }
+    }
+
     private fun freshPrefs(): SharedPreferences {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -352,11 +397,16 @@ class AuthPinScreenTest {
 
     private fun freshRepository(): SecurityStateRepository = SecurityStateRepository(freshPrefs())
 
-    private fun setPin(repository: SecurityStateRepository, pin: String) {
+    private fun setPin(
+        repository: SecurityStateRepository,
+        pin: String,
+        algorithm: String = PinManager.DEFAULT_ALGORITHM
+    ) {
+        PinManager.ensurePinKey()
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
-        val hash = pinManager.hashPin(pin, salt)
-        repository.savePin(hash, salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        val hash = pinManager.hashPin(pin, salt, PinManager.DEFAULT_ITERATIONS, algorithm)
+        repository.savePin(hash, salt, PinManager.DEFAULT_ITERATIONS, algorithm)
     }
 
     private fun launchScreen(repository: SecurityStateRepository, onAuthenticated: () -> Unit) {

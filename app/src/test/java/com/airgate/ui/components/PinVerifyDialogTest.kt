@@ -257,6 +257,28 @@ class PinVerifyDialogTest {
         assertFalse(verified.value)
     }
 
+    @Test
+    fun failedKeyLookup_isShownAsNotChecked() {
+        var keyFails = false
+        val repository = SecurityStateRepository(
+            freshPrefs(),
+            pinKeyAvailable = { if (keyFails) throw java.security.KeyStoreException("keystore busy") else true }
+        )
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(pinManager.hashNewPin(PIN, salt), salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        keyFails = true
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+
+        composeRule.onNodeWithText("The PIN could not be checked. Try again.").assertIsDisplayed()
+        assertFalse(verified.value)
+        assertEquals(0, repository.getPinFailedAttempts())
+    }
+
     private object UnusableKey : javax.crypto.SecretKey {
         private fun readResolve(): Any = UnusableKey
         override fun getAlgorithm() = "HmacSHA256"

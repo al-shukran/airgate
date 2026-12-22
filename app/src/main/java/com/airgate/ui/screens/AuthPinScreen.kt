@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.StoredPin
 import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.ErrorText
 import com.airgate.ui.components.HeroIconBadge
@@ -66,14 +68,19 @@ fun AuthPinScreen(
     repository: SecurityStateRepository,
     onAuthenticated: () -> Unit
 ) {
-    val isSetupMode = !repository.isPinSet()
+    // "Try again" raises this to read the PIN once more.
+    var pinReads by remember { mutableIntStateOf(0) }
+    val storedPin = pinReads.let { repository.readPin() }
+    val isSetupMode = storedPin is StoredPin.NotSet
     val activity = androidx.activity.compose.LocalActivity.current
     // Re-provision mode: the owner is setting a fresh PIN because the stored
     // material is missing or unreadable. Overrides first-time-setup detection so
     // an owner whose PIN data cannot be read is not permanently locked out.
     var reProvisionMode by remember { mutableStateOf(false) }
     val inSetupMode = isSetupMode || reProvisionMode
-    val pinUnreadable = !inSetupMode && !repository.isPinUsable()
+    val pinUnreadable = !inSetupMode && storedPin is StoredPin.Lost
+    // The keystore failed: the PIN may be fine, so it is never set again from here.
+    val pinCheckFailed = !inSetupMode && storedPin is StoredPin.CouldNotCheck
     var pinText by remember { mutableStateOf("") }
     var confirmPinText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
@@ -85,8 +92,9 @@ fun AuthPinScreen(
     val remainingLockedMs = (lockoutUntil - now).coerceAtLeast(0L)
     // The lockout throttles guesses against a readable PIN. It never applies in
     // setup/re-provision (there is no credential to guess yet) and never against
-    // unreadable material (a storage fault is not a wrong guess).
-    val isLocked = remainingLockedMs > 0 && !inSetupMode && !pinUnreadable
+    // unreadable material (a storage fault is not a wrong guess). While the PIN
+    // cannot be checked the button only reads it again, so no guess is possible.
+    val isLocked = remainingLockedMs > 0 && !inSetupMode && !pinUnreadable && !pinCheckFailed
 
     LaunchedEffect(isLocked) {
         while (lockoutUntil > repository.getMonotonicNow()) {
@@ -177,6 +185,10 @@ fun AuthPinScreen(
                     ErrorText(errorMessage)
                 }
 
+                if (pinCheckFailed && errorMessage.isEmpty()) {
+                    ErrorText("The PIN could not be checked. Try again.")
+                }
+
                 if (pinUnreadable) {
                     ErrorText(
                         "PIN data is unreadable. App entry is blocked — this can happen if the protected storage was corrupted. Re-provision the Armed PIN to continue."
@@ -210,6 +222,7 @@ fun AuthPinScreen(
                     isLocked -> "Locked ($remainingSeconds s)"
                     inSetupMode -> "Set PIN & Continue"
                     pinUnreadable -> "Re-provision PIN"
+                    pinCheckFailed -> "Try again"
                     else -> "Unlock"
                 },
                 onClick = {
@@ -268,6 +281,9 @@ fun AuthPinScreen(
                         }
                     } else if (pinUnreadable) {
                         reProvisionMode = true
+                    } else if (pinCheckFailed) {
+                        errorMessage = ""
+                        pinReads++
                     } else {
                         if (isSubmitting) return@PrimaryActionButton
                         val pinToVerify = pinText

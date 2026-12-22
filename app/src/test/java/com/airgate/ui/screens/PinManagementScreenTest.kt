@@ -68,6 +68,7 @@ class PinManagementScreenTest {
             PinManager.DEFAULT_ALGORITHM
         )
         assertTrue(repository.isPinUsable())
+        repository.consumeStateTamperFlag()
 
         composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
 
@@ -91,6 +92,7 @@ class PinManagementScreenTest {
             "the old PIN must stop working after the change",
             pinManager.verifyPin(OLD_PIN, pinData.salt, pinData.hash, pinData.iterations, pinData.algorithm)
         )
+        assertFalse("a change made with the old PIN is no tamper", repository.consumeStateTamperFlag())
     }
 
     @Test

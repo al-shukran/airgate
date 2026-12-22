@@ -26,10 +26,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.ResponseTier
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.drainProtectedWrites
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
@@ -68,8 +70,12 @@ class ArmedWeakeningSettingsUiTest {
         includeFRPData = true
     )
 
-    private fun showSettings(start: AppConfig, prefs: InMemorySharedPreferences = InMemorySharedPreferences()): SecurityStateRepository {
-        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto())
+    private fun showSettings(
+        start: AppConfig,
+        prefs: InMemorySharedPreferences = InMemorySharedPreferences(),
+        crypto: PrefsCrypto = JvmPrefsCrypto()
+    ): SecurityStateRepository {
+        val repository = SecurityStateRepository(prefs, crypto)
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
         repository.savePin(pinManager.hashPin(PIN, salt), salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
@@ -186,6 +192,35 @@ class ArmedWeakeningSettingsUiTest {
         composeRule.waitUntil(15_000) { !repository.getConfig().isEnabled }
 
         composeRule.onNodeWithText("Weaken Protection").assertDoesNotExist()
+    }
+
+    @Test
+    fun pinThatCannotBeChecked_weakeningChangeWaitsForThePin() {
+        val crypto = FailingReadsCrypto()
+        val repository = showSettings(armed, crypto = crypto)
+        crypto.failMacFor += "pin_record"
+
+        click("dry_run_switch")
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        drainProtectedWrites()
+
+        composeRule.onNodeWithText("Weaken Protection").assertExists()
+        assertEquals(armed, repository.getConfig())
+    }
+
+    @Test
+    fun pinThatCannotBeChecked_stricterChangeLeavesTheWatchdogArmed() {
+        val crypto = FailingReadsCrypto()
+        val repository = showSettings(armed, crypto = crypto)
+        crypto.failMacFor += "pin_record"
+
+        slide("threat_limit_slider", 2f)
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(1_000)
+        drainProtectedWrites()
+
+        assertEquals(armed, repository.getConfig())
     }
 
     @Test
