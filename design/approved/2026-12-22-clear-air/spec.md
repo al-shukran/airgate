@@ -113,6 +113,31 @@ Spacing 4, 8, 12, 16, 20 (screen gutter), 24, 32. Radius: island 24, dialog 28, 
 | Note | raised or wash fill, 16 radius, 20 dp glyph + body text. |
 | Tab bar | paper fill, 1 dp hairline top, four tabs (Home, Activity, Settings, Guide), active = ink label (700) + 6 dp spark diamond above the icon; icons Clear Air outline 1.75 stroke. On the lock screens the tabs are disabled (45 % opacity), as today. |
 
+## Icons
+
+Clear Air outline family: 24 x 24 grid, stroke 1.75, round caps and joins, no fill, tinted with the content colour. Each icon replaces the Material icon named beside it.
+
+| Icon | Replaces | SVG elements |
+|---|---|---|
+| home | `Icons.Filled.Home` | `<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/>` |
+| shield | `Icons.Filled.Shield` | `<path d="M12 3l7 3v5c0 4.6-3 8.3-7 10-4-1.7-7-5.4-7-10V6z"/>` |
+| gear | `Icons.Filled.Settings` | `<path d="M4 8h9m4 0h3M4 16h3m4 0h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/>` |
+| warn | `Icons.Filled.Warning` | `<path d="M12 4l9 16H3zM12 10v5M12 17.5v.1"/>` |
+| back | `Icons.AutoMirrored.Filled.ArrowBack` | `<path d="M19 12H5M11 6l-6 6 6 6"/>` |
+| lock | `Icons.Filled.Lock` | `<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>` |
+| lockreset | `Icons.Filled.LockReset` | `<rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10 11V9.5a2 2 0 0 1 4 0V11M4.5 12a7.5 7.5 0 1 0 2.4-5.5M4 4v4h4"/>` |
+| alert | new: leads an error line | `<circle cx="12" cy="12" r="8.5"/><path d="M12 8v5M12 16v.1"/>` |
+| check | `Icons.Filled.CheckCircle` | `<circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.3l2.4 2.4 4.6-5"/>` |
+| search | `Icons.Filled.Search` | `<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>` |
+| x | `Icons.Filled.Clear` | `<path d="M6 6l12 12M18 6L6 18"/>` |
+| up | `Icons.Filled.ExpandLess` | `<path d="M6 15l6-6 6 6"/>` |
+| down | `Icons.Filled.ExpandMore` | `<path d="M6 9l6 6 6-6"/>` |
+| wifi | `Icons.Filled.Wifi` | `<path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4.5 4.5 0 0 1 6 0M12 19v.1"/>` |
+| plane | `Icons.Filled.AirplanemodeActive` | `<path d="M12 3c.8 0 1.4.8 1.4 1.8V9l7 4v2l-7-2v4l2 1.5V20l-3.400-1-3.4 1v-1.500L10.600 17v-4l-7 2v-2l7-4V4.800C10.600 3.800 11.200 3 12 3z"/>` |
+| usb | `Icons.Filled.Usb` | `<path d="M12 4v15M9 7l3-3 3 3M12 16l-5-3v-3M12 13l5-3V8"/><circle cx="12" cy="20" r="1.5"/>` |
+| shieldbang | `Icons.Filled.GppMaybe` | `<path d="M12 3l7 3v5c0 4.6-3 8.3-7 10-4-1.7-7-5.4-7-10V6zM12 8v5M12 16v.1"/>` |
+| restart | `Icons.Filled.RestartAlt` | `<path d="M5 12a7 7 0 1 0 2.2-5.1M5 4v4h4"/>` |
+
 ## Screen notes (top to bottom; gaps 16 unless stated)
 - **Gate (AuthPinScreen, PinManagementScreen)**: emblem 56, display title, body, fields gap 14, error lines, [setup/change: note with shield glyph], capsule. Content vertically centred, 24 gutter, scrolls on small phones. Back arrow only on Change PIN.
 - **Home**: top bar = brand tile 36 (launcher icon on #1E1B4B), "Airgate" rowT, "Air-Gapped Shield" meta, mode pill. Then [alarm banner], dial island, Protection island (title in titleL 20, switch), Shield Status island (rows: title rowT, subtitle small, pill; hairline between), Clear Threat Streak capsule (danger; disabled "Streak Cleared (0 pts)").
