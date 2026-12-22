@@ -36,6 +36,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.util.Base64
 import java.util.UUID
 
 /**
@@ -246,8 +247,10 @@ class StateIntegrityAuditTest {
         provision(liveNoGrace)
         val repo = open()
         val raw = prefs.getString("security_state", null)!!
-        val flipped = raw.dropLast(2) + (if (raw[raw.length - 2] == 'A') "B" else "A") + raw.last()
-        prefs.edit().putString("security_state", flipped).commit()
+        val parts = raw.split(":")
+        val mac = Base64.getDecoder().decode(parts.last()).apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
+        val changed = (parts.dropLast(1) + Base64.getEncoder().encodeToString(mac)).joinToString(":")
+        prefs.edit().putString("security_state", changed).commit()
 
         repo.getSecurityState()
         assertTrue(auditFor(repo).checkTamperOnly())
