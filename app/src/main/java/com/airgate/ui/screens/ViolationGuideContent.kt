@@ -17,12 +17,14 @@
 package com.airgate.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,13 +35,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,9 +52,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airgate.R
@@ -325,6 +329,8 @@ fun ViolationGuideContent() {
     }
 }
 
+/** The search field, 52 dp at least: Material's own text field stops at 56, so this decorates one. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -332,48 +338,61 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
     val focused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(16.dp)
 
-    OutlinedTextField(
+    BasicTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .border(if (focused) 2.dp else 1.5.dp, if (focused) scheme.onSurface else scheme.outline, shape),
+        modifier = Modifier.fillMaxWidth(),
+        textStyle = ClearAirType.body.copy(color = scheme.onSurface),
+        cursorBrush = SolidColor(scheme.primary),
+        singleLine = true,
         interactionSource = interactionSource,
-        textStyle = ClearAirType.body,
-        placeholder = {
-            Text(
-                "Search violations\u2026",
-                style = ClearAirType.body,
-                color = scheme.onSurfaceVariant
-            )
-        },
-        leadingIcon = {
-            Icon(
-                imageVector = ImageVector.vectorResource(R.drawable.ic_search),
-                contentDescription = null,
-                tint = scheme.onSurface
-            )
-        },
-        trailingIcon = {
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+        decorationBox = { innerTextField ->
+            OutlinedTextFieldDefaults.DecorationBox(
+                value = query,
+                innerTextField = innerTextField,
+                enabled = true,
+                singleLine = true,
+                visualTransformation = VisualTransformation.None,
+                interactionSource = interactionSource,
+                placeholder = {
+                    Text(
+                        "Search violations\u2026",
+                        style = ClearAirType.body,
+                        color = scheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
                     Icon(
-                        imageVector = ImageVector.vectorResource(R.drawable.ic_x),
-                        contentDescription = "Clear search",
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_search),
+                        contentDescription = null,
                         tint = scheme.onSurface
                     )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_x),
+                                contentDescription = "Clear search",
+                                tint = scheme.onSurface
+                            )
+                        }
+                    }
+                },
+                contentPadding = OutlinedTextFieldDefaults.contentPadding(top = 14.dp, bottom = 14.dp),
+                container = {
+                    Box(
+                        Modifier
+                            .background(scheme.surfaceVariant, shape)
+                            .border(
+                                if (focused) 2.dp else 1.5.dp,
+                                if (focused) scheme.onSurface else scheme.outline,
+                                shape
+                            )
+                    )
                 }
-            }
-        },
-        singleLine = true,
-        shape = shape,
-        colors = OutlinedTextFieldDefaults.colors(
-            unfocusedContainerColor = scheme.surfaceVariant,
-            focusedContainerColor = scheme.surfaceVariant,
-            unfocusedBorderColor = Color.Transparent,
-            focusedBorderColor = Color.Transparent
-        )
+            )
+        }
     )
 }
 
@@ -383,7 +402,7 @@ private fun BehaviorChip(label: String, selected: Boolean, onClick: () -> Unit) 
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label, style = ClearAirType.label, modifier = Modifier.padding(horizontal = 8.dp)) },
+        label = { Text(label, style = ClearAirType.label) },
         modifier = Modifier.heightIn(min = 36.dp),
         shape = CircleShape,
         colors = FilterChipDefaults.filterChipColors(
