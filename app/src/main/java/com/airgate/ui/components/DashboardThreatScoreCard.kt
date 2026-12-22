@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airgate.domain.model.SecurityState
+import com.airgate.ui.theme.scoreColor
 
 /** Hero threat score card — big, centered, alarm-style meter with wipe progress. */
 @Composable
@@ -51,12 +52,11 @@ fun DashboardThreatScoreCard(
     onNavigateToBreaches: () -> Unit
 ) {
     val strokeProgress = (streak.toFloat() / wipeThreshold.toFloat()).coerceIn(0f, 1f)
-    val statusColor = when {
-        securityState == SecurityState.WIPING -> MaterialTheme.colorScheme.error
-        streak >= wipeThreshold -> MaterialTheme.colorScheme.error
-        streak > 0 -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.secondary
-    }
+    val statusColor = MaterialTheme.colorScheme.scoreColor(
+        score = streak,
+        threshold = wipeThreshold,
+        wiping = securityState == SecurityState.WIPING
+    )
 
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -69,7 +69,7 @@ fun DashboardThreatScoreCard(
                 .padding(vertical = 28.dp, horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            SectionLabel("THREAT SCORE", letterSpacing = 1.8.sp)
+            SectionLabel("THREAT SCORE")
 
             Spacer(modifier = Modifier.height(24.dp))
 

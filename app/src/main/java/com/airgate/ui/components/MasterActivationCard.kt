@@ -29,8 +29,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -93,7 +91,7 @@ fun MasterActivationCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(
+                ClearAirSwitch(
                     checked = config.isEnabled,
                     onCheckedChange = { isChecked ->
                         // Refuse to arm until an Armed PIN is configured and readable,
@@ -104,7 +102,7 @@ fun MasterActivationCard(
                         // precise wipe deadline could never fire on time.
                         if (isChecked && (!pinUsable || !notificationsGranted || !bluetoothConnectGranted || !exactAlarmGranted)) {
                             onEnableBlocked()
-                            return@Switch
+                            return@ClearAirSwitch
                         }
                         // Pausing lifts Airgate's own blocks and stops enforcement,
                         // so it needs the Armed PIN: the caller runs [confirm]
@@ -115,7 +113,7 @@ fun MasterActivationCard(
                                 onVerifiedConfigChange(latestConfig.copy(isEnabled = false))
                                 SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                             }
-                            return@Switch
+                            return@ClearAirSwitch
                         }
                         onConfigChange(config.copy(isEnabled = true))
                         // The service always runs; flipping this only changes
@@ -124,14 +122,7 @@ fun MasterActivationCard(
                         // config says the watchdog is armed.
                         SecurityStateRepository.afterWrites { WatchdogService.startService(context) }
                     },
-                    modifier = Modifier.testTag("master_activation_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                    )
+                    modifier = Modifier.testTag("master_activation_switch")
                 )
             }
         }
