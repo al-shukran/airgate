@@ -31,6 +31,7 @@ import com.airgate.WipeGate
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -161,6 +162,6 @@ class WipeGateInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        return SecurityStateRepository(prefs)
+        return SecurityStateRepository(prefs, PrivateKeystoreCrypto())
     }
 }
