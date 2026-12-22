@@ -16,6 +16,7 @@
 
 package com.airgate.data.repository
 
+import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import org.junit.Assert.assertEquals
@@ -79,6 +80,35 @@ class WipeDeadlineTamperTest {
         val deadline = startCountdown()
         prefs.edit().putString("wipe_deadline_protected", older).commit()
         assertDeadlineHeld(deadline)
+    }
+
+    @Test
+    fun `a countdown whose file write fails leaves no outside record and no tamper`() {
+        var writesFail = false
+        var recordedAtWrite: Long? = null
+        val failing = object : SharedPreferences by prefs {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = prefs.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String?, value: String?) = apply { editor.putString(key, value) }
+                    override fun commit(): Boolean {
+                        if (!writesFail) return editor.commit()
+                        recordedAtWrite = crypto.recordedWipeDeadline
+                        return false
+                    }
+                }
+            }
+        }
+        val store = EnforcementStateStore(failing, ProtectedPrefsStore(failing, crypto))
+        store.setWipeDeadline(0L)
+        writesFail = true
+
+        assertFalse(store.setWipeDeadline(90_000L))
+
+        assertEquals("recorded outside before the file write", 90_000L, recordedAtWrite)
+        assertEquals(null, crypto.recordedWipeDeadline)
+        assertEquals(0L, store.getWipeDeadline())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test
