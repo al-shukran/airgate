@@ -48,6 +48,23 @@ class AuditLoopTest {
     }
 
     @Test
+    fun `the paused-state replay runs right after registration, and a throwing one blocks nothing`() {
+        val order = mutableListOf<String>()
+
+        AuditLoop.tick(
+            ensureNetworkRegistration = { order += "registration" },
+            checkWifiRadioState = { order += "wifi" },
+            checkRadioState = { order += "radio" },
+            checkSettingsState = { order += "settings" },
+            checkTamperOnly = { order += "tamper"; true },
+            checkpointClock = { order += "checkpoint" },
+            replayDroppedState = { order += "replay"; throw RuntimeException("replay failed") }
+        )
+
+        assertEquals(listOf("registration", "replay", "wifi", "radio", "settings", "tamper", "checkpoint"), order)
+    }
+
+    @Test
     fun `the clock checkpoint runs last, even when the tamper check throws`() {
         val order = mutableListOf<String>()
 

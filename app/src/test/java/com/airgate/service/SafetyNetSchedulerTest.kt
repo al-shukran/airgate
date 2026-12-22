@@ -17,9 +17,11 @@
 package com.airgate.service
 
 import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
@@ -30,25 +32,19 @@ import com.airgate.receiver.ScheduleExactAlarmReceiver
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows
-import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /**
- * Unit tests for [SafetyNetScheduler] that exercise the actual production code.
- *
- * Uses [SafetyNetScheduler.isScheduled] as a test seam: by replacing it with
- * a controllable lambda, the real `schedule()` path is exercised — including
- * the config check, the interval math, and the AlarmManager call — while the
- * `FLAG_NO_CREATE` PendingIntent check (unsupported by Robolectric) is stubbed.
- *
- * After each test, the seam is restored to the real implementation so tests
- * never leak state into each other.
+ * Unit tests for [SafetyNetScheduler] that exercise the actual production code
+ * against Robolectric's AlarmManager and PendingIntent registry.
  */
 @RunWith(AndroidJUnit4::class)
 class SafetyNetSchedulerTest {
@@ -60,127 +56,121 @@ class SafetyNetSchedulerTest {
         get() = ApplicationProvider.getApplicationContext<Context>()
 
     private lateinit var prefs: android.content.SharedPreferences
-    private lateinit var originalIsScheduled: (Context) -> Boolean
+
+    private val alarms
+        get() = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).scheduledAlarms
 
     @Before
     fun setUp() {
         prefs = context.getSharedPreferences("airgate_secure_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
-        originalIsScheduled = SafetyNetScheduler.isScheduled
+        SafetyNetScheduler.cancel(context)
     }
 
     @After
     fun tearDown() {
-        SafetyNetScheduler.isScheduled = originalIsScheduled
         SafetyNetScheduler.cancel(context)
         prefs.edit().clear().commit()
     }
 
-    // --- BUG-035 core: schedule must not reset the timer ---
-
-    @Test
-    fun schedule_doesNothingWhenAlarmAlreadyPending() {
+    private fun arm(enabled: Boolean = true, intervalMinutes: Int = 5) {
         val repo = SecurityStateRepository(prefs)
         repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-
-        SafetyNetScheduler.isScheduled = { true }
-
-        SafetyNetScheduler.schedule(context)
-
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(
-            "no alarm must be scheduled when already pending",
-            0, shadow.scheduledAlarms.size
-        )
+        repo.saveConfig(AppConfig(isEnabled = enabled, safetyNetIntervalMinutes = intervalMinutes))
     }
 
-    @Test
-    fun schedule_setsAlarmWhenNotPending() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
+    private fun registeredPendingIntent(): PendingIntent? = PendingIntent.getBroadcast(
+        context, 4001,
+        Intent(context, SafetyNetReceiver::class.java).setAction(SafetyNetReceiver.ACTION),
+        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+    )
 
-        SafetyNetScheduler.isScheduled = { false }
+    // --- a service start never postpones the next audit ---
+
+    @Test
+    fun schedule_setsAlarm() {
+        arm()
 
         SafetyNetScheduler.schedule(context)
 
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(
-            "exactly one alarm must be scheduled when not pending",
-            1, shadow.scheduledAlarms.size
-        )
+        assertEquals("exactly one alarm must be scheduled", 1, alarms.size)
     }
 
     @Test
     fun schedule_repeatsDoNotResetTimer() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-
-        var scheduled = false
-        SafetyNetScheduler.isScheduled = { scheduled }
-
+        arm()
         SafetyNetScheduler.schedule(context)
-        scheduled = true
+        val firstTriggerAt = alarms[0].triggerAtTime
 
+        // Service restarts a minute later.
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+        SafetyNetScheduler.schedule(context)
+        SafetyNetScheduler.schedule(context)
+
+        assertEquals("only one alarm must be scheduled across repeated calls", 1, alarms.size)
+        assertEquals("trigger time must not change on repeated schedule", firstTriggerAt, alarms[0].triggerAtTime)
+    }
+
+    @Test
+    fun serviceStart_setsTheAlarmThatARevocationDeleted() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val triggerAt = alarms[0].triggerAtTime
+        // Revoking "Alarms & reminders" deletes the alarm and restarts the app;
+        // the PendingIntent stays registered.
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        val firstTriggerAt = shadow.scheduledAlarms[0].triggerAtTime
+        alarmManager.cancel(registeredPendingIntent()!!)
+        assertNotNull("the PendingIntent outlives its deleted alarm", registeredPendingIntent())
+        assertEquals(0, alarms.size)
+
+        // The restarted service starts.
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
+        SafetyNetScheduler.schedule(context)
+
+        assertEquals("the service start must set the deleted alarm again", 1, alarms.size)
+        assertEquals("at the time it was due, not later", triggerAt, alarms[0].triggerAtTime)
+    }
+
+    @Test
+    fun serviceStart_afterAMissedReArm_setsAnOverdueAlarm() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val triggerAt = alarms[0].triggerAtTime
+        // The alarm fired, but the process died before the receiver re-armed it.
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(registeredPendingIntent()!!)
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(6))
 
         SafetyNetScheduler.schedule(context)
-        SafetyNetScheduler.schedule(context)
 
-        assertEquals(
-            "only one alarm must be scheduled across repeated calls",
-            1, shadow.scheduledAlarms.size
-        )
-        assertEquals(
-            "trigger time must not change on repeated schedule",
-            firstTriggerAt, shadow.scheduledAlarms[0].triggerAtTime
-        )
+        assertEquals(1, alarms.size)
+        assertTrue("an overdue audit runs now", alarms[0].triggerAtTime <= SystemClock.elapsedRealtime())
+        assertEquals(triggerAt, alarms[0].triggerAtTime)
     }
 
     // --- config gate ---
 
     @Test
     fun schedule_noOpWhenDisabled() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = false, safetyNetIntervalMinutes = 5))
-
-        SafetyNetScheduler.isScheduled = { false }
+        arm(enabled = false)
 
         SafetyNetScheduler.schedule(context)
 
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(
-            "no alarm must be scheduled when disabled",
-            0, shadow.scheduledAlarms.size
-        )
+        assertEquals("no alarm must be scheduled when disabled", 0, alarms.size)
     }
 
     @Test
     fun schedule_enforcesMinimumInterval() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 0))
+        arm(intervalMinutes = 0)
 
-        SafetyNetScheduler.isScheduled = { false }
-
-        val before = android.os.SystemClock.elapsedRealtime()
+        val before = SystemClock.elapsedRealtime()
         SafetyNetScheduler.schedule(context)
-        val after = android.os.SystemClock.elapsedRealtime()
+        val after = SystemClock.elapsedRealtime()
 
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(1, shadow.scheduledAlarms.size)
+        assertEquals(1, alarms.size)
         // Elapsed realtime: a wall-clock change must not move the safety net.
-        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, shadow.scheduledAlarms[0].type)
-        val triggerAt = shadow.scheduledAlarms[0].triggerAtTime
+        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, alarms[0].type)
+        val triggerAt = alarms[0].triggerAtTime
         assertTrue(
             "trigger must be at least 30s (MIN_INTERVAL_MS) from now",
             triggerAt >= before + 30_000L && triggerAt <= after + 30_000L + 1_000L
@@ -189,22 +179,16 @@ class SafetyNetSchedulerTest {
 
     @Test
     fun schedule_usesConfiguredInterval() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 15))
+        arm(intervalMinutes = 15)
 
-        SafetyNetScheduler.isScheduled = { false }
-
-        val before = android.os.SystemClock.elapsedRealtime()
+        val before = SystemClock.elapsedRealtime()
         SafetyNetScheduler.schedule(context)
-        val after = android.os.SystemClock.elapsedRealtime()
+        val after = SystemClock.elapsedRealtime()
 
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(1, shadow.scheduledAlarms.size)
+        assertEquals(1, alarms.size)
         // Elapsed realtime: a wall-clock change must not move the safety net.
-        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, shadow.scheduledAlarms[0].type)
-        val triggerAt = shadow.scheduledAlarms[0].triggerAtTime
+        assertEquals(AlarmManager.ELAPSED_REALTIME_WAKEUP, alarms[0].type)
+        val triggerAt = alarms[0].triggerAtTime
         assertTrue(
             "trigger must be ~15 minutes from now",
             triggerAt >= before + 15 * 60_000L && triggerAt <= after + 15 * 60_000L + 1_000L
@@ -215,140 +199,105 @@ class SafetyNetSchedulerTest {
 
     @Test
     fun cancel_removesAlarm() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-
-        SafetyNetScheduler.isScheduled = { false }
+        arm()
         SafetyNetScheduler.schedule(context)
-
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(1, shadow.scheduledAlarms.size)
+        assertEquals(1, alarms.size)
 
         SafetyNetScheduler.cancel(context)
 
+        assertEquals("alarm must be removed after cancel", 0, alarms.size)
+    }
+
+    @Test
+    fun schedule_afterCancel_startsAFullInterval() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+        SafetyNetScheduler.cancel(context)
+        assertEquals(0, alarms.size)
+
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(10))
+        SafetyNetScheduler.schedule(context)
+
+        assertEquals("alarm must be resumable after cancel", 1, alarms.size)
         assertEquals(
-            "alarm must be removed after cancel",
-            0, shadow.scheduledAlarms.size
+            "a cancelled due time is forgotten",
+            SystemClock.elapsedRealtime() + 5 * 60_000L, alarms[0].triggerAtTime
         )
     }
 
     // --- receiver re-arm path ---
 
     @Test
-    fun schedule_afterCancel_resumesScheduling() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-
-        SafetyNetScheduler.isScheduled = { false }
+    fun rearm_setsTheNextAlarmOneIntervalFromNow() {
+        arm()
         SafetyNetScheduler.schedule(context)
-
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(1, shadow.scheduledAlarms.size)
-
-        SafetyNetScheduler.cancel(context)
-        assertEquals(0, shadow.scheduledAlarms.size)
-
-        SafetyNetScheduler.schedule(context)
-        assertEquals(
-            "alarm must be resumable after cancel",
-            1, shadow.scheduledAlarms.size
-        )
-    }
-
-    // --- integration: receiver fires then re-arms ---
-
-    @Test
-    fun rearm_setsTheNextAlarmWhileTheFiredPendingIntentIsStillRegistered() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-
-        // After an alarm fires, AlarmManager no longer holds it, but its
-        // PendingIntent stays registered, so FLAG_NO_CREATE still finds it.
-        SafetyNetScheduler.isScheduled = { true }
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
 
         SafetyNetScheduler.schedule(context, rearm = true)
 
-        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
-        assertEquals("the receiver's re-arm must set the next alarm", 1, shadow.scheduledAlarms.size)
+        assertEquals("the receiver's re-arm must set the next alarm", 1, alarms.size)
+        assertEquals(SystemClock.elapsedRealtime() + 5 * 60_000L, alarms[0].triggerAtTime)
     }
 
     @Test
     fun receiver_setsTheNextAlarmWhileTheFiredPendingIntentIsStillRegistered() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-        SafetyNetScheduler.isScheduled = { true }
-        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        // The alarm fired: AlarmManager no longer holds it, its PendingIntent stays.
+        alarmManager.cancel(registeredPendingIntent()!!)
 
         context.sendBroadcast(Intent(context, SafetyNetReceiver::class.java).setAction(SafetyNetReceiver.ACTION))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         // The receiver works on its own thread.
         val deadline = System.nanoTime() + 5_000_000_000L
-        while (shadow.scheduledAlarms.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
-        assertEquals("the receiver must set the next alarm", 1, shadow.scheduledAlarms.size)
+        while (alarms.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals("the receiver must set the next alarm", 1, alarms.size)
     }
 
     @Test
     fun exactAlarmRegrant_setsTheAlarmThatTheRevocationDeleted() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-        // Revoking exact-alarm access deletes the alarm but leaves its
-        // PendingIntent registered, so FLAG_NO_CREATE still finds it.
-        SafetyNetScheduler.isScheduled = { true }
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        alarmManager.cancel(registeredPendingIntent()!!)
         val receiver = object : ScheduleExactAlarmReceiver() {
             override fun startWatchdog(context: Context) {}
         }
 
         receiver.onReceive(context, Intent(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))
 
-        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
-        assertEquals("the re-grant must set the safety-net alarm again", 1, shadow.scheduledAlarms.size)
+        assertEquals("the re-grant must set the safety-net alarm again", 1, alarms.size)
+    }
+
+    @Test
+    fun exactAlarmRegrant_doesNotPostponeTheNextAudit() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val triggerAt = alarms[0].triggerAtTime
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val receiver = object : ScheduleExactAlarmReceiver() {
+            override fun startWatchdog(context: Context) {}
+        }
+
+        // Revoke and re-grant "Alarms & reminders" every two minutes.
+        repeat(3) {
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(2))
+            alarmManager.cancel(registeredPendingIntent()!!)
+            receiver.onReceive(context, Intent(AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED))
+        }
+
+        assertEquals(1, alarms.size)
+        assertEquals("the audit stays due when it was due", triggerAt, alarms[0].triggerAtTime)
     }
 
     @Test
     fun rearm_isStillGatedOnTheEnabledFlag() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = false, safetyNetIntervalMinutes = 5))
-        SafetyNetScheduler.isScheduled = { true }
+        arm(enabled = false)
 
         SafetyNetScheduler.schedule(context, rearm = true)
 
-        val shadow = Shadows.shadowOf(context.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
-        assertEquals(0, shadow.scheduledAlarms.size)
-    }
-
-    @Test
-    fun schedule_afterReceiverFires_reArmsAlarm() {
-        val repo = SecurityStateRepository(prefs)
-        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
-        repo.saveConfig(AppConfig(isEnabled = true, safetyNetIntervalMinutes = 5))
-
-        var scheduled = false
-        SafetyNetScheduler.isScheduled = { scheduled }
-
-        SafetyNetScheduler.schedule(context)
-        scheduled = true
-
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val shadow = Shadows.shadowOf(alarmManager)
-        assertEquals(1, shadow.scheduledAlarms.size)
-
-        // Receiver fires — PendingIntent is consumed, isScheduled returns false
-        scheduled = false
-        SafetyNetScheduler.schedule(context)
-        scheduled = true
-
-        // Android replaces (not appends) alarms for the same PendingIntent,
-        // so there is still exactly one scheduled — proving the alarm was
-        // re-armed after the receiver consumed the previous one.
-        assertEquals(1, shadow.scheduledAlarms.size)
+        assertEquals(0, alarms.size)
     }
 }

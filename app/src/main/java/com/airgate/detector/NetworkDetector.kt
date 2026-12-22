@@ -71,6 +71,7 @@ class NetworkDetector(
             super.onCapabilitiesChanged(network, networkCapabilities)
             if (!isArmed()) {
                 resetLatch()
+                droppedWhilePaused = true
                 return
             }
             val breaches = resolveBreaches(networkCapabilities)
@@ -111,6 +112,14 @@ class NetworkDetector(
     // the main thread while the poll runs on the audit thread.
     private val radioLatchLock = Any()
     private var wifiRadioReported = false
+
+    // Set when the callback dropped a network while the watchdog was paused.
+    // Android sends a steady network's capabilities only on a change or at
+    // registration, so a network that came up during a pause and stays up
+    // would never be reported after arming: [replayDroppedState] reads the
+    // networks present now, once.
+    @Volatile
+    private var droppedWhilePaused = false
 
     // Registration state is mutated from both the main thread (startMonitoring /
     // stopMonitoring) and the audit thread (ensureRegistered), so every mutation
@@ -176,6 +185,25 @@ class NetworkDetector(
             listener.onBreachDetected(registrationFailureBreach(failures))
         }
         if (attempt) attemptRegistration()
+    }
+
+    /**
+     * Once armed, passes the networks present now to the callback when it
+     * dropped one while paused: at most once per pause, not every tick. Only
+     * networks the callback's request matches (internet capable) are passed.
+     * Runs on the audit tick.
+     */
+    fun replayDroppedState() {
+        if (!droppedWhilePaused || !isArmed()) return
+        droppedWhilePaused = false
+        @Suppress("DEPRECATION")
+        val networks = runCatching { connectivityManager.allNetworks }.getOrNull() ?: return
+        for (network in networks) {
+            val capabilities = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull() ?: continue
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                networkCallback.onCapabilitiesChanged(network, capabilities)
+            }
+        }
     }
 
     private fun attemptRegistration() {

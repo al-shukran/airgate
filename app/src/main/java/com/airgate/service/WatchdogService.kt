@@ -93,6 +93,10 @@ class WatchdogService : Service(), SignalListener {
         override fun run() {
             AuditLoop.tick(
                 ensureNetworkRegistration = { networkDetector.ensureRegistered() },
+                replayDroppedState = {
+                    networkDetector.replayDroppedState()
+                    usbDetector.replayDroppedState()
+                },
                 checkWifiRadioState = { networkDetector.checkWifiRadioState() },
                 checkRadioState = { radioStateDetector.checkRadioState() },
                 checkSettingsState = { systemSettingsDetector.checkSettingsState() },
@@ -119,7 +123,7 @@ class WatchdogService : Service(), SignalListener {
         val isArmed = { repository.getConfig().isEnabled }
         networkDetector = NetworkDetector(applicationContext, this, isArmed = isArmed)
         radioStateDetector = RadioStateDetector(applicationContext, this, isArmed)
-        usbDetector = UsbDetector(applicationContext, this)
+        usbDetector = UsbDetector(applicationContext, this, isArmed)
         systemSettingsDetector = SystemSettingsDetector(applicationContext, this, repository)
 
         createNotificationChannel()

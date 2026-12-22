@@ -43,7 +43,9 @@ class SystemSettingsDetector(
     // alarm. Measuring every change against this baseline (not against the
     // previous change) adds up a series of small steps, so a clock moved a few
     // minutes at a time still alarms once the total passes the tolerance. It is
-    // stored, so a restart or reboot does not start the sum again.
+    // stored, so a restart or reboot does not start the sum again. Guarded by
+    // [clockLock]: the broadcast and the poll run on different threads.
+    private val clockLock = Any()
     @Volatile
     private var clockBaselineMs = restoreClockBaseline()
 
@@ -60,35 +62,11 @@ class SystemSettingsDetector(
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> {
-                // clockSkewTolerance gate: only raise a breach when the wall clock
-                // moved by more than the configured tolerance in total since the
-                // baseline. Pure timezone changes do not move the epoch at all.
-                val toleranceMs =
-                    repository.getConfig().clockSkewToleranceMinutes.coerceAtLeast(1) * 60_000L
-                val currentOffsetMs = clockOffsetProvider()
-                val skewMs = abs(currentOffsetMs - clockBaselineMs)
-
                 // Keeps the process up until the baseline is stored.
                 val pending = goAsync()
-                val stored = if (skewMs > toleranceMs) {
-                    clockBaselineMs = currentOffsetMs
-                    saveClockBaseline(0L).also {
-                        listener.onBreachDetected(
-                            breachOf(
-                                ViolationType.SYSTEM_CLOCK_CHANGED,
-                                mapOf(
-                                    "action" to intent.action.orEmpty(),
-                                    "skewMs" to skewMs.toString(),
-                                    "toleranceMs" to toleranceMs.toString()
-                                )
-                            )
-                        )
-                    }
-                } else {
-                    saveClockBaseline(currentOffsetMs - clockBaselineMs)
-                }
+                val stored = judgeClock(intent.action.orEmpty(), storeShift = true)
                 // Null when called outside a broadcast.
-                stored.invokeOnCompletion { pending?.finish() }
+                stored?.invokeOnCompletion { pending?.finish() } ?: pending?.finish()
             }
             "android.intent.action.SIM_STATE_CHANGED" -> {
                 // An air-gapped device must have NO SIM. Only raise a breach when a SIM
@@ -108,26 +86,60 @@ class SystemSettingsDetector(
     }
 
     /**
+     * clockSkewTolerance gate: raises a breach when the wall clock moved by more
+     * than the configured tolerance in total since the baseline, and starts the
+     * sum again. Pure timezone changes do not move the epoch at all. A shift
+     * within the tolerance is stored only when [storeShift] is set (a broadcast),
+     * so the poll does no write while the clock stays put. Returns the store
+     * write, or null when nothing was stored.
+     */
+    private fun judgeClock(source: String, storeShift: Boolean): Deferred<Unit>? = synchronized(clockLock) {
+        val toleranceMs = repository.getConfig().clockSkewToleranceMinutes.coerceAtLeast(1) * 60_000L
+        val currentOffsetMs = clockOffsetProvider()
+        val skewMs = abs(currentOffsetMs - clockBaselineMs)
+        when {
+            skewMs > toleranceMs -> {
+                clockBaselineMs = currentOffsetMs
+                saveClockBaseline(0L).also {
+                    listener.onBreachDetected(
+                        breachOf(
+                            ViolationType.SYSTEM_CLOCK_CHANGED,
+                            mapOf("action" to source, "skewMs" to skewMs.toString(), "toleranceMs" to toleranceMs.toString())
+                        )
+                    )
+                }
+            }
+            storeShift -> saveClockBaseline(currentOffsetMs - clockBaselineMs)
+            else -> null
+        }
+    }
+
+    /**
      * The stored baseline when it was saved in this boot. The offset changes with
      * every boot, so after a reboot only the shift already counted carries over.
+     * The boot is named by its id; the boot count (which the shell can write) is
+     * used only where the id cannot be read, and to read records saved before
+     * the id. A shift made while the process was down is judged by the next poll.
      */
     private fun restoreClockBaseline(): Long {
         val offset = clockOffsetProvider()
         val parts = repository.getClockBaseline()?.split(':')
-        val boot = repository.currentBootCount()
+        val bootNames = listOfNotNull(repository.currentBootId(), repository.currentBootCount()?.toString())
         val baseline = parts?.getOrNull(1)?.toLongOrNull()
         val drift = parts?.getOrNull(2)?.toLongOrNull() ?: 0L
-        val restored = if (boot != null && baseline != null && parts[0] == boot.toString()) {
+        val restored = if (baseline != null && parts[0] in bootNames) {
             baseline
         } else {
             offset - drift
         }
-        storeClockBaseline("$boot:$restored:${offset - restored}")
+        storeClockBaseline("${bootName()}:$restored:${offset - restored}")
         return restored
     }
 
+    private fun bootName(): String? = repository.currentBootId() ?: repository.currentBootCount()?.toString()
+
     private fun saveClockBaseline(driftMs: Long): Deferred<Unit> =
-        storeClockBaseline("${repository.currentBootCount()}:$clockBaselineMs:$driftMs")
+        storeClockBaseline("${bootName()}:$clockBaselineMs:$driftMs")
 
     // The detector is built on the main thread, and a protected write does
     // keystore work: it runs on the write thread, in order.
@@ -149,8 +161,12 @@ class SystemSettingsDetector(
      * Only a positive reading raises a breach. A setting Android does not let
      * the app read stays unknown and is never taken as proof of safety; the
      * debugging policy itself is verified by PostureAudit.
+     *
+     * The clock is judged on every poll, armed or not, as a broadcast would be:
+     * a clock moved while the process was down sends no broadcast to it.
      */
     fun checkSettingsState() {
+        judgeClock("poll", storeShift = false)
         val config = repository.getConfig()
         if (!config.isEnabled) {
             lastAdbEnabled = null

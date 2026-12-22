@@ -44,17 +44,19 @@ import androidx.core.content.edit
 class LockedBootCountdown internal constructor(
     private val prefs: SharedPreferences,
     bootCountProvider: () -> Int?,
-    elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
+    elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
+    bootIdProvider: () -> String? = { null }
 ) {
     constructor(context: Context) : this(
         context.createDeviceProtectedStorageContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
-        { SecurityStateRepository.bootCount(context) }
+        { SecurityStateRepository.bootCount(context) },
+        bootIdProvider = { SecurityStateRepository.bootId }
     )
 
     /** A countdown that runs: [remainingMs] until its deadline (0 when it has passed). */
     data class Pending(val remainingMs: Long, val live: Boolean, val includeFrp: Boolean)
 
-    private val clock = MonotonicClock(prefs, bootCountProvider, null, elapsedRealtimeProvider)
+    private val clock = MonotonicClock(prefs, bootCountProvider, null, bootIdProvider, elapsedRealtimeProvider)
 
     /** Records a countdown that ends [remainingMs] from now. */
     fun record(remainingMs: Long, live: Boolean, includeFrp: Boolean) = synchronized(lock) {

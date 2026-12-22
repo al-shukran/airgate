@@ -42,14 +42,21 @@ import java.util.Base64
  * Three values are persisted together:
  *  - the [KEY_ANCHOR] monotonic reading at the last [persistNow],
  *  - the [KEY_ANCHOR_ELAPSED] elapsed-realtime reading at that moment, and
- *  - the [KEY_ANCHOR_BOOT] boot count of that boot, when the platform reports one.
+ *  - the [KEY_ANCHOR_BOOT] boot count of that boot, when the platform reports one,
+ *    and the [KEY_ANCHOR_BOOT_ID] boot id, when it can be read.
  *
  * `now()` is `anchor + (elapsed - anchorElapsed)`. An anchor written in an
- * earlier boot (another boot count, or an elapsed reading that went backward)
+ * earlier boot (another boot id, or an elapsed reading that went backward)
  * is re-based to elapsed 0, so all time since this boot counts: time spent
  * after a reboot can never be dropped, and a reboot cannot stretch a deadline.
  * Time between the last persisted anchor and a power-off is not seen; callers
  * bound it with [checkpoint].
+ *
+ * The boot count is a global setting the shell can write, so it never decides
+ * a reboot: a count changed within one boot would add the anchor's elapsed
+ * reading a second time and move every deadline forward. The kernel's boot id
+ * cannot be written; without it, only an elapsed reading that went backward is
+ * a reboot.
  *
  * With a [store] (always in the app), each persist also stores a keyed MAC
  * of the three values ([KEY_MAC]), and the first one records in the store's
@@ -78,6 +85,7 @@ internal class MonotonicClock(
     private val prefs: SharedPreferences,
     private val bootCountProvider: () -> Int? = { null },
     private val store: ProtectedPrefsStore? = null,
+    private val bootIdProvider: () -> String? = { null },
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
 
@@ -85,6 +93,7 @@ internal class MonotonicClock(
         const val KEY_ANCHOR = "monotonic_clock_anchor"
         const val KEY_ANCHOR_ELAPSED = "monotonic_clock_anchor_elapsed"
         const val KEY_ANCHOR_BOOT = "monotonic_clock_anchor_boot"
+        const val KEY_ANCHOR_BOOT_ID = "monotonic_clock_anchor_boot_id"
         const val KEY_MAC = "monotonic_clock_anchor_mac"
         const val KEY_MAC_ON = "monotonic_clock_anchor_mac_on"
         const val NO_BOOT = -1
@@ -148,21 +157,16 @@ internal class MonotonicClock(
         anchorElapsed = elapsed
         lastPersistElapsed = elapsed
         val boot = bootCountProvider() ?: NO_BOOT
-        if (store == null) {
-            prefs.edit {
-                putLong(KEY_ANCHOR, reading)
-                putLong(KEY_ANCHOR_ELAPSED, elapsed)
-                putInt(KEY_ANCHOR_BOOT, boot)
-            }
-            return true
-        }
-        val mac = store.macOrNull(payload(reading, elapsed, boot)) ?: return false
+        val bootId = bootIdProvider()
+        val mac = if (store == null) null else store.macOrNull(payload(reading, elapsed, boot, bootId)) ?: return false
         prefs.edit {
             putLong(KEY_ANCHOR, reading)
             putLong(KEY_ANCHOR_ELAPSED, elapsed)
             putInt(KEY_ANCHOR_BOOT, boot)
-            putString(KEY_MAC, Base64.getEncoder().encodeToString(mac))
+            if (bootId == null) remove(KEY_ANCHOR_BOOT_ID) else putString(KEY_ANCHOR_BOOT_ID, bootId)
+            if (mac != null) putString(KEY_MAC, Base64.getEncoder().encodeToString(mac))
         }
+        if (store == null) return true
         // Recorded after the first MAC'd anchor, once per install. Stored on
         // the write thread (a protected write generates a keystore key, and
         // readings run on the main thread); until it lands, readings of this
@@ -225,11 +229,12 @@ internal class MonotonicClock(
 
     private var macOn = false
 
-    private fun payload(anchor: Long, elapsed: Long, boot: Int) =
-        "$KEY_MAC|$anchor|$elapsed|$boot".toByteArray(Charsets.UTF_8)
+    // Anchors from before the boot id have no id in their MAC and still verify.
+    private fun payload(anchor: Long, elapsed: Long, boot: Int, bootId: String?) =
+        ("$KEY_MAC|$anchor|$elapsed|$boot" + (bootId?.let { "|$it" } ?: "")).toByteArray(Charsets.UTF_8)
 
-    /** The persisted (anchor, elapsed, boot) values. */
-    private data class Persisted(val anchor: Long, val elapsed: Long, val boot: Int, val mac: String?)
+    /** The persisted (anchor, elapsed, boot, boot id) values. */
+    private data class Persisted(val anchor: Long, val elapsed: Long, val boot: Int, val bootId: String?, val mac: String?)
 
     // The last persisted values checked, so a reading runs the MAC check only
     // after they changed.
@@ -240,6 +245,7 @@ internal class MonotonicClock(
             runCatching { prefs.getLong(KEY_ANCHOR, 0L) }.getOrDefault(0L),
             runCatching { prefs.getLong(KEY_ANCHOR_ELAPSED, 0L) }.getOrDefault(0L),
             runCatching { prefs.getInt(KEY_ANCHOR_BOOT, NO_BOOT) }.getOrDefault(NO_BOOT),
+            runCatching { prefs.getString(KEY_ANCHOR_BOOT_ID, null) }.getOrNull(),
             runCatching { prefs.getString(KEY_MAC, null) }.getOrNull()
         )
         if (store != null && values != checked) {
@@ -252,7 +258,7 @@ internal class MonotonicClock(
     private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean {
         // Once MACs are in use, every persisted anchor carries one.
         if (values.mac == null) return macOn || prefs in markerQueued || store.wasWritten(KEY_MAC_ON)
-        val expected = store.macOrNull(payload(values.anchor, values.elapsed, values.boot)) ?: return false
+        val expected = store.macOrNull(payload(values.anchor, values.elapsed, values.boot, values.bootId)) ?: return false
         val stored = runCatching { Base64.getDecoder().decode(values.mac) }.getOrNull() ?: return true
         return !MessageDigest.isEqual(expected, stored)
     }
@@ -289,7 +295,7 @@ internal class MonotonicClock(
             write(floor, 0L)
         }
         val elapsed = elapsedRealtimeProvider()
-        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed, persisted.boot)) {
+        if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed, persisted.bootId)) {
             write(effAnchor, 0L)
             effElapsed = 0L
         }
@@ -299,9 +305,15 @@ internal class MonotonicClock(
         (effAnchor + (elapsed - effElapsed)) to elapsed
     }
 
-    private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long, persistedBoot: Int): Boolean {
+    /**
+     * Whether an anchor that the elapsed clock has not gone below was written in
+     * an earlier boot: only a boot id says so. A reboot that is not seen (no boot
+     * id, and the new boot already up longer than the anchor's elapsed reading)
+     * loses at most that reading, so deadlines end later, never earlier.
+     */
+    private fun isFromEarlierBoot(persistedElapsed: Long, elapsed: Long, persistedBootId: String?): Boolean {
         if (elapsed < persistedElapsed) return true
-        val currentBoot = bootCountProvider() ?: return false
-        return persistedBoot != NO_BOOT && persistedBoot != currentBoot
+        val currentBootId = bootIdProvider() ?: return false
+        return persistedBootId != null && persistedBootId != currentBootId
     }
 }

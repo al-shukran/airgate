@@ -27,7 +27,7 @@ import org.junit.Test
 /**
  * The countdown before the first unlock, on the device-protected record alone:
  * time left is set again exactly, a passed deadline runs a real wipe once, a
- * simulated countdown runs nothing, and a restart (another boot count, the
+ * simulated countdown runs nothing, and a restart (another boot id, the
  * elapsed clock back at 0) neither restarts nor drops the countdown.
  */
 class LockedCountdownTest {
@@ -48,14 +48,14 @@ class LockedCountdownTest {
     private val prefs = InMemorySharedPreferences()
     private var boot = 7
     private var elapsed = 500_000L
-    private fun countdown() = LockedBootCountdown(prefs, { boot }, { elapsed })
+    private fun countdown() = LockedBootCountdown(prefs, { boot }, { elapsed }) { "boot-$boot" }
 
     private val scheduler = RecordingScheduler()
     private val wipes = mutableListOf<AppConfig>()
     private var result = WipeResult.ACCEPTED
     private fun run() = LockedCountdown.run(countdown(), scheduler) { wipes += it; result }
 
-    /** A restart: the next boot count, and the elapsed clock starts again near 0. */
+    /** A restart: a new boot id, and the elapsed clock starts again near 0. */
     private fun restart(bootTimeMs: Long = 20_000L) {
         boot++
         elapsed = bootTimeMs
