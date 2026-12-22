@@ -102,7 +102,7 @@ Spacing 4, 8, 12, 16, 20 (screen gutter), 24, 32. Radius: island 24, dialog 28, 
 |---|---|
 | Island | column gap 14, padding 16, radius 24, island fill, hairline. Eyebrow then a hairline rule. Variants: wash (roseWash, for the alarm banner), bad (1.5 dp rose border, permissions card while missing), quiet (raised fill, Developer testing), dim (transparent, inactive category). |
 | Capsule | primary ink fill, onPrimary label, min height 56, pressed scale 0.98. quiet = raised fill + ink label; line = 1.5 dp edge outline (harness buttons); danger = rose fill (Clear Threat Streak, Acknowledge, Disarm, Yes Go Live, Reset Defaults); disabled = raised + ink3, not clickable. Small = 44 high, 22 dp side padding. |
-| Switch | 46 x 28 track; off = raised fill, 1.5 dp ink3 border, ink3 knob left; on = primary fill, onPrimary knob right. Whole row is toggleable (as today the Switch only; keep the Switch the click target). |
+| Switch | 46 x 28 track; off = raised fill, 1.5 dp ink3 border, ink3 knob left; on = primary fill, onPrimary knob right. The Switch stays the click target of its row, as today. |
 | Stop slider | hairline track, ink fill to the thumb, ink thumb 22 with a 4 dp island halo (no shadow), 3 dp ink3 stops only when 10 or fewer values. Ranges, steps and labels exactly as ThresholdsTimersCard.kt:29. |
 | Segmented | raised track, selected segment = primary fill (no inset shadow). Self-Tamper Response: "Instant Wipe", "Alarm + Streak". |
 | Tabs (Guide) | rowT labels, 1 dp hairline rule, 2 dp ink rule under the selected tab. |
