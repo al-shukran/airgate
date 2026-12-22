@@ -298,6 +298,17 @@ class PostureAuditSelfDefenseTest {
     }
 
     @Test
+    fun executeCheck_retriesAWipeTheDeviceOwnerRefusedBefore() {
+        repository.saveConfig(armedConfig(deviceProtectionAlarmEnabled = false))
+        repository.setWipeRetryPending(true)
+
+        defaultAudit().executeCheck()
+
+        assertFalse("the audit runs the refused wipe again", repository.isWipeRetryPending())
+        assertEquals(1, mockBinder.wipeCalls)
+    }
+
+    @Test
     fun executeCheck_healthyManager_withAlarmEnabled_staysAtAlarmActive_notWiping() {
         // Counterfactual control for the escalation tests above: the dummy context
         // reports every user restriction as missing, which fires a single

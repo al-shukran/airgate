@@ -84,7 +84,7 @@ class GraceWipeReceiverTest {
         // Pausing must not skip a wipe that is already counting down: only a
         // PIN-verified disarm leaves COUNTDOWN_WIPE.
         val repository = countdownRepository()
-        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true), armedPinVerified = true)
         repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
 
@@ -193,7 +193,7 @@ class GraceWipeReceiverTest {
     @Test
     fun pausedWatchdog_stillRearmsAnEarlyFire() {
         val repository = countdownRepository()
-        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true))
+        repository.saveConfig(AppConfig(isEnabled = false, dryRunMode = true), armedPinVerified = true)
         repository.setCountdownLive(false)
         repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
         val scheduler = RecordingGraceWipeScheduler()

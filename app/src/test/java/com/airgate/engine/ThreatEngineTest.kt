@@ -1309,6 +1309,20 @@ class ThreatEngineTest {
     }
 
     @Test
+    fun `a retry while the wipe is already WIPING clears the marker without a second wipe`() {
+        repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
+        val mockBinder = MockDhizukuBinder()
+        val engine = ThreatEngine(context, repository, DhizukuManager(context, mockBinder), customWindowMs = 0L, alarmNotifier = notifier)
+        repository.setSecurityState(SecurityState.WIPING)
+        repository.setWipeRetryPending(true)
+
+        engine.retryRejectedWipe()
+
+        assertFalse("the retry marker is cleared", repository.isWipeRetryPending())
+        assertFalse("a wipe that already ran is not run again", mockBinder.wipeCalled)
+    }
+
+    @Test
     fun `a refused wipe is retried once the device owner answers again`() {
         repository.saveConfig(AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 0), armedPinVerified = true)
         val mockBinder = MockDhizukuBinder().apply { wipeAccepted = false }
@@ -1368,7 +1382,7 @@ class ThreatEngineTest {
     }
 
     @Test
-    fun `clearing the streak cannot drop a countdown that starts at the same time`() {
+    fun `a countdown cannot start while clearing the streak holds the wipe lock`() {
         var onArmedWrite: (() -> Unit)? = null
         val jvm = JvmPrefsCrypto()
         val crypto = object : PrefsCrypto by jvm {
@@ -1384,15 +1398,19 @@ class ThreatEngineTest {
         repository.setSecurityState(SecurityState.ALARM_ACTIVE)
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = RecordingGraceWipeScheduler())
         val breach = Thread { engine.executeWipeState() }
-        // The threshold breach arrives between the reset's state read and its write.
+        var deadlineWhileReset = 0L
+        // The breach arrives while the reset holds the wipe lock and clears the state.
+        // Under the lock it cannot start a countdown until the reset is done.
         onArmedWrite = {
             breach.start()
             breach.join(1_000L)
+            deadlineWhileReset = repository.getWipeDeadline()
         }
 
         repository.resetStreak()
         breach.join()
 
+        assertEquals("no countdown deadline is stored while the reset holds the wipe lock", 0L, deadlineWhileReset)
         assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
     }
 

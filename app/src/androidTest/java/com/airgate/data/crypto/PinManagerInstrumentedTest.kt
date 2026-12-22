@@ -27,7 +27,7 @@ import org.junit.runner.RunWith
 /**
  * On-device verification of PinManager's PBKDF2 operations. Proves that
  * hashing and verification work correctly with the real Android Keystore
- * and crypto providers, including constant-time comparison and custom
+ * and crypto providers, including comparison of same-length hashes and custom
  * iterations/algorithm support.
  */
 @RunWith(AndroidJUnit4::class)
@@ -159,7 +159,7 @@ class PinManagerInstrumentedTest {
     }
 
     @Test
-    fun constant_time_comparison_same_length_hashes() {
+    fun same_length_wrong_pin_hashes_are_rejected() {
         val pin = "123456"
         val salt = pinManager.generateSalt()
         val correctHash = pinManager.hashPin(pin, salt)

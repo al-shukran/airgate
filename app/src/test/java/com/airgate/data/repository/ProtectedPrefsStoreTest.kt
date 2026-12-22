@@ -789,4 +789,14 @@ class ProtectedPrefsStoreTest {
 
         override fun hmac(data: ByteArray): ByteArray = throw IllegalStateException("hmac failed")
     }
+
+    @Test
+    fun deletedValueThatWasWritten_failsClosed_andLatchesTamperFlag() {
+        store.protectedPutString("k", "VALUE")
+        prefs.edit().remove("k").commit()
+
+        // A written value that is gone is a deletion: it reads as the default and latches the flag.
+        assertEquals("DEFAULT", store.protectedGetString("k", "DEFAULT"))
+        assertTrue("deleting a written value must set the tamper flag", store.consumeTamperFlag())
+    }
 }
