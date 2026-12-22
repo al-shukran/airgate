@@ -1,6 +1,14 @@
+<img src="art/readme/banner.png" alt="Airgate banner: offline watchdog for a cold-storage phone" width="100%">
+
 # Airgate
 
 **Airgate** is an offline, Device-Owner-assisted watchdog designed for dedicated crypto cold-storage Android devices.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="art/readme/1-armed-dark.png"><img src="art/readme/1-armed-light.png" width="260" alt="Step 1, armed: Airgate dashboard with protection active and a threat score of 0 of 3 points, in dry-run mode"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="art/readme/2-breach-dark.png"><img src="art/readme/2-breach-light.png" width="260" alt="Step 2, breach: full-screen alarm reading Wipe Imminent, with a Disarm and Cancel Wipe button that needs the PIN"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="art/readme/3-wipe-dark.png"><img src="art/readme/3-wipe-light.png" width="260" alt="Step 3, wipe: Simulated Wipe screen after the countdown; dry-run mode, no data is destroyed"></picture>
+</p>
 
 ## Features
 
@@ -37,12 +45,9 @@
 
 ## Screenshots
 
-The dashboard in light and dark theme. A step-by-step, picture-by-picture walkthrough of every screen lives in [`user-guide.md`](user-guide.md).
+A step-by-step, picture-by-picture walkthrough of every screen lives in [`user-guide.md`](user-guide.md).
 
-<img src="art/screens/mockups/screen-light.png" alt="Airgate dashboard — light theme" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
-<img src="art/screens/mockups/screen-dark.png" alt="Airgate dashboard — dark theme" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
-
-Regenerate them with `make screens`, `make screens-dark`, and `make mockups` (the app's FLAG_SECURE blocks `adb screencap`, so these use the emulator's own screenshot instead; `make mockups` wraps every screenshot in the SVG-designed Android phone frame).
+Regenerate the user guide's screenshots with `make screens`, `make screens-dark`, and `make mockups` (the app's FLAG_SECURE blocks `adb screencap`, so these use the emulator's own screenshot instead; `make mockups` wraps every screenshot in the SVG-designed Android phone frame).
 
 ## Architecture & Security Model
 
