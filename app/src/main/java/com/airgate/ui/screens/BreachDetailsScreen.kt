@@ -43,6 +43,7 @@ import com.airgate.ui.components.SectionLabel
 import com.airgate.ui.components.ThreatScoreHeroCard
 import com.airgate.ui.components.ViolationGroupCard
 import com.airgate.ui.components.rememberStoredConfig
+import com.airgate.ui.theme.scoreColor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,11 +58,7 @@ fun BreachDetailsScreen(
     val config = repository.getConfigWithoutRepair() ?: storedConfig
 
     val isViolated = streak > 0
-    val statusColor = when {
-        streak >= config.wipeThreshold -> MaterialTheme.colorScheme.error
-        streak > 0 -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.primary
-    }
+    val statusColor = MaterialTheme.colorScheme.scoreColor(streak, config.wipeThreshold)
     val progressFraction = (streak.toFloat() / config.wipeThreshold.toFloat()).coerceIn(0f, 1f)
 
     val groupedVts = vtCounts.entries.groupBy { it.key.scoringGroup }

@@ -331,8 +331,6 @@ fun AlarmScreen(
             PrimaryActionButton(
                 text = if (isCountdown) "Disarm & Cancel Wipe" else "Disarm & Dismiss Alarm",
                 onClick = onDismissAlarm,
-                height = 54.dp,
-                cornerRadius = 16.dp,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accent,
                     contentColor = MaterialTheme.colorScheme.onError

@@ -51,7 +51,7 @@ fun DeveloperTestingCard(
     repository: SecurityStateRepository,
     onRequestDryRunDisable: () -> Unit
 ) {
-    SettingsCard(title = "DEVELOPER & OFFLINE TESTING", containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+    SettingsCard(title = "DEVELOPER & OFFLINE TESTING", style = IslandStyle.Quiet) {
         SettingToggleRow(
             title = "Dry-Run Simulation Mode",
             hint = "Changes nothing about normal operation: policy enforcement (airplane mode, ADB block, restrictions) runs for real in every mode. When ON, only the destructive factory reset / user removal is simulated — the wipe screen appears instead of the real wipe. When OFF, the real wipe executes.",
