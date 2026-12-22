@@ -387,14 +387,20 @@ class SecurityStateRepository(
             countdown.clear()
             return
         }
-        countdown.record(getWipeRemainingMs(), live = getCountdownLive() == true, includeFrp = getConfig().includeFRPData)
+        countdown.record(getWipeDeadline(), getWipeRemainingMs(), live = getCountdownLive() == true, includeFrp = getConfig().includeFRPData)
     }
 
-    /** Milliseconds remaining until a scheduled wipe fires, or 0 when none is pending. */
+    /**
+     * Milliseconds remaining until a scheduled wipe fires, or 0 when none is
+     * pending. The clock here never saw a boot that ended before the first
+     * unlock, but the device-protected record did: for the same countdown the
+     * smaller time left counts.
+     */
     fun getWipeRemainingMs(): Long {
         val deadline = getWipeDeadline()
         if (deadline <= 0L) return 0L
-        return (deadline - clock.now()).coerceAtLeast(0L)
+        val remaining = (deadline - clock.now()).coerceAtLeast(0L)
+        return minOf(remaining, lockedBootCountdown?.remainingOf(deadline) ?: remaining)
     }
 
     fun getStreak(): Int = enforcementStateStore.getStreak()
