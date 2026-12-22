@@ -31,6 +31,7 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.testutil.ExactAlarmTestAccess
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -396,7 +397,7 @@ class GraceWipeSchedulerInstrumentedTest {
         val scheduler = RecordingGraceWipeScheduler()
         try {
             ExactAlarmTestAccess.grant(context)
-            val repository = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+            val repository = SecurityStateRepository(prefs, PrivateKeystoreCrypto(), notificationsAllowedProvider = { true })
             repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
             repository.saveConfig(
                 AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 1)

@@ -21,9 +21,10 @@ import org.junit.rules.ExternalResource
 
 /**
  * Drops the state-anchor alias before each test. The alias is shared by the
- * whole app while every test uses its own or a cleared preferences file, so an
- * anchor left by an earlier test would read that empty file as deleted state.
- * On a device, clearing app data removes the file and the alias together.
+ * whole app, so an anchor left by an earlier test would read a cleared
+ * preferences file as deleted state. On a device, clearing app data removes the
+ * file and the alias together. A test with its own preferences file uses
+ * [PrivateKeystoreCrypto], so that no shared alias reaches it.
  */
 class FreshStateAnchorRule : ExternalResource() {
     override fun before() {

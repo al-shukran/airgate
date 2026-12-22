@@ -21,6 +21,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -50,12 +51,14 @@ class PinStoreInstrumentedTest {
     private lateinit var pinStore: PinStore
     private lateinit var store: ProtectedPrefsStore
     private lateinit var prefs: android.content.SharedPreferences
+    private lateinit var crypto: PrivateKeystoreCrypto
 
     @Before
     fun setUp() {
         ProtectedPrefsStore.consumeProcessTamperFlag()
         prefs = newPrefs("pin_store_instrumented")
-        store = ProtectedPrefsStore(prefs)
+        crypto = PrivateKeystoreCrypto()
+        store = ProtectedPrefsStore(prefs, crypto)
         val clock = MonotonicClock(prefs)
         pinStore = PinStore(prefs, store, clock)
     }
@@ -186,8 +189,8 @@ class PinStoreInstrumentedTest {
         // The anti-downgrade guarantee on-device: a present-but-unreadable record
         // must NOT fall through to a stale legacy credential.
         assertTrue(pinStore.savePin(byteArrayOf(1, 2, 3, 4), byteArrayOf(5, 6, 7, 8), 1000, PinManager.DEFAULT_ALGORITHM))
-        ProtectedPrefsStore(prefs).protectedPutString("pin_hash", java.util.Base64.getEncoder().encodeToString(byteArrayOf(9, 9, 9, 9)))
-        ProtectedPrefsStore(prefs).protectedPutString("pin_salt", java.util.Base64.getEncoder().encodeToString(byteArrayOf(8, 8, 8, 8)))
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_hash", java.util.Base64.getEncoder().encodeToString(byteArrayOf(9, 9, 9, 9)))
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_salt", java.util.Base64.getEncoder().encodeToString(byteArrayOf(8, 8, 8, 8)))
 
         prefs.edit().putString("pin_record", "enc:broken").commit()
 
@@ -198,21 +201,21 @@ class PinStoreInstrumentedTest {
 
     @Test
     fun getPinData_returns_null_for_nonNumericIterations() {
-        ProtectedPrefsStore(prefs).protectedPutString("pin_record", "v1:QUJD:abc:QUJD:QUJD")
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_record", "v1:QUJD:abc:QUJD:QUJD")
 
         assertNull(pinStore.getPinData())
     }
 
     @Test
     fun getPinData_returns_null_for_invalidBase64Hash() {
-        ProtectedPrefsStore(prefs).protectedPutString("pin_record", "v1:QUJD:1000:QUJD:not-base64")
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_record", "v1:QUJD:1000:QUJD:not-base64")
 
         assertNull(pinStore.getPinData())
     }
 
     @Test
     fun getPinData_returns_null_for_emptyAlgorithmAfterDecode() {
-        ProtectedPrefsStore(prefs).protectedPutString("pin_record", "v1:QUJD:1000::QUJD")
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_record", "v1:QUJD:1000::QUJD")
 
         assertNull(pinStore.getPinData())
     }
@@ -220,8 +223,8 @@ class PinStoreInstrumentedTest {
     @Test
     fun getPinData_prefers_record_over_legacy_keys() {
         pinStore.savePin(byteArrayOf(1, 2, 3, 4), byteArrayOf(5, 6, 7, 8), 1000, PinManager.DEFAULT_ALGORITHM)
-        ProtectedPrefsStore(prefs).protectedPutString("pin_hash", java.util.Base64.getEncoder().encodeToString(byteArrayOf(9, 9, 9, 9)))
-        ProtectedPrefsStore(prefs).protectedPutString("pin_salt", java.util.Base64.getEncoder().encodeToString(byteArrayOf(8, 8, 8, 8)))
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_hash", java.util.Base64.getEncoder().encodeToString(byteArrayOf(9, 9, 9, 9)))
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_salt", java.util.Base64.getEncoder().encodeToString(byteArrayOf(8, 8, 8, 8)))
 
         val pinData = pinStore.getPinData()
 
@@ -236,8 +239,8 @@ class PinStoreInstrumentedTest {
 
         // Simulate old storage without iterations/algorithm keys: the legacy
         // multi-key format. An upgrade must read it with defaults, never brick.
-        ProtectedPrefsStore(prefs).protectedPutString("pin_hash", java.util.Base64.getEncoder().encodeToString(hash))
-        ProtectedPrefsStore(prefs).protectedPutString("pin_salt", java.util.Base64.getEncoder().encodeToString(salt))
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_hash", java.util.Base64.getEncoder().encodeToString(hash))
+        ProtectedPrefsStore(prefs, crypto).protectedPutString("pin_salt", java.util.Base64.getEncoder().encodeToString(salt))
 
         val pinData = pinStore.getPinData()
 
@@ -249,7 +252,7 @@ class PinStoreInstrumentedTest {
     @Test
     fun getPinData_returns_null_for_unreadable_legacy_hash() {
         val prefs = newPrefs("pin_store_unreadable")
-        val store = ProtectedPrefsStore(prefs)
+        val store = ProtectedPrefsStore(prefs, PrivateKeystoreCrypto())
         val clock = MonotonicClock(prefs)
         val unreadableStore = PinStore(prefs, store, clock)
 

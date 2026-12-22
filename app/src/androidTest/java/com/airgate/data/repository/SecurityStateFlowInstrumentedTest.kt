@@ -21,6 +21,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -55,7 +56,7 @@ class SecurityStateFlowInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        return SecurityStateRepository(prefs)
+        return SecurityStateRepository(prefs, PrivateKeystoreCrypto())
     }
 
     private fun twoRepositoriesOverSamePrefs(): Pair<SecurityStateRepository, SecurityStateRepository> {
@@ -64,7 +65,8 @@ class SecurityStateFlowInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        return SecurityStateRepository(prefs) to SecurityStateRepository(prefs)
+        val crypto = PrivateKeystoreCrypto()
+        return SecurityStateRepository(prefs, crypto) to SecurityStateRepository(prefs, crypto)
     }
 
     @Test
@@ -97,12 +99,13 @@ class SecurityStateFlowInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        val first = SecurityStateRepository(prefs)
+        val crypto = PrivateKeystoreCrypto()
+        val first = SecurityStateRepository(prefs, crypto)
         first.setSecurityState(SecurityState.COUNTDOWN_WIPE)
 
         // A fresh repository over the same prefs (e.g. after a restart) must
         // seed the flow from the persisted value, never a stale in-memory one.
-        val reloaded = SecurityStateRepository(prefs)
+        val reloaded = SecurityStateRepository(prefs, crypto)
 
         assertEquals(SecurityState.COUNTDOWN_WIPE, reloaded.securityStateFlow.value)
     }
@@ -114,7 +117,7 @@ class SecurityStateFlowInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        val repo = SecurityStateRepository(prefs)
+        val repo = SecurityStateRepository(prefs, PrivateKeystoreCrypto())
         assertEquals(SecurityState.ARMED_COMPLIANT, repo.securityStateFlow.value)
 
         prefs.edit().putString("security_state", "enc:broken").commit()
@@ -141,8 +144,8 @@ class SecurityStateFlowInstrumentedTest {
         prefs1.edit().clear().commit()
         prefs2.edit().clear().commit()
 
-        val repo1 = SecurityStateRepository(prefs1)
-        val repo2 = SecurityStateRepository(prefs2)
+        val repo1 = SecurityStateRepository(prefs1, PrivateKeystoreCrypto())
+        val repo2 = SecurityStateRepository(prefs2, PrivateKeystoreCrypto())
 
         // Clear any leftover latch
         repo1.consumeStateTamperFlag()
