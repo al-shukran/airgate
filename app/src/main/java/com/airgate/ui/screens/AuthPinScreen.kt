@@ -22,12 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,12 +36,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.R
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
 import com.airgate.data.repository.SecurityStateRepository
@@ -53,9 +48,11 @@ import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.ErrorText
 import com.airgate.ui.components.HeroIconBadge
 import com.airgate.ui.components.InfoIconRow
+import com.airgate.ui.components.PinField
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.decideAuthPinSubmit
 import com.airgate.ui.components.upgradePinRecord
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -107,7 +104,7 @@ fun AuthPinScreen(
             verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically)
         ) {
             HeroIconBadge(
-                icon = Icons.Filled.Lock,
+                icon = ImageVector.vectorResource(R.drawable.ic_lock),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
 
@@ -117,8 +114,7 @@ fun AuthPinScreen(
             ) {
                 Text(
                     text = if (inSetupMode) "Create Armed PIN" else "Enter Armed PIN",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = ClearAirType.display,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -130,10 +126,9 @@ fun AuthPinScreen(
                     } else {
                         "Unlock Airgate with your Armed PIN."
                     },
-                    fontSize = 13.sp,
+                    style = ClearAirType.body,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    lineHeight = 18.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -142,34 +137,26 @@ fun AuthPinScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                OutlinedTextField(
+                PinField(
                     value = pinText,
                     onValueChange = { input ->
                         pinText = input.filter { it.isDigit() }
                         errorMessage = ""
                     },
-                    label = { Text(if (inSetupMode) "New PIN (6+ digits)" else "Enter PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
+                    label = if (inSetupMode) "New PIN (6+ digits)" else "Enter PIN",
                     isError = errorMessage.isNotEmpty() || isLocked || pinUnreadable,
-                    readOnly = isLocked || pinUnreadable,
-                    modifier = Modifier.fillMaxWidth()
+                    readOnly = isLocked || pinUnreadable
                 )
 
                 if (inSetupMode) {
-                    OutlinedTextField(
+                    PinField(
                         value = confirmPinText,
                         onValueChange = { input ->
                             confirmPinText = input.filter { it.isDigit() }
                             errorMessage = ""
                         },
-                        label = { Text("Confirm PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        isError = errorMessage.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
+                        label = "Confirm PIN",
+                        isError = errorMessage.isNotEmpty()
                     )
                 }
 
@@ -190,12 +177,7 @@ fun AuthPinScreen(
                 }
 
                 if (isLocked) {
-                    Text(
-                        text = "Too many failed attempts. PIN locked for $remainingSeconds s.",
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    ErrorText("Too many failed attempts. PIN locked for $remainingSeconds s.")
                 }
             }
 
