@@ -394,6 +394,26 @@ class LockedBootSyncTest {
     }
 
     @Test
+    fun aCountdownTakenUpFromItsDeadlineOutsideTheFile_keepsTheTimeOfALockedBoot() {
+        val before = prefs.all
+        engine().executeWipeState()
+        // A boot that ends before the first unlock: only this record sees its 50 s.
+        boot = 2
+        elapsed = 50_000L
+        countdown.pending()
+        boot = 3
+        elapsed = 1_000L
+        prefs.edit().apply {
+            listOf("security_state", "wipe_deadline_protected", "countdown_live").forEach { putString(it, before[it] as String?) }
+        }.commit()
+
+        engine(repository()).reconcilePendingWipe()
+
+        assertEquals("120 s - 51 s", listOf(69_000L), delays)
+        assertEquals(LockedBootCountdown.Pending(69_000L, live = true, includeFrp = false), countdown.pending())
+    }
+
+    @Test
     fun aDisarmWhileTheAuditTickWritesAMissingRecord_leavesNoRecord() {
         engine().executeWipeState()
         countdown.clear()

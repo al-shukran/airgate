@@ -465,10 +465,42 @@ class SecurityStateRepository(
     /** Like [getWipeDeadline], but null when it cannot be read now. */
     fun readWipeDeadline(): Long? = enforcementStateStore.readWipeDeadline()
 
+    /**
+     * The deadline of a countdown that only the record outside the file still holds
+     * (its write was refused, or the file was changed), 0 when there is none, null
+     * when that cannot be read now.
+     */
+    fun readUnresumedDeadline(): Long? = readNow {
+        when (getSecurityState()) {
+            SecurityState.COUNTDOWN_WIPE, SecurityState.WIPING -> 0L
+            else -> enforcementStateStore.deadlineOnlyOutside()
+        }
+    }
+
+    /**
+     * Removes the deadline's record outside the file, before the file is changed: for a
+     * deadline that must not be resumed. False when that failed.
+     */
+    fun removeOutsideDeadline(): Boolean = enforcementStateStore.removeOutsideDeadline()
+
     /** The deadline last read or stored in this process (0: none known), for when [readWipeDeadline] cannot read it. */
     fun lastWipeDeadline(): Long = enforcementStateStore.lastWipeDeadline()
 
-    /** Stores [deadline] (0: none); true when it is stored. */
+    /**
+     * Starts or ends a countdown: stores [state], [deadline] (0: none) and the mode of a
+     * started one ([live]) in one write; true when they are stored. A refused write
+     * leaves the file as it was, and holds in this process until it is stored.
+     */
+    fun setStateAndDeadline(state: SecurityState, deadline: Long, live: Boolean? = null): Boolean {
+        // See [setSecurityState].
+        if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
+        if (deadline > 0L) clock.persistNow()
+        val stored = enforcementStateStore.setStateAndDeadline(state, deadline, live)
+        syncLockedBootCountdown()
+        return stored
+    }
+
+    /** Stores [deadline] (0: none) and leaves the state as it is; true when it is stored. */
     fun setWipeDeadline(deadline: Long): Boolean {
         if (deadline > 0L) clock.persistNow()
         val stored = enforcementStateStore.setWipeDeadline(deadline)

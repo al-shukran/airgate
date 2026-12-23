@@ -296,14 +296,15 @@ class ThreatEngine(
     /**
      * The PIN-verified disarm. Returns false, changing nothing else, when the
      * device-protected countdown record could not be cleared (it could still
-     * run the wipe after a restart), or the cleared deadline (it could end a
-     * later grace window early) or the disarmed state could not be stored:
-     * the countdown keeps running with its deadline, and the caller tells the
-     * owner to try again. The same holds while the Keystore cannot read the
-     * countdown to go back to.
+     * run the wipe after a restart), or the disarm could not be stored, in the
+     * file and outside it: the countdown keeps running with its deadline, and the
+     * caller tells the owner to try again. The same holds while the Keystore cannot
+     * read the countdown to go back to.
      */
     fun cancelPendingWipe(): Boolean {
         synchronized(wipeTransitionLock) {
+            // Taken up first, so a refused disarm goes back to it; the next audit tick then sets its alarm.
+            if (resumeRecordedCountdown() ?: return false) countdownUnread.set(true)
             val previous = repository.readNow { repository.getSecurityState() } ?: return false
             val deadline = if (previous == SecurityState.COUNTDOWN_WIPE) repository.readWipeDeadline() ?: return false else 0L
             val remainingMs = if (deadline > 0L) repository.getWipeRemainingMs(deadline) else Long.MAX_VALUE
@@ -312,11 +313,10 @@ class ThreatEngine(
                 repository.restoreLockedBootCountdown(deadline, remainingMs, dropped)
                 return false
             }
-            if (!repository.setWipeDeadline(0L) || !repository.setSecurityState(SecurityState.ARMED_COMPLIANT)) {
+            if (!repository.setStateAndDeadline(SecurityState.ARMED_COMPLIANT, 0L)) {
                 // Not stored: this process goes back to the state and the deadline
                 // from before, and the countdown record to the time that was left.
-                if (deadline > 0L) repository.setWipeDeadline(deadline)
-                repository.setSecurityState(previous)
+                repository.setStateAndDeadline(previous, deadline)
                 repository.restoreLockedBootCountdown(deadline, remainingMs, dropped)
                 return false
             }
@@ -368,8 +368,10 @@ class ThreatEngine(
      *    remaining time only (the absolute deadline never moves), and
      *  - if the deadline elapsed while the app was down, the wipe executes.
      *
-     * A countdown with no readable deadline (its write failed, or a schedule
-     * from an earlier version) starts a full grace window again, never an
+     * A countdown that only its deadline outside the file still records (its write
+     * was refused, or an older copy of the file was put back) runs on with that
+     * deadline ([resumeRecordedCountdown]). A stored countdown with no deadline (a
+     * schedule from an earlier version) starts a full grace window again, never an
      * immediate wipe: the owner can still disarm, and a restart does not leave
      * a countdown that never ends. While the Keystore cannot read the countdown
      * nothing changes, and the next audit tick runs this again
@@ -377,17 +379,23 @@ class ThreatEngine(
      */
     fun reconcilePendingWipe() {
         synchronized(wipeTransitionLock) {
-            // The device-protected copy that runs the countdown before the first
-            // unlock after a restart: written for a countdown from before it
-            // existed, dropped when no countdown runs.
-            repository.syncLockedBootCountdown()
+            val resumed = resumeRecordedCountdown()
             // A running countdown is a wipe already decided: pausing the watchdog
             // does not stop it. Only a PIN-verified disarm (cancelPendingWipe)
             // moves the state out of COUNTDOWN_WIPE.
             val state = repository.readNow { repository.getSecurityState() } ?: return countdownUnread.set(true)
+            // Before the next step, which drops the time left recorded for a countdown not taken up yet.
+            if (resumed == null && state != SecurityState.COUNTDOWN_WIPE) return countdownUnread.set(true)
+            // The device-protected copy that runs the countdown before the first
+            // unlock after a restart: written for a countdown from before it
+            // existed, dropped when no countdown runs.
+            repository.syncLockedBootCountdown()
             if (state != SecurityState.COUNTDOWN_WIPE) {
-                // A deadline left without its countdown would end a later grace window early.
-                if ((repository.readWipeDeadline() ?: 0L) > 0L) repository.setWipeDeadline(0L)
+                val left = repository.readWipeDeadline() ?: return countdownUnread.set(true)
+                if (left <= 0L) return
+                // A deadline left without its countdown would end a later grace window early. The
+                // record outside the file goes first: alone it would be resumed at the next start.
+                if (repository.removeOutsideDeadline()) repository.setWipeDeadline(0L) else countdownUnread.set(true)
                 return
             }
             val dropped = dropEarlierVersionPausedCountdown() ?: return countdownUnread.set(true)
@@ -405,12 +413,37 @@ class ThreatEngine(
             if (remaining > 0L) {
                 if (graceWipeScheduler.scheduleDelay(remaining) != GraceWipeScheduler.WipeScheduleResult.EXACT_SCHEDULED) {
                     executeWipeState(graceElapsed = true, exactAlarmLost = true)
+                } else if (resumed == true) {
+                    alarmNotifier.launchCountdown()
                 }
             } else {
                 executeWipeState(graceElapsed = true)
             }
         }
     }
+
+    /**
+     * Takes up a countdown that only its deadline outside the file still records: the
+     * state goes back to the countdown, with that deadline and never a new window. It is
+     * a real one when the device-protected record of the same countdown says so or the
+     * settings are live now. False when there is none, null when that cannot be read
+     * now. The caller holds [wipeTransitionLock] and sets the alarm.
+     */
+    private fun resumeRecordedCountdown(): Boolean? {
+        val deadline = repository.readUnresumedDeadline() ?: return null
+        if (deadline <= 0L) return false
+        val config = repository.readConfig() ?: return null
+        val live = repository.lockedBootCountdownOf(deadline)?.live == true || !config.dryRunMode
+        repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, deadline, live)
+        raiseCountdownAlarm()
+        return true
+    }
+
+    private fun raiseCountdownAlarm() = raisePendingAlarm(
+        category = COUNTDOWN_ALARM_CATEGORY,
+        description = "A wipe is scheduled. Disarm with your Armed PIN to cancel it.",
+        isCountdown = true
+    )
 
     /**
      * Called on every audit tick: runs [reconcilePendingWipe] again after the
@@ -440,7 +473,7 @@ class ThreatEngine(
         val graceSeconds = config.graceWindowSeconds.takeIf { it > 0 }
             ?: AppConfig().graceWindowSeconds
         val delayMs = graceSeconds * 1000L
-        repository.setWipeDeadline(repository.getMonotonicNow() + delayMs)
+        repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, repository.getMonotonicNow() + delayMs)
         if (!graceWipeScheduler.canScheduleExactAlarms() ||
             graceWipeScheduler.scheduleDelay(delayMs) != GraceWipeScheduler.WipeScheduleResult.EXACT_SCHEDULED
         ) {
@@ -489,29 +522,30 @@ class ThreatEngine(
                 // breaches cannot postpone the wipe indefinitely. Only the deadline
                 // reaching or the owner disarming moves the state.
                 if (state == SecurityState.COUNTDOWN_WIPE) return true
+                // The same for a countdown the start could not take up yet.
+                val unresumed = repository.readUnresumedDeadline()
+                if (unresumed == null && !outage) return waitForCountdown(graceElapsed)
+                if (unresumed != null && unresumed > 0L) {
+                    reconcilePendingWipe()
+                    return true
+                }
                 // The countdown runs in the mode in force now: a later settings
                 // change or reset to defaults does not turn it into a simulation.
-                repository.setCountdownLive(!config.dryRunMode)
-                // The deadline is stored before the state, so a stored countdown
-                // has its deadline. A refused write still holds in this process and
-                // is tried again at every audit tick (storeUnstored); a stored
-                // countdown without its deadline starts a full grace window again
-                // after a restart (reconcilePendingWipe).
-                repository.setWipeDeadline(
-                    repository.getMonotonicNow() + config.graceWindowSeconds * 1000L
+                // A refused write still holds in this process and is tried again at
+                // every audit tick (storeUnstored); after a restart the countdown is
+                // taken up from its deadline outside the file (reconcilePendingWipe).
+                repository.setStateAndDeadline(
+                    SecurityState.COUNTDOWN_WIPE,
+                    repository.getMonotonicNow() + config.graceWindowSeconds * 1000L,
+                    live = !config.dryRunMode
                 )
-                repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
                 if (graceWipeScheduler.schedule(config) != GraceWipeScheduler.WipeScheduleResult.EXACT_SCHEDULED) {
                     // The precise alarm could not be armed after all: a countdown
                     // the platform may never fire on time is a lie. Fail closed to
                     // the wipe instead of running an unguaranteed deadline.
                     return executeWipeState(graceElapsed = true, exactAlarmLost = true, outage = outage)
                 }
-                raisePendingAlarm(
-                    category = COUNTDOWN_ALARM_CATEGORY,
-                    description = "A wipe is scheduled. Disarm with your Armed PIN to cancel it.",
-                    isCountdown = true
-                )
+                raiseCountdownAlarm()
                 alarmNotifier.launchCountdown()
             } else {
                 // A precise countdown is not wanted (no grace window, or this is the
@@ -550,13 +584,18 @@ class ThreatEngine(
      * Earlier versions skipped a countdown while the watchdog was paused and left
      * it stored. Such a countdown (no recorded mode, watchdog paused) is
      * cancelled with an alarm instead of wiping the device after an update.
-     * Returns true when it was cancelled, null when it cannot be read now.
+     * Returns true when it was cancelled, or is at the next audit tick because its
+     * record outside the file could not be removed; null when it cannot be read now.
      */
     private fun dropEarlierVersionPausedCountdown(): Boolean? {
         val drop = repository.readNow { repository.getCountdownLive() == null && !repository.getConfig().isEnabled }
         if (drop != true) return drop
-        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
-        repository.setWipeDeadline(0L)
+        // That record goes first: alone it would be resumed at the next start.
+        if (!repository.removeOutsideDeadline()) {
+            countdownUnread.set(true)
+            return true
+        }
+        repository.setStateAndDeadline(SecurityState.ALARM_ACTIVE, 0L)
         graceWipeScheduler.cancel()
         raisePendingAlarm(
             category = COUNTDOWN_CANCELLED_CATEGORY,
@@ -565,13 +604,17 @@ class ThreatEngine(
         return true
     }
 
-    /** Executes the wipe and records its outcome; the caller holds [wipeTransitionLock]. */
+    /**
+     * Executes the wipe and records its outcome, which also ends the countdown: the
+     * scheduled wipe is no longer pending once it fired or was refused. The caller
+     * holds [wipeTransitionLock].
+     */
     private fun runWipe(config: AppConfig, lostExactAlarm: Boolean, retry: Boolean) {
         when (val result = wipeController.executeWipe(config)) {
             WipeResult.ACCEPTED, WipeResult.SIMULATED -> {
                 // Before the state change: the wipe screen reads it once WIPING shows.
                 repository.setWipeRanLive(result == WipeResult.ACCEPTED)
-                repository.setSecurityState(SecurityState.WIPING)
+                repository.setStateAndDeadline(SecurityState.WIPING, 0L)
                 repository.setWipeRetryPending(false)
                 if (lostExactAlarm) {
                     raisePendingAlarm(
@@ -593,7 +636,7 @@ class ThreatEngine(
                 // The platform refused the wipe: the device's data is still present,
                 // so it must never be shown as wiped. Return to the alarm state and
                 // surface the failure loudly instead of silently claiming success.
-                repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+                repository.setStateAndDeadline(SecurityState.ALARM_ACTIVE, 0L)
                 // Keep the decision: the audit runs the wipe again once the
                 // Device Owner answers (see retryRejectedWipe).
                 repository.setWipeRetryPending(true)
@@ -612,8 +655,6 @@ class ThreatEngine(
                 alarmNotifier.launchWipeFailure()
             }
         }
-        // The scheduled wipe is no longer pending once it fired (or was refused).
-        repository.setWipeDeadline(0L)
     }
 
     /** A breach after an executed wipe keeps the wipe's alarm record and opens no alarm. */

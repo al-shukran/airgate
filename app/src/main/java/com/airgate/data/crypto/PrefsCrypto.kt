@@ -82,7 +82,10 @@ interface PrefsCrypto {
      */
     fun wipeDeadline(): Long? = null
 
-    /** Records [deadline] for [wipeDeadline]; 0 removes the record. */
+    /**
+     * Records [deadline] for [wipeDeadline]; 0 removes the record, and the one already
+     * recorded changes nothing. A failure keeps the earlier record.
+     */
     fun recordWipeDeadline(deadline: Long) {}
 
     /**

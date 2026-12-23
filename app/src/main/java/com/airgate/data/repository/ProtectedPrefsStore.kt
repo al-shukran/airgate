@@ -714,8 +714,10 @@ internal class ProtectedPrefsStore(
      * recorded, or one whose protected values differ from those sealed with the
      * generation, is an older or mixed copy of the file: the tamper flag is
      * latched. A good file that is ahead has its generation recorded now, so the
-     * previous copy cannot be put back. Installs from before the generation have
-     * neither record and are not judged.
+     * previous copy cannot be put back, but only once it is on disk: after a
+     * refused write only this process sees it ahead, and a restart finds the file
+     * from before. Installs from before the generation have neither record and are
+     * not judged.
      */
     private fun checkGeneration() {
         generationUnchecked = true
@@ -738,7 +740,7 @@ internal class ProtectedPrefsStore(
         val inFile = record?.first
         if (inFile == null || inFile < (outside ?: 0L) || record.second != digestOf(protectedValues())) {
             markTampered()
-        } else if (inFile > (outside ?: 0L)) {
+        } else if (inFile > (outside ?: 0L) && prefs.edit().commit()) {
             recordGeneration(inFile)
         }
     }

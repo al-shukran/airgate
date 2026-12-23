@@ -95,6 +95,26 @@ class KeystoreFailedLookupTest {
     }
 
     @Test
+    fun `a new wipe deadline whose key cannot be created keeps the earlier one`() {
+        val keystore = KeystoreManager()
+        keystore.recordWipeDeadline(60_000)
+
+        FakeAndroidKeyStore.failKeyUse()
+        assertThrows(Exception::class.java) { keystore.recordWipeDeadline(90_000) }
+        // Recorded already: no key is needed.
+        keystore.recordWipeDeadline(60_000)
+        FakeAndroidKeyStore.failKeyUse(false)
+
+        assertEquals(60_000L, keystore.wipeDeadline())
+        keystore.recordWipeDeadline(90_000)
+        assertEquals(90_000L, keystore.wipeDeadline())
+        keystore.recordWipeDeadline(70_000)
+        assertEquals("an earlier deadline replaces a later one", 70_000L, keystore.wipeDeadline())
+        keystore.recordWipeDeadline(0)
+        assertNull(keystore.wipeDeadline())
+    }
+
+    @Test
     fun `the write generation`() {
         val keystore = KeystoreManager()
         keystore.recordStateGeneration(7)
