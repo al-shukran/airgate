@@ -372,13 +372,26 @@ internal class ProtectedPrefsStore(
      * damaged" and does not keep a fail-closed value it read during an outage.
      */
     fun readProtectedValue(key: String): String? {
-        val stored = readStoredString(key) ?: run {
-            // A readable manifest that lists the key means it was deleted. An
-            // unreadable one already latched tamper, or throws when the Keystore failed.
-            if (readManifestOrThrow()?.contains(key) == true) markTampered()
-            return null
-        }
+        val stored = readStoredString(key) ?: storedIfRecorded(key) ?: return null
         return unprotectOrThrow(key, stored)
+    }
+
+    /**
+     * For a [key] just read as absent: null when the manifest does not list it,
+     * and when it was deleted (tamper is latched). A write can store the value
+     * between the two reads, so a listed key is looked up again under
+     * [manifestLock], which every write holds: only one still listed and still
+     * absent was deleted. An unreadable manifest already latched tamper, or
+     * throws when the Keystore failed.
+     */
+    private fun storedIfRecorded(key: String): String? {
+        if (readManifestOrThrow()?.contains(key) != true) return null
+        return synchronized(manifestLock) {
+            readStoredString(key) ?: run {
+                if (readManifestOrThrow()?.contains(key) == true) markTampered()
+                null
+            }
+        }
     }
 
     /**
@@ -494,13 +507,7 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    fun protectedGetString(key: String, default: String): String {
-        val stored = readStoredString(key) ?: run {
-            if (isRecorded(key)) markTampered()
-            return default
-        }
-        return unprotectString(key, stored, default)
-    }
+    fun protectedGetString(key: String, default: String): String = readProtectedValueOrNull(key) ?: default
 
     fun protectedPutInt(key: String, value: Int): Boolean = protectedPutString(key, value.toString())
 
@@ -598,13 +605,16 @@ internal class ProtectedPrefsStore(
      * can then be a deleted one.
      */
     private fun readManifestOrThrow(): Set<String>? {
-        val raw = readStoredString(KEY_MANIFEST)
-        if (raw == null) {
+        val raw = readStoredString(KEY_MANIFEST) ?: run {
             val anchored = readNow { isAnchored() }
                 ?: throw CryptoUnavailableException("the state marker could not be read", null)
             if (!anchored) return emptySet()
-            markTampered()
-            return null
+            // The first write stores the manifest before it sets the marker, so a
+            // manifest written since the read above is found now.
+            readStoredString(KEY_MANIFEST) ?: run {
+                markTampered()
+                return null
+            }
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
         val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {

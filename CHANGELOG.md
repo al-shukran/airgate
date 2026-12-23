@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A stored value read at the moment it is written for the first time, or again after it was cleared, is returned as written and no longer counts as removed. A value that was removed or changed outside the app still starts the tamper response.
 - A wipe countdown whose deadline could not be stored no longer stays stuck after a restart: it starts a full grace window again.
 - A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
 - The marker of a refused wipe counts only while the app has it recorded. A marker that was removed starts no wipe and does not keep the alarm open after a disarm.
