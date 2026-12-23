@@ -6,8 +6,9 @@
 # emulator without verifying the packages first, or when the Robolectric jars are not test inputs.
 # Also fails when dependency verification is lowered from strict (property, start flag, build code, init script,
 # metadata rewrite, trusted artifacts, ignored keys) or a dependency lock is missing, when CI can skip a change or has
-# no gate job, when a job holding release secrets does not wait for CI, and when no CodeQL job builds the Java/Kotlin
-# code.
+# no gate job, when CI does not run this guard, the unit tests or the release audit, when a job holding release secrets
+# does not wait for CI or does not check the signer against the previous release certificate, and when no CodeQL job
+# builds the Java/Kotlin code on a schedule or on each push to master.
 # Usage: tools/check-supply-chain.sh [repo-root]
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -154,9 +155,29 @@ if [[ "$(yq '(.on | has("pull_request")) and (.on | has("workflow_call")) and
   fail=1
 fi
 
-# Every release job that holds secrets (an environment) waits for a job that runs ci.yml on the tagged commit.
+# A job or step counts as run only when it cannot be skipped and its failure cannot be ignored.
+sure='select((has("if") or has("continue-on-error")) | not)'
+
+# CI runs this guard, the unit tests and the release audit.
+ci_runs="$(yq ".jobs[] | $sure | .steps[] | $sure | .run // \"\"" "$ci")"
+for required in 'tools/check-supply-chain\.sh' \
+  '\./gradlew :buildSrc:test :app:testDebugUnitTest' \
+  'make verify-release SDK="\$ANDROID_HOME" BUILD_TOOLS="\$ANDROID_HOME/build-tools/[0-9.]+"'; do
+  if ! grep -Exq "$required" <<<"$ci_runs"; then
+    echo "ci.yml does not run, or may skip or ignore: ${required//\\/}"
+    fail=1
+  fi
+done
+
+# Every release job that holds secrets (an environment) waits for a job that runs ci.yml on the tagged commit, and
+# checks the signer against the certificate read from the previous release.
 release="$root/.github/workflows/release.yml"
 ci_jobs=" $(yq '.jobs | to_entries | .[] | select(.value.uses == "./.github/workflows/ci.yml") | .key' "$release" | tr '\n' ' ')"
+release_jobs="$(yq '.jobs | to_entries | .[] | select(.value | has("environment")) | .key' "$release")"
+if [[ -z "$release_jobs" ]]; then
+  echo "release.yml: no job has a release environment"
+  fail=1
+fi
 while IFS= read -r job; do
   [[ -z "$job" ]] && continue
   gated=0
@@ -167,17 +188,29 @@ while IFS= read -r job; do
     echo "release.yml: job $job holds release secrets without waiting for CI on the tagged commit"
     fail=1
   fi
-done < <(yq '.jobs | to_entries | .[] | select(.value | has("environment")) | .key' "$release")
+  steps=".jobs[strenv(job)].steps[] | $sure"
+  previous="$(job="$job" yq "$steps | select(.id == \"previous\") | .run // \"\"" "$release")"
+  audit="$(job="$job" yq "$steps | select(.env.EXPECTED_CERT_SHA256 == \"\${{ steps.previous.outputs.cert }}\") |
+    .run // \"\"" "$release")"
+  if ! grep -Eq '^ *gh release download "\$prev" ' <<<"$previous" ||
+    ! grep -Fxq 'echo "cert=$certs" >>"$GITHUB_OUTPUT"' <<<"$previous" ||
+    ! grep -Fxq 'make verify-release SDK="$ANDROID_HOME" BUILD_TOOLS="$BUILD_TOOLS" EXPECTED_CERT_SHA256="$EXPECTED_CERT_SHA256"' <<<"$audit"; then
+    echo "release.yml: job $job does not run make verify-release against the previous release certificate"
+    fail=1
+  fi
+done <<<"$release_jobs"
 
-# Kotlin is only scanned when CodeQL watches a real build of it.
+# Kotlin is only scanned when CodeQL watches a real build of it, on a schedule or on each push to master.
 codeql=0
 for wf in "$root"/.github/workflows/*.yml "$root"/.github/workflows/*.yaml; do
-  n="$(yq '[.jobs[] | select((.steps | any_c(.uses == "github/codeql-action/init@*" and .with.languages == "java-kotlin" and .with."build-mode" == "manual")) and
+  n="$(yq '[select((.on.schedule // [] | any_c(has("cron"))) or ((.on.push.branches // [] | any_c(. == "master")) and
+    (.on.push | (has("paths") or has("paths-ignore")) | not))) | .jobs[] | '"$sure"' | .steps |= map('"$sure"') |
+    select((.steps | any_c(.uses == "github/codeql-action/init@*" and .with.languages == "java-kotlin" and .with."build-mode" == "manual")) and
     (.steps | any_c((.run // "") | test("gradlew .*assemble"))) and (.steps | any_c(.uses == "github/codeql-action/analyze@*")))] | length' "$wf")" || n=0
   [[ "$n" -gt 0 ]] && codeql=1
 done
 if [[ "$codeql" -ne 1 ]]; then
-  echo "no CodeQL workflow analyzes java-kotlin with a manual build"
+  echo "no CodeQL workflow analyzes java-kotlin with a manual build on a schedule or a push to master"
   fail=1
 fi
 

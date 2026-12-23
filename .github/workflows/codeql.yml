@@ -1,8 +1,10 @@
 name: CodeQL
 
-# Nightly code scanning. Kotlin needs a real build (build mode "none" cannot extract it), so the Java/Kotlin
-# job compiles the app between init and analyze. Runs on a pull request only when this file changes.
+# Code scanning on every push to master and nightly. Kotlin needs a real build (build mode "none" cannot extract it), so
+# the Java/Kotlin job compiles the app between init and analyze. Runs on a pull request only when this file changes.
 on:
+  push:
+    branches: [master]
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:

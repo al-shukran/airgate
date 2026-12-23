@@ -2,7 +2,9 @@
 # Regression test for check-supply-chain.sh: the real tree passes, and each
 # weakened copy (tag-pinned action, missing wrapper checksum, missing
 # verification metadata, missing lock, verification lowered from strict or skipped, CI that
-# can skip a change, a release that does not wait for CI, no Kotlin CodeQL scan) fails.
+# can skip a change, a release that does not wait for CI, no Kotlin CodeQL scan, CI that does not run the guard,
+# the unit tests or the release audit, CodeQL without a schedule or a push to master, or a release that does not
+# compare the signer with the previous release) fails.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -72,14 +74,14 @@ d="$(copy)"; sed -i.bak 's#^org.gradle.jvmargs=.*#& -Dorg.gradle.dependency.veri
 d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew --dependency-verification=off#' "$d/Makefile"; expect_fail "verification off in a Makefile flag" "$d"
 d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew -F lenient#' "$d/Makefile"; expect_fail "verification lowered by the -F flag" "$d"
 d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew -M sha256#' "$d/Makefile"; expect_fail "metadata rewrite (-M) in a Makefile flag" "$d"
-d="$(copy)"; sed -i.bak 's#run: make verify-release #run: make verify-release GRADLE="./gradlew --write-verification-metadata sha256" #' "$d/.github/workflows/release.yml"; expect_fail "metadata rewrite in a workflow flag" "$d"
+d="$(copy)"; sed -i.bak 's#run: ./gradlew :app:lintDebug#run: ./gradlew --write-verification-metadata sha256 :app:lintDebug#' "$d/.github/workflows/ci.yml"; expect_fail "metadata rewrite in a workflow flag" "$d"
 d="$(copy)"; sed -i.bak 's#^GRADLE .*#GRADLE ?= ./gradlew --init-script gradle/ci.gradle#' "$d/Makefile"; expect_fail "init script in a Makefile flag" "$d"
 d="$(copy)"; mkdir -p "$d/tools"; echo 'allprojects { configurations.all { resolutionStrategy.disableDependencyVerification() } }' >"$d/tools/ci.init.gradle.kts"; expect_fail "verification disabled in a script outside the build files" "$d"
 d="$(copy)"; mkdir -p "$d/tools"; echo 'GRADLE += --dependency-verification=off' >"$d/tools/flags.mk"; expect_fail "verification off in an included Makefile" "$d"
 d="$(copy)"; mkdir -p "$d/tools"; echo 'org.gradle.dependency.verification=off' >"$d/tools/ci-gradle.properties"; expect_fail "verification off in a properties file outside the root" "$d"
 d="$(copy)"; printf '\ncheck-lock:\n\tgrep -Fq lockAllConfigurations app/build.gradle.kts\n' >>"$d/Makefile"
 "$check" "$d" >/dev/null || { echo "FAIL: grep -F on a Gradle build file was rejected"; exit 1; }; rm -rf "$d"
-d="$(copy)"; sed -i.bak 's#run: make verify-release #run: make verify-release GRADLE="./gradlew --dependency-verification=lenient" #' "$d/.github/workflows/release.yml"; expect_fail "verification lowered in a workflow flag" "$d"
+d="$(copy)"; sed -i.bak 's#run: ./gradlew :app:lintDebug#run: ./gradlew --dependency-verification=lenient :app:lintDebug#' "$d/.github/workflows/ci.yml"; expect_fail "verification lowered in a workflow flag" "$d"
 d="$(copy)"; yq -i '.env.GRADLE_OPTS = "-Dorg.gradle.dependency.verification=off"' "$d/.github/workflows/ci.yml"; expect_fail "verification off in workflow env" "$d"
 d="$(copy)"; echo 'gradle.startParameter.dependencyVerificationMode = org.gradle.api.artifacts.verification.DependencyVerificationMode.LENIENT' >>"$d/settings.gradle.kts"; expect_fail "verification mode set in build code" "$d"
 d="$(copy)"; sed -i.bak 's#</configuration>#<trusted-artifacts><trust group=".*" regex="true"/></trusted-artifacts></configuration>#' "$d/gradle/verification-metadata.xml"; expect_fail "every artifact trusted" "$d"
@@ -103,5 +105,32 @@ d="$(copy)"; yq -i '.jobs.ci.uses = "./.github/workflows/other.yml"' "$d/.github
 d="$(copy)"; rm "$d/.github/workflows/codeql.yml"; expect_fail "no CodeQL workflow" "$d"
 d="$(copy)"; yq -i '(.jobs[].steps[] | select(.with.languages == "java-kotlin")).with.build-mode = "none"' "$d/.github/workflows/codeql.yml"; expect_fail "Kotlin scanned without a build" "$d"
 d="$(copy)"; yq -i 'del(.jobs[].steps[] | select(.run // "" | test("gradlew")))' "$d/.github/workflows/codeql.yml"; expect_fail "CodeQL build step removed" "$d"
+
+# CI that no longer runs a required check, or runs it where it can be skipped or its failure ignored.
+step() { echo ".jobs.checks.steps[] | select(.name == \"$1\")"; }
+d="$(copy)"; yq -i "del($(step 'Supply-chain checks'))" "$d/.github/workflows/ci.yml"; expect_fail "supply-chain step removed" "$d"
+d="$(copy)"; yq -i "del($(step 'Release build audit*'))" "$d/.github/workflows/ci.yml"; expect_fail "release audit step removed" "$d"
+d="$(copy)"; yq -i "del($(step 'Unit tests'))" "$d/.github/workflows/ci.yml"; expect_fail "unit test step removed" "$d"
+d="$(copy)"; sed -i.bak '/^ *tools\/check-supply-chain\.sh$/d' "$d/.github/workflows/ci.yml"; expect_fail "step kept but guard not run" "$d"
+d="$(copy)"; sed -i.bak 's#^ *tools/check-supply-chain\.sh$#& || true#' "$d/.github/workflows/ci.yml"; expect_fail "guard failure ignored" "$d"
+d="$(copy)"; yq -i "($(step 'Unit tests')).if = \"false\"" "$d/.github/workflows/ci.yml"; expect_fail "unit test step skipped" "$d"
+d="$(copy)"; yq -i '.jobs.checks.continue-on-error = true' "$d/.github/workflows/ci.yml"; expect_fail "CI job whose failure is ignored" "$d"
+
+# A release that does not compare the signer with the previous release certificate.
+d="$(copy)"; sed -i.bak 's#run: make verify-release .*#run: make release#' "$d/.github/workflows/release.yml"; expect_fail "release without the audit" "$d"
+d="$(copy)"; yq -i '(.jobs.release.steps[] | select(.env | has("EXPECTED_CERT_SHA256"))).env.EXPECTED_CERT_SHA256 = ""' "$d/.github/workflows/release.yml"; expect_fail "release audit without a certificate" "$d"
+d="$(copy)"; sed -i.bak '/gh release download "$prev"/d' "$d/.github/workflows/release.yml"; expect_fail "certificate not read from the previous release" "$d"
+d="$(copy)"; yq -i '(.jobs.release.steps[] | select(.id == "previous")).if = "false"' "$d/.github/workflows/release.yml"; expect_fail "previous certificate step skipped" "$d"
+d="$(copy)"; yq -i 'del(.jobs.release.environment)' "$d/.github/workflows/release.yml"; expect_fail "no release environment" "$d"
+
+# CodeQL needs a trigger that reaches master: a schedule or a push.
+d="$(copy)"; yq -i '.on = {"workflow_dispatch": {}}' "$d/.github/workflows/codeql.yml"; expect_fail "CodeQL on manual start only" "$d"
+d="$(copy)"; yq -i '.on = {"push": {"branches": ["other"]}}' "$d/.github/workflows/codeql.yml"; expect_fail "CodeQL push to another branch only" "$d"
+d="$(copy)"; yq -i '.on = {"push": {"branches": ["master"], "paths": ["docs/**"]}}' "$d/.github/workflows/codeql.yml"; expect_fail "CodeQL push limited to some paths" "$d"
+d="$(copy)"; yq -i '.jobs."java-kotlin".if = "false"' "$d/.github/workflows/codeql.yml"; expect_fail "CodeQL job skipped" "$d"
+for only in push schedule; do
+  d="$(copy)"; only="$only" yq -i '.on |= with_entries(select(.key == strenv(only)))' "$d/.github/workflows/codeql.yml"
+  "$check" "$d" >/dev/null || { echo "FAIL: CodeQL with only a $only trigger was rejected"; exit 1; }; rm -rf "$d"
+done
 
 echo "check-supply-chain tests passed"
