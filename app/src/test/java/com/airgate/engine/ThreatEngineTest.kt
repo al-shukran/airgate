@@ -27,6 +27,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -42,7 +43,7 @@ import java.util.UUID
 class ThreatEngineTest {
 
     private class MockSharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
         @Suppress("UNCHECKED_CAST")

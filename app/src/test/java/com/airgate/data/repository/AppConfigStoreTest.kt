@@ -20,6 +20,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.ResponseTier
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,7 +36,7 @@ import org.junit.Test
 class AppConfigStoreTest {
 
     private class MockSharedPreferences(private val commitSucceeds: Boolean = true) : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
