@@ -47,6 +47,7 @@ class AndroidKeyStoreRule : TestRule {
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
+                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockFloor.") }
                 FakeAndroidKeyStore.clearGeneratedOn()
                 try {
                     base.evaluate()
