@@ -22,6 +22,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.AppConfigStore
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuBinderWrapper
@@ -227,6 +228,35 @@ class RefusedProtectedWritesTest {
         prefs.failCommits = false
         run(10, watchdog)
         assertEquals(1, wipes.size)
+    }
+
+    @Test
+    fun anAuditCheckBeforeARefusedPauseIsPutBack_keepsTheWaitingWipe() {
+        val watchdog = breachWithAnUnreadableState()
+        prefs.failCommits = true
+        var audit: Thread? = null
+        var saves = 0
+        crypto.onEncrypt = { key ->
+            // The second save puts the stored settings back; the refused pause is still in memory.
+            if (key == "config_is_enabled" && ++saves == 2) {
+                prefs.failCommits = false
+                audit = Thread { run(10, watchdog); configLock { notifyAll() } }.also { it.start() }
+                // Lets the audit read the settings, as it can just before this save starts.
+                configLock { wait(2_000) }
+            }
+        }
+        open().saveConfig(live.copy(graceWindowSeconds = 0, isEnabled = false), armedPinVerified = true)
+        crypto.onEncrypt = {}
+        audit!!.join(10_000)
+
+        assertEquals(1, wipes.size)
+    }
+
+    /** Runs [block] on the lock every settings read and write takes. */
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private fun configLock(block: Object.() -> Unit) {
+        val lock = AppConfigStore::class.java
+        synchronized(lock) { (lock as Object).block() }
     }
 
     @Test

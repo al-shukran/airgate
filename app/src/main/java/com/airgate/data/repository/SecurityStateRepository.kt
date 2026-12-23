@@ -700,14 +700,17 @@ class SecurityStateRepository(
             enablingNow && !exactAlarmAllowedProvider() -> config.copy(isEnabled = false)
             else -> config
         }
-        // Under the wipe lock, so no wipe is decided or left waiting while the pause is stored.
-        val saved = synchronized(wipeTransitionLock) {
-            configStore.saveConfig(effective).also { if (it && !effective.isEnabled) waitingBreach = null }
+        // Under the wipe lock, so no wipe is decided or left waiting while the pause
+        // is stored, and no decision reads a refused one.
+        synchronized(wipeTransitionLock) {
+            if (configStore.saveConfig(effective)) {
+                if (!effective.isEnabled) waitingBreach = null
+                return effective
+            }
+            // A failed commit leaves the refused values in memory, where every reader
+            // of this process finds them: the stored config is put back.
+            configStore.saveConfig(stored)
         }
-        if (saved) return effective
-        // A failed commit leaves the refused values in memory, where every reader
-        // of this process finds them: the stored config is put back.
-        configStore.saveConfig(stored)
         return readConfig() ?: stored
     }
 
