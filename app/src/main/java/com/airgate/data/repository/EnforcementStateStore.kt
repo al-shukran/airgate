@@ -254,10 +254,16 @@ internal class EnforcementStateStore(
      */
     fun getWipeDeadline(): Long = readWipeDeadline() ?: 0L
 
-    /** Like [getWipeDeadline], but null when neither copy could be read now. */
+    /**
+     * Like [getWipeDeadline], but null when it could not be read now. While the
+     * copy outside the file cannot be read, a deadline stored in the file still
+     * counts; a missing or damaged one, or 0, does not: the outside copy may hold
+     * a deadline.
+     */
     fun readWipeDeadline(): Long? = synchronized(deadlineLock) {
-        val outside = store.wipeDeadline()
-        if (outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
+        val read = store.wipeDeadline()
+        val outside = read.getOrNull()
+        if (read.isSuccess && outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
             val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
             if (plain > 0L) setWipeDeadline(plain)
             return@synchronized plain
@@ -268,6 +274,7 @@ internal class EnforcementStateStore(
             // The Keystore failed: no verdict on the stored copy.
             return@synchronized outside
         }
+        if (read.isFailure) return@synchronized stored?.takeIf { it > 0L }
         if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
         outside ?: stored ?: 0L
     }
@@ -275,11 +282,13 @@ internal class EnforcementStateStore(
     /**
      * Moves a plain deadline of an earlier version into the protected key, value
      * unchanged; with none stored, 0 is written, so a plain deadline written
-     * later is never read. A move that fails keeps the plain value and is
-     * retried at the next open, without latching tamper.
+     * later is never read. A move that fails, or that cannot read now whether a
+     * deadline is stored, keeps the plain value and is retried at the next open,
+     * without latching tamper.
      */
     fun migrateLegacyWipeDeadline(): Unit = synchronized(deadlineLock) {
-        if (store.wipeDeadline() != null || store.wasWritten(KEY_WIPE_DEADLINE)) return@synchronized
+        val outside = store.wipeDeadline()
+        if (outside.isFailure || outside.getOrNull() != null || store.wasWritten(KEY_WIPE_DEADLINE)) return@synchronized
         val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
         ProtectedPrefsStore.withoutTamperLatch {
             if (plain > 0L) {

@@ -62,7 +62,11 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
 
     override fun isStateAnchored(): Boolean = if (failMarkers || failAnchor) fail() else anchored
 
+    /** How often the marker was set. */
+    var anchorWrites = 0
+
     override fun anchorState() {
+        anchorWrites++
         anchored = true
     }
 
@@ -75,7 +79,18 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
 
     override fun isLiveArmed(): Boolean = if (failMarkers) fail() else working.isLiveArmed()
 
-    override fun wipeDeadline(): Long? = if (failMarkers) fail() else working.wipeDeadline()
+    /** How often the live-armed marker was set or cleared. */
+    var liveWrites = 0
+
+    override fun recordLiveArmed(live: Boolean) {
+        liveWrites++
+        working.recordLiveArmed(live)
+    }
+
+    /** Only the wipe deadline cannot be read. */
+    var failWipeDeadline = false
+
+    override fun wipeDeadline(): Long? = if (failMarkers || failWipeDeadline) fail() else working.wipeDeadline()
 
     /** Only the clock floor cannot be read. */
     var failClockFloor = false

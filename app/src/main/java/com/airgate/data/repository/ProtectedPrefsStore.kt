@@ -531,14 +531,6 @@ internal class ProtectedPrefsStore(
      * install could not be read.
      */
     fun wasWrittenOrThrow(key: String): Boolean {
-        if (!anchorSeen && readStoredString(KEY_MANIFEST) == null) {
-            try {
-                checkNotNull(keystore) { "no crypto available" }.isStateAnchored()
-            } catch (e: Exception) {
-                markOperationalFailure()
-                throw CryptoUnavailableException("keystore failed to read the state marker", e)
-            }
-        }
         val manifest = readManifestOrThrow() ?: return true
         return key in manifest
     }
@@ -557,16 +549,17 @@ internal class ProtectedPrefsStore(
     /**
      * Like [readManifest], but throws [CryptoUnavailableException] when the
      * Keystore failed, so a write never rebuilds or rewrites a manifest it could
-     * not read.
+     * not read. Also when only the marker could not be read: a missing manifest
+     * can then be a deleted one.
      */
     private fun readManifestOrThrow(): Set<String>? {
         val raw = readStoredString(KEY_MANIFEST)
         if (raw == null) {
-            if (isAnchored()) {
-                markTampered()
-                return null
-            }
-            return emptySet()
+            val anchored = readNow { isAnchored() }
+                ?: throw CryptoUnavailableException("the state marker could not be read", null)
+            if (!anchored) return emptySet()
+            markTampered()
+            return null
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
         val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
@@ -592,11 +585,8 @@ internal class ProtectedPrefsStore(
         changes: MutableMap<String, String?>
     ): Boolean {
         val absent = readStoredString(KEY_MANIFEST) == null
-        // Without the marker a missing manifest could be a deleted one: not rebuilt.
-        val anchored = !absent || (readNow { isAnchored() }
-            ?: throw CryptoUnavailableException("the state marker could not be read", null))
-        val firstManifest = absent && !anchored
         val current = readManifestOrThrow()
+        val firstManifest = absent && current != null
         if (!absent && current != null && current.containsAll(keys)) return false
         val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
         val blob = protectString(KEY_MANIFEST, encodeManifest(updated))
@@ -631,7 +621,7 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             checkGeneration()
             if (readStoredString(KEY_MANIFEST) != null) {
-                if (!isAnchored() && prefs.edit().commit()) anchor()
+                if (readNow { isAnchored() } == false && prefs.edit().commit()) anchor()
                 return
             }
             val present = presentProtectedKeys()
@@ -758,13 +748,14 @@ internal class ProtectedPrefsStore(
 
     /**
      * The live-armed marker held outside the preferences file
-     * ([PrefsCrypto.isLiveArmed]); false when no keystore can be reached. A
-     * failed read is recorded as operational, so no config is kept from it.
+     * ([PrefsCrypto.isLiveArmed]). A failed read, or no keystore, reads as false
+     * and is recorded as operational, so [readNow] tells it from a missing marker
+     * and no config is kept from it.
      */
     fun isLiveArmed(): Boolean = markerOrFalse { it.isLiveArmed() }
 
     private fun markerOrFalse(read: (PrefsCrypto) -> Boolean): Boolean = try {
-        keystore?.let(read) == true
+        read(checkNotNull(keystore) { "no crypto available" })
     } catch (e: Exception) {
         markOperationalFailure()
         false
@@ -773,8 +764,12 @@ internal class ProtectedPrefsStore(
     /** Sets or clears the live-armed marker; returns false when that failed. */
     fun recordLiveArmed(live: Boolean): Boolean = runCatching { keystore?.recordLiveArmed(live) != null }.getOrDefault(false)
 
-    /** The countdown deadline held outside the file ([PrefsCrypto.wipeDeadline]). */
-    fun wipeDeadline(): Long? = runCatching { keystore?.wipeDeadline() }.getOrNull()
+    /**
+     * The countdown deadline held outside the file ([PrefsCrypto.wipeDeadline]),
+     * null when none; a failure, recorded as operational, when it could not be read.
+     */
+    fun wipeDeadline(): Result<Long?> =
+        runCatching { checkNotNull(keystore) { "no crypto available" }.wipeDeadline() }.onFailure { markOperationalFailure() }
 
     /** Records or (0) removes that deadline; returns false when that failed. */
     fun recordWipeDeadline(deadline: Long): Boolean =

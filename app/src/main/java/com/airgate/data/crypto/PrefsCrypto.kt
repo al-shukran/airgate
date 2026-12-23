@@ -30,6 +30,10 @@ package com.airgate.data.crypto
  * fed to the AES-GCM operation as associated data, so the authentication tag
  * only verifies when the exact same [aad] is supplied on decrypt. A ciphertext
  * moved between keys therefore fails decryption (not just the MAC check).
+ *
+ * The values held outside the preferences file (the markers, the generation, the
+ * deadline and the clock floor) are answered as missing only when none is
+ * recorded: a read that failed throws.
  */
 interface PrefsCrypto {
     /** Encrypts [data] bound to [aad], returning (ciphertext, iv). */

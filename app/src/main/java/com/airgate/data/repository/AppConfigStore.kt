@@ -179,9 +179,13 @@ internal class AppConfigStore(
         // Installs from before the marker, and a live save whose marker write
         // failed, gain it here. Under [markerLock], so a read of the old live
         // values cannot set it again after a save cleared it.
-        val marked = store.isLiveArmed()
-        if (storedLive && !marked && !repair) return null
-        val live = marked || (storedLive && store.recordLiveArmed(true)) || storedLive
+        // A marker that cannot be read now (null) is not set again.
+        val marked = ProtectedPrefsStore.readNow { store.isLiveArmed() }
+        if (storedLive && marked == false) {
+            if (!repair) return null
+            store.recordLiveArmed(true)
+        }
+        val live = marked == true || storedLive
         val selfTamperTierName = store.protectedGetString(KEY_SELF_TAMPER_TIER, defaultConfig.selfTamperTier.name)
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(

@@ -19,6 +19,7 @@ package com.airgate.data.crypto
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -80,9 +81,15 @@ class PinManager(
          * True when the keystore PIN key exists, false when it is gone. A keyed
          * record without it can never verify: callers treat it as unreadable,
          * never as a wrong PIN. Throws when the keystore cannot answer, so a
-         * keystore failure is never taken for a deleted key.
+         * keystore failure is never taken for a deleted key. Asked only for a
+         * record verified with the app's MAC key, so the keystore has a key.
          */
-        fun pinKeyExists(): Boolean = keyStore().containsAlias(PIN_KEY_ALIAS)
+        fun pinKeyExists(): Boolean {
+            val keyStore = keyStore()
+            if (PIN_KEY_ALIAS !in keyStore.listedAliases()) return false
+            keyStore.getKey(PIN_KEY_ALIAS, null) ?: throw KeyStoreException("the PIN key could not be read")
+            return true
+        }
 
         /**
          * HMAC-SHA256 of [data] under the keystore PIN key. The key never leaves

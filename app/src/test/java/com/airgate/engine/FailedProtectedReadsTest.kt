@@ -699,6 +699,100 @@ class FailedProtectedReadsTest {
         assertTrue("the deleted manifest is still tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
+    // --- Values held outside the preferences file ---
+
+    @Test
+    fun outsideDeadline_failedRead_damagedCopy_keepsTheDeadline() {
+        startCountdown()
+        prefs.edit().putString("wipe_deadline_protected", "enc:broken").commit()
+        crypto.failWipeDeadline = true
+        val repo = open()
+        assertNull(repo.readWipeDeadline())
+        engine(repo).reconcilePendingWipe()
+        assertEquals("no new grace window", emptyList<Long>(), sched.delays)
+        crypto.failWipeDeadline = false
+
+        elapsed += 10_000L
+        engine(repo).reconcileUnreadCountdown()
+
+        assertEquals(listOf(50_000L), sched.delays)
+        assertEquals(0, binder.wipes)
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    @Test
+    fun outsideDeadline_failedRead_storedCopyCounts() {
+        val deadline = startCountdown()
+        crypto.failWipeDeadline = true
+
+        assertEquals(deadline, open().readWipeDeadline())
+
+        // 0 is no answer: the copy outside may hold a deadline.
+        crypto.failWipeDeadline = false
+        val repo = open()
+        assertTrue(repo.setWipeDeadline(0L))
+        assertEquals(0L, repo.readWipeDeadline())
+        crypto.failWipeDeadline = true
+        assertNull(repo.readWipeDeadline())
+        crypto.failWipeDeadline = false
+        assertNotTampered()
+    }
+
+    @Test
+    fun outsideDeadline_failedRead_leavesAnEarlierVersionsDeadline() {
+        val fresh = InMemorySharedPreferences()
+        fresh.edit().putLong("wipe_deadline", 90_000L).commit()
+        val other = FailingReadsCrypto()
+        fun openLegacy() = SecurityStateRepository(fresh, other, pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed })
+        other.failWipeDeadline = true
+
+        assertNull(openLegacy().readWipeDeadline())
+        assertFalse("nothing is stored yet", fresh.contains("wipe_deadline_protected"))
+        assertEquals(90_000L, fresh.getLong("wipe_deadline", 0L))
+        other.failWipeDeadline = false
+
+        assertEquals(90_000L, openLegacy().readWipeDeadline())
+        assertTrue(fresh.contains("wipe_deadline_protected"))
+        assertNotTampered()
+    }
+
+    @Test
+    fun stateMarker_failedRead_isNotAFreshInstall() {
+        provision().setPendingAlarm(PendingAlarm("category", "description", 1L, isCountdown = false))
+        prefs.edit().remove("protected_key_manifest").remove("config_is_enabled").commit()
+        crypto.failAnchor = true
+        val repo = open()
+        assertTrue("reads as armed, like a deleted value", repo.getConfig().isEnabled)
+        repo.clearPendingAlarm()
+        crypto.failAnchor = false
+
+        assertTrue("nothing is removed", prefs.contains("pending_alarm_category"))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    @Test
+    fun stateMarker_failedRead_isNotSetAgain() {
+        provision()
+        val writes = crypto.anchorWrites
+        crypto.failAnchor = true
+        open()
+        crypto.failAnchor = false
+
+        assertEquals(writes, crypto.anchorWrites)
+    }
+
+    @Test
+    fun liveMarker_failedRead_isNotSetAgain() {
+        provision()
+        val writes = crypto.liveWrites
+        crypto.failMarkers = true
+        open().getConfig()
+        crypto.failMarkers = false
+
+        assertEquals(writes, crypto.liveWrites)
+        assertEquals(live, open().getConfig())
+    }
+
     // --- A failure that lasts, and damaged values ---
 
     @Test

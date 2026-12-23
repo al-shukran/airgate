@@ -98,6 +98,19 @@ object FakeAndroidKeyStore {
 
         /** The thread each alias was last generated on. */
         val generatedOn = ConcurrentHashMap<String, Thread>()
+
+        /** See [FakeAndroidKeyStore.failLookups]. */
+        @Volatile
+        var failLookups = false
+    }
+
+    /**
+     * Makes every key lookup fail as on a phone (Android 12 and later): the
+     * platform then finds no alias and lists none, and only `getKey` throws.
+     * [AndroidKeyStoreRule] ends it before each test.
+     */
+    fun failLookups(failing: Boolean = true) {
+        Registry.failLookups = failing
     }
 
     /** Aliases generated since [Registry.generatedOn] was last cleared, by the thread they were generated on. */
@@ -116,25 +129,30 @@ object FakeAndroidKeyStore {
  */
 class FakeAndroidKeyStoreSpi : KeyStoreSpi() {
     private val keys = FakeAndroidKeyStore.Registry.keys
+    private val failing get() = FakeAndroidKeyStore.Registry.failLookups
 
     override fun engineLoad(stream: InputStream?, password: CharArray?) = Unit
     override fun engineStore(stream: OutputStream?, password: CharArray?) = Unit
 
-    override fun engineContainsAlias(alias: String): Boolean = keys.containsKey(alias)
-    override fun engineIsKeyEntry(alias: String): Boolean = keys.containsKey(alias)
+    override fun engineContainsAlias(alias: String): Boolean = !failing && keys.containsKey(alias)
+    override fun engineIsKeyEntry(alias: String): Boolean = !failing && keys.containsKey(alias)
     override fun engineIsCertificateEntry(alias: String): Boolean = false
     override fun engineDeleteEntry(alias: String) { keys.remove(alias) }
     override fun engineSize(): Int = keys.size
-    override fun engineAliases(): Enumeration<String> = Collections.enumeration(keys.keys)
+    override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (failing) emptySet() else keys.keys)
 
-    override fun engineGetKey(alias: String, password: CharArray?): Key? = keys[alias]
+    override fun engineGetKey(alias: String, password: CharArray?): Key? {
+        if (failing) throw java.security.UnrecoverableKeyException("Failed to obtain information about key")
+        return keys[alias]
+    }
+
     override fun engineGetCertificate(alias: String): Certificate? = null
     override fun engineGetCertificateChain(alias: String): Array<Certificate>? = null
     override fun engineGetCreationDate(alias: String): Date? = keys[alias]?.let { Date() }
     override fun engineGetCertificateAlias(cert: Certificate): String? = null
 
     override fun engineGetEntry(alias: String, protParam: KeyStore.ProtectionParameter?): KeyStore.Entry? =
-        keys[alias]?.let { KeyStore.SecretKeyEntry(it) }
+        keys[alias]?.takeIf { !failing }?.let { KeyStore.SecretKeyEntry(it) }
 
     override fun engineSetKeyEntry(alias: String, key: Key?, password: CharArray?, chain: Array<out Certificate>?) {
         keys[alias] = key as SecretKey
