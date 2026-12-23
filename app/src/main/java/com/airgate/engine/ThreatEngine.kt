@@ -397,9 +397,13 @@ class ThreatEngine(
         }
     }
 
-    /** Runs [reconcilePendingWipe] again after the countdown could not be read; called on every audit tick. */
+    /**
+     * Called on every audit tick: runs [reconcilePendingWipe] again after the
+     * countdown could not be read, and writes a missing device-protected record.
+     */
     fun reconcileUnreadCountdown() {
         if (countdownUnread.getAndSet(false)) reconcilePendingWipe()
+        repository.recordMissingLockedBootCountdown()
     }
 
     /** See [reconcilePendingWipe]; the caller holds [wipeTransitionLock]. */

@@ -20,6 +20,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.repository.LockedBootCountdown
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
@@ -31,6 +32,9 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -84,7 +88,7 @@ class LockedBootSyncTest {
     private val delays = mutableListOf<Long>()
     private lateinit var repository: SecurityStateRepository
 
-    private fun repository(withRecord: Boolean = true) = SecurityStateRepository(
+    private fun repository(withRecord: Boolean = true, crypto: PrefsCrypto = this.crypto) = SecurityStateRepository(
         prefs, crypto,
         bootCountProvider = { boot },
         bootIdProvider = { "boot-$boot" },
@@ -92,7 +96,7 @@ class LockedBootSyncTest {
         lockedBootCountdown = if (withRecord) countdown else null
     )
 
-    private fun engine() = ThreatEngine(
+    private fun engine(repository: SecurityStateRepository = this.repository) = ThreatEngine(
         context, repository, DhizukuManager(context, Binder()),
         alarmNotifier = object : AlarmNotifier(context) {
             override fun launch(event: BreachEvent) = Unit
@@ -368,6 +372,54 @@ class LockedBootSyncTest {
 
         assertEquals("120 s - 40 s", listOf(80_000L), delays)
         assertEquals(80_000L, countdown.pending()?.remainingMs)
+    }
+
+    @Test
+    fun aCountdownWhoseRecordCouldNotBeWritten_isRecordedByTheNextAuditTick() {
+        crypto.failDecryptFor += "countdown_live"
+        engine().executeWipeState()
+        assertNull("the mode could not be read", countdown.pending())
+        crypto.failDecryptFor.clear()
+        elapsed += 10_000L
+
+        engine().reconcileUnreadCountdown()
+
+        assertEquals(LockedBootCountdown.Pending(110_000L, live = true, includeFrp = false), countdown.pending())
+
+        assertEquals(true, engine().cancelPendingWipe())
+        // A deadline left behind is not a countdown.
+        repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
+        engine().reconcileUnreadCountdown()
+        assertNull("nothing is recorded after the disarm", countdown.pending())
+    }
+
+    @Test
+    fun aDisarmWhileTheAuditTickWritesAMissingRecord_leavesNoRecord() {
+        engine().executeWipeState()
+        countdown.clear()
+        // The tick stops after it read that a countdown runs, before it writes the record.
+        val reading = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        val stopping = object : PrefsCrypto by crypto {
+            override fun decrypt(ciphertext: ByteArray, iv: ByteArray, aad: ByteArray): ByteArray {
+                if (String(aad, Charsets.UTF_8) == "countdown_live") {
+                    reading.countDown()
+                    goOn.await(10, TimeUnit.SECONDS)
+                }
+                return crypto.decrypt(ciphertext, iv, aad)
+            }
+        }
+        val tick = thread { engine(repository(crypto = stopping)).reconcileUnreadCountdown() }
+        assertEquals(true, reading.await(10, TimeUnit.SECONDS))
+        var disarmed = false
+        val disarm = thread { disarmed = engine(repository()).cancelPendingWipe() }
+        disarm.join(500)
+        goOn.countDown()
+        tick.join()
+        disarm.join()
+
+        assertEquals(true, disarmed)
+        assertNull("no record is written after the disarm", countdown.pending())
     }
 
     @Test

@@ -424,6 +424,20 @@ class SecurityStateRepository(
         }
     }
 
+    /**
+     * Writes the device-protected record of a running countdown that has none:
+     * it could not be written, or what it holds could not be read, when the
+     * countdown started. Called on every audit tick.
+     */
+    fun recordMissingLockedBootCountdown() {
+        val countdown = lockedBootCountdown ?: return
+        synchronized(wipeTransitionLock) {
+            if (readNow { getSecurityState() } != SecurityState.COUNTDOWN_WIPE) return
+            val deadline = readWipeDeadline() ?: return
+            if (deadline > 0L && countdown.remainingOf(deadline) == null) syncLockedBootCountdown()
+        }
+    }
+
     /** The device-protected record of the countdown [wipeDeadline], or null when it has none. */
     fun lockedBootCountdownOf(wipeDeadline: Long): LockedBootCountdown.Pending? =
         lockedBootCountdown?.takeIf { it.remainingOf(wipeDeadline) != null }?.pending()
