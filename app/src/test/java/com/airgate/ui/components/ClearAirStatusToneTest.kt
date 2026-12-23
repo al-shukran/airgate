@@ -22,8 +22,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,13 +40,22 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.policy.ShieldLayerStatus
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.ui.screens.BreachDetailsScreen
+import com.airgate.ui.screens.DashboardScreen
 import com.airgate.ui.screens.GuideScreen
 import com.airgate.ui.screens.ProtectionLayers
 import com.airgate.ui.theme.AirgateTheme
@@ -155,6 +166,47 @@ class ClearAirStatusToneTest {
         assertPill("At Risk", PillTone.Warning)
         draw { Hero(streak = THRESHOLD, enabled = true) }
         assertPill("At Risk", PillTone.Problem)
+    }
+
+    /** An alarm that added no point leaves the state armed: the pill is rose all the same. */
+    @Test
+    fun dialPill_isRoseWhileAnAlarmIsPending() {
+        val repository = repositoryWithPendingAlarm()
+        start()
+
+        draw { DashboardScreen(repository = repository, onNavigateToBreaches = {}, onClearStreakRequested = {}) }
+        assertPill("PAUSED", PillTone.Problem)
+
+        repository.saveConfig(AppConfig(isEnabled = true))
+        draw { key("armed") { DashboardScreen(repository = repository, onNavigateToBreaches = {}, onClearStreakRequested = {}) } }
+        assertPill("ARMED COMPLIANT", PillTone.Problem)
+    }
+
+    /** The same for a clean score, until the alarm screen acknowledges the alarm and closes. */
+    @Test
+    fun activityPill_isRoseWhileAnAlarmIsPending() {
+        val repository = repositoryWithPendingAlarm().apply { saveConfig(AppConfig(isEnabled = true)) }
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        owner.registry.currentState = Lifecycle.State.RESUMED
+        start()
+        draw {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                BreachDetailsScreen(repository = repository, onBack = {}, onNavigateToViolationGuide = {})
+            }
+        }
+        assertPill("All Clear", PillTone.Problem)
+
+        composeRule.runOnIdle {
+            owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            repository.clearPendingAlarm()
+            owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeRule.waitForIdle()
+
+        assertPill("All Clear", PillTone.Confirmed)
     }
 
     /** Dry-Run is drawn as confirmed, live mode as a problem. */
@@ -272,6 +324,14 @@ class ClearAirStatusToneTest {
 
     private fun contrast(a: Color, b: Color): Float =
         (maxOf(a.luminance(), b.luminance()) + 0.05f) / (minOf(a.luminance(), b.luminance()) + 0.05f)
+
+    /** With an Armed PIN, which enabling needs. */
+    private fun repositoryWithPendingAlarm() = repository().apply {
+        val pins = PinManager()
+        val salt = pins.generateSalt()
+        savePin(pins.hashPin("246810", salt), salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        setPendingAlarm(PendingAlarm("USB", "USB data session detected", 1L, isCountdown = false))
+    }
 
     private fun repository(): SecurityStateRepository {
         val context = ApplicationProvider.getApplicationContext<Context>()

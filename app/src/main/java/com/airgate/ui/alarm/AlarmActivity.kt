@@ -74,8 +74,8 @@ class AlarmActivity : ComponentActivity() {
     private var breachCategory by mutableStateOf("SECURITY BREACH")
     private var breachDescription by mutableStateOf("Unauthorized activity detected")
     private var isCountdown by mutableStateOf(false)
-    // The PIN was verified and the disarm is queued: an activity recreated before
-    // it closes (rotation) must not ring again.
+    // The PIN was verified and the disarm is queued: an activity recreated before it closes
+    // (rotation) stays only while a wipe is still pending.
     private var disarmVerified = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,14 +102,27 @@ class AlarmActivity : ComponentActivity() {
             finish()
             return
         }
-        if (savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true) {
+        disarmVerified = savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true
+        if (disarmVerified && !isWipePending()) {
             finish()
             return
         }
 
         showAlarm(intent)
+        // The countdown intent names no breach: a recreated alarm keeps the one it showed. The saved
+        // breach is never older than this intent (after process death it is the first one again), and
+        // a newer breach arrives through onNewIntent.
+        savedInstanceState?.getString(STATE_BREACH_CATEGORY)?.let { breachCategory = it }
+        savedInstanceState?.getString(STATE_BREACH_DESCRIPTION)?.let { breachDescription = it }
 
         startAlarmAudioAndVibration()
+        // The disarm queued before the recreation may not have landed yet: decide again once it has.
+        if (disarmVerified) {
+            SecurityStateRepository.afterWrites {
+                if (isDestroyed) return@afterWrites
+                if (isWipePending()) showDisarmNotSaved() else closeAlarm()
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -152,17 +165,14 @@ class AlarmActivity : ComponentActivity() {
                                 threatEngine.cancelPendingWipe()
                             }
                             scope.launch {
-                                if (disarmed.await()) {
-                                    stopAlarmAudioAndVibration()
-                                    finish()
-                                } else {
+                                if (!disarmed.await()) {
                                     // The disarm was not stored: the countdown runs on.
+                                    showDisarmNotSaved()
+                                } else if (isWipePending()) {
+                                    // A countdown that started right after the disarm keeps the alarm.
                                     disarmVerified = false
-                                    Toast.makeText(
-                                        this@AlarmActivity,
-                                        ThreatEngine.CANCEL_NOT_SAVED_MESSAGE,
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                } else {
+                                    closeAlarm()
                                 }
                             }
                         }
@@ -184,10 +194,32 @@ class AlarmActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_DISARM_VERIFIED, disarmVerified)
+        outState.putString(STATE_BREACH_CATEGORY, breachCategory)
+        outState.putString(STATE_BREACH_DESCRIPTION, breachDescription)
     }
 
     private companion object {
         const val STATE_DISARM_VERIFIED = "disarm_verified"
+        const val STATE_BREACH_CATEGORY = "breach_category"
+        const val STATE_BREACH_DESCRIPTION = "breach_description"
+    }
+
+    /**
+     * A running countdown, or a refused wipe waiting to run again. Under the wipe lock: a disarm that
+     * cannot be stored shows the disarmed state before it puts the countdown back.
+     */
+    private fun isWipePending(): Boolean = synchronized(SecurityStateRepository.wipeTransitionLock) {
+        repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE || repository.isWipeRetryPending()
+    }
+
+    private fun closeAlarm() {
+        stopAlarmAudioAndVibration()
+        finish()
+    }
+
+    private fun showDisarmNotSaved() {
+        disarmVerified = false
+        Toast.makeText(this, ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
     }
 
     /**

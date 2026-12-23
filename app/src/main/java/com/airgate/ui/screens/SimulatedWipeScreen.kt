@@ -112,7 +112,7 @@ fun SimulatedWipeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            WipeActionsPanel()
+            WipeActionsPanel(dryRun = dryRun)
 
             Spacer(modifier = Modifier.height(16.dp))
 

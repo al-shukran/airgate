@@ -18,6 +18,7 @@ package com.airgate.ui.alarm
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -31,17 +32,23 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.SecurityState
+import com.airgate.engine.ThreatEngine
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.drainProtectedWrites
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 
 /**
  * The full-screen alarm's PIN dialog must state only what the PIN really does:
@@ -215,6 +222,115 @@ class AlarmActivityPinDialogTest {
         val activity = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = false)).create(saved).get()
 
         assertTrue(activity.isFinishing)
+    }
+
+    /** A disarm that was not stored leaves the countdown: the recreated alarm stays and says so. */
+    @Test
+    fun aRecreatedAlarmStaysWhileTheStoredStateStillHasACountdown() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            controller.start().resume().visible()
+            landQueuedWrites()
+
+            assertFalse(controller.get().isFinishing)
+            composeRule.onNodeWithText("Wipe Imminent").assertIsDisplayed()
+            assertEquals(ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, ShadowToast.getTextOfLatestToast())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun aRecreatedAlarmStaysWhileARefusedWipeWaitsToRunAgain() {
+        repository().setWipeRetryPending(true)
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            landQueuedWrites()
+            assertFalse(controller.get().isFinishing)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun aDisarmStillQueuedAtRecreationClosesTheRecreatedAlarmOnceItLands() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+        val repository = repository()
+        val release = CountDownLatch(1)
+        SecurityStateRepository.writeAsync {
+            release.await(10, TimeUnit.SECONDS)
+            repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        }
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            controller.start().resume().visible()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(controller.get().isFinishing)
+
+            release.countDown()
+            landQueuedWrites()
+
+            assertTrue(controller.get().isFinishing)
+        } finally {
+            release.countDown()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** The countdown intent names no breach. */
+    @Test
+    fun aRecreatedAlarmKeepsTheBreachThatTheCountdownIntentDoesNotName() {
+        val countdown = Intent(ApplicationProvider.getApplicationContext<Context>(), AlarmActivity::class.java)
+            .putExtra("is_countdown", true)
+        // A configuration change hands the new activity the last intent.
+        val controller = recreatedAfter(later = countdown, handedBack = countdown)
+        try {
+            composeRule.onNodeWithText("Wireless").assertIsDisplayed()
+            composeRule.onNodeWithText("Network connection detected").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** After process death the first intent is handed back: it is older than the saved breach. */
+    @Test
+    fun aRecreatedAlarmShowsTheLaterBreachNotTheLaunchBreach() {
+        val later = alarmIntent(isCountdown = false)
+            .putExtra("breach_category", "USB")
+            .putExtra("breach_description", "USB data session detected")
+        val controller = recreatedAfter(later = later, handedBack = alarmIntent(isCountdown = false))
+        try {
+            composeRule.onNodeWithText("USB").assertIsDisplayed()
+            composeRule.onNodeWithText("USB data session detected").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun repository() = SecurityStateRepository(ApplicationProvider.getApplicationContext<Context>())
+
+    /** The alarm recreated after the PIN was verified, before the disarm is known to be stored. */
+    private fun recreatedAfterVerifiedDisarm(): ActivityController<AlarmActivity> =
+        Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = true))
+            .create(Bundle().apply { putBoolean("disarm_verified", true) })
+
+    /** A "Wireless" alarm that received [later], was destroyed and then recreated with [handedBack]. */
+    private fun recreatedAfter(later: Intent, handedBack: Intent): ActivityController<AlarmActivity> {
+        val saved = Bundle()
+        val first = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = false)).setup()
+        first.newIntent(later)
+        first.saveInstanceState(saved).pause().stop().destroy()
+        return Robolectric.buildActivity(AlarmActivity::class.java, handedBack)
+            .create(saved).start().resume().visible()
+    }
+
+    private fun landQueuedWrites() {
+        drainProtectedWrites()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun launch(isCountdown: Boolean): ActivityScenario<AlarmActivity> =

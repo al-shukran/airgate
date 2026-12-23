@@ -111,7 +111,7 @@ fun ClearAirSwitch(
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
-    val off = MaterialTheme.clearAir.ink3
+    val off = scheme.outline
     val interactionSource = remember { MutableInteractionSource() }
     val knobStart by animateDpAsState(
         targetValue = if (checked) 23.dp else 5.dp,
