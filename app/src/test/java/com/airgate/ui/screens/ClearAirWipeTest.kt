@@ -1,0 +1,185 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.ui.screens
+
+import android.animation.ValueAnimator
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.domain.model.AppConfig
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.ui.components.WipeBeacon
+import com.airgate.ui.theme.AirgateTheme
+import com.airgate.ui.theme.WipePalette
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The wipe screen's Clear Air rules that show only in what is drawn. */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w360dp-h740dp-xxhdpi")
+class ClearAirWipeTest {
+
+    @get:Rule
+    val androidKeyStoreRule = AndroidKeyStoreRule()
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @After
+    fun restoreAnimations() = setAnimatorDurationScale(1f)
+
+    @Test
+    fun systemBarIcons_areLightOnTheCrimsonAndReturnAfter() {
+        var wiping by mutableStateOf(false)
+        composeRule.setContent { AirgateTheme(darkTheme = false) { if (wiping) WipeScreen(live = true) else Text("Home") } }
+        // What the day theme sets: dark icons.
+        composeRule.runOnUiThread {
+            bars().isAppearanceLightStatusBars = true
+            bars().isAppearanceLightNavigationBars = true
+        }
+
+        wiping = true
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            assertFalse(bars().isAppearanceLightStatusBars)
+            assertFalse(bars().isAppearanceLightNavigationBars)
+        }
+
+        wiping = false
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            assertEquals(true, bars().isAppearanceLightStatusBars)
+            assertEquals(true, bars().isAppearanceLightNavigationBars)
+        }
+    }
+
+    @Test
+    fun beacon_pulses() = assertNotEquals(Color.Black, pixelOnThePulseRing(animatorScale = 1f))
+
+    @Test
+    fun beacon_doesNotPulse_whenAnimationsAreRemoved() =
+        assertEquals(Color.Black, pixelOnThePulseRing(animatorScale = 0f))
+
+    @Test
+    fun liveStatus_isTheLightBadgeWithDeepRedText() {
+        composeRule.setContent { AirgateTheme { WipeScreen(live = true) } }
+
+        val node = composeRule.onNodeWithText("LIVE WIPE — THIS DEVICE WILL BE FACTORY-RESET", useUnmergedTree = true)
+        node.performScrollTo()
+        val image = node.captureToImage().toPixelMap()
+        val pixels = (0 until image.width).flatMap { x -> (0 until image.height).map { y -> image[x, y] } }
+        val fill = pixels.groupingBy { it }.eachCount().maxBy { it.value }.key
+
+        assertEquals(WipePalette.badgeSurface, fill)
+        assertEquals(WipePalette.badgeText, pixels.minBy { it.luminance() })
+    }
+
+    @Test
+    fun largeFont_nothingIsClipped() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                AirgateTheme { WipeScreen(live = true) }
+            }
+        }
+
+        listOf("Reset Threat Score", "0 / 3 pts", "LIVE WIPE MODE").forEach {
+            assertFalse("\"$it\" is clipped", layoutOf(it).didOverflowHeight)
+        }
+        assertEquals("the score wraps", 1, layoutOf("0 / 3 pts").lineCount)
+        assertWholeWords("FACTORY RESET PENDING")
+    }
+
+    private fun assertWholeWords(text: String) {
+        val layout = layoutOf(text)
+        (0 until layout.lineCount - 1).forEach { line ->
+            val end = layout.getLineEnd(line)
+            assertTrue(
+                "\"$text\" breaks a word after \"${text.substring(0, end)}\"",
+                text[end - 1].isWhitespace() || text[end].isWhitespace()
+            )
+        }
+    }
+
+    private fun layoutOf(text: String): TextLayoutResult {
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText(text, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    /** 55 dp above the centre: on the resting pulse ring, outside the 92 dp beacon. */
+    private fun pixelOnThePulseRing(animatorScale: Float): Color {
+        setAnimatorDurationScale(animatorScale)
+        composeRule.setContent { Box(Modifier.testTag("beacon").background(Color.Black)) { WipeBeacon() } }
+        val image = composeRule.onNodeWithTag("beacon").captureToImage().toPixelMap()
+        // xxhdpi: 3 px to the dp.
+        return image[image.width / 2, image.height / 2 - 55 * 3]
+    }
+
+    private fun bars(): WindowInsetsControllerCompat =
+        composeRule.activity.window.let { WindowCompat.getInsetsController(it, it.decorView) }
+
+    @androidx.compose.runtime.Composable
+    private fun WipeScreen(live: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repository = androidx.compose.runtime.remember {
+            SecurityStateRepository(context.getSharedPreferences("clear_air_wipe_test", Context.MODE_PRIVATE))
+                .apply { saveConfig(AppConfig(dryRunMode = !live)) }
+        }
+        SimulatedWipeScreen(repository = repository, onResetStreakRequested = {})
+    }
+
+    /** What "Remove animations" sets; the setter is hidden from the SDK. */
+    private fun setAnimatorDurationScale(scale: Float) {
+        ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType).invoke(null, scale)
+    }
+}
