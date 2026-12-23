@@ -74,7 +74,9 @@ internal class EnforcementStateStore(
 
         /**
          * Serializes every security-state write with the rebuild of its cache, so a
-         * rebuild snapshots the raw value under the lock the writes hold.
+         * rebuild snapshots the raw value under the lock the writes hold. Also held
+         * for the other writes through [put] but the deadline ([deadlineLock]), so
+         * [storeUnstored] never replaces a newer value.
          */
         private val securityStateLock = Any()
 
@@ -83,6 +85,14 @@ internal class EnforcementStateStore(
          * writer's two writes, which would look like tampering.
          */
         private val deadlineLock = Any()
+
+        /**
+         * The values whose write was refused, by preferences file. Every instance
+         * reads them before the file and [storeUnstored] writes them again, so a
+         * decided wipe or countdown holds in the whole process although it is not
+         * stored yet. Guarded by itself, never held across keystore work.
+         */
+        private val unstored = java.util.WeakHashMap<SharedPreferences, MutableMap<String, String>>()
 
         /**
          * Process-wide observable mirror of the persisted security state. The
@@ -118,7 +128,38 @@ internal class EnforcementStateStore(
     @Volatile
     private var securityStateCache: CachedSecurityState? = null
 
+    private fun unstored(key: String): String? = synchronized(unstored) { unstored[prefs]?.get(key) }
+
+    private fun keepUnstored(entries: List<Pair<String, String>>) =
+        synchronized(unstored) { unstored.getOrPut(prefs) { mutableMapOf() }.putAll(entries) }
+
+    private fun forgetUnstored(keys: Collection<String>) {
+        synchronized(unstored) { unstored[prefs]?.keys?.removeAll(keys.toSet()) }
+    }
+
+    /** Stores [entries] in one write; true when stored. Until they are, every read in this process returns them. */
+    private fun put(entries: List<Pair<String, String>>): Boolean {
+        keepUnstored(entries)
+        val stored = store.protectedPutAll(entries)
+        if (stored) forgetUnstored(entries.map { it.first })
+        return stored
+    }
+
+    private fun get(key: String, default: String): String = unstored(key) ?: store.protectedGetString(key, default)
+
+    /** Writes the refused values again; the deadline first, so a stored countdown has its deadline. */
+    fun storeUnstored() {
+        synchronized(deadlineLock) { unstored(KEY_WIPE_DEADLINE)?.let { setWipeDeadline(it.toLong()) } }
+        synchronized(securityStateLock) {
+            val entries = synchronized(unstored) { unstored[prefs].orEmpty().toList() }.filter { it.first != KEY_WIPE_DEADLINE }
+            if (entries.isNotEmpty()) put(entries)
+        }
+    }
+
     fun getSecurityState(): SecurityState {
+        unstored(KEY_SECURITY_STATE)?.let { name ->
+            return SecurityState.valueOf(name).also { _securityStateFlow.value = it }
+        }
         val raw = store.readRawPref(KEY_SECURITY_STATE)
         val cached = securityStateCache
         val state = if (cached != null && cached.raw == raw) {
@@ -128,15 +169,19 @@ internal class EnforcementStateStore(
             // cached raw value describe the same stored value.
             synchronized(securityStateLock) {
                 val locked = store.readRawPref(KEY_SECURITY_STATE)
-                try {
-                    val s = readSecurityStateOrFailClosed(locked)
-                    securityStateCache = CachedSecurityState(s, locked)
-                    s
-                } catch (e: CryptoUnavailableException) {
-                    // The Keystore failed: alarmed for now, not cached, so the
-                    // stored state is read again once the Keystore answers.
-                    SecurityState.ALARM_ACTIVE
+                var fallback = SecurityState.ALARM_ACTIVE
+                val s = ProtectedPrefsStore.readNow {
+                    try {
+                        readSecurityStateOrFailClosed(locked).also { fallback = it }
+                    } catch (e: CryptoUnavailableException) {
+                        fallback
+                    }
                 }
+                // The Keystore failed: alarmed for now, not cached or published, so
+                // the stored state is read again once the Keystore answers.
+                if (s == null) return fallback
+                securityStateCache = CachedSecurityState(s, locked)
+                s
             }
         }
         // Re-sync the process-wide flow on every read so it converges to the
@@ -180,8 +225,8 @@ internal class EnforcementStateStore(
      */
     fun setSecurityState(state: SecurityState): Boolean {
         synchronized(securityStateLock) {
-            val stored = store.protectedPutString(KEY_SECURITY_STATE, state.name)
-            securityStateCache = CachedSecurityState(state, store.readRawPref(KEY_SECURITY_STATE))
+            val stored = put(listOf(KEY_SECURITY_STATE to state.name))
+            if (stored) securityStateCache = CachedSecurityState(state, store.readRawPref(KEY_SECURITY_STATE))
             _securityStateFlow.value = state
             return stored
         }
@@ -195,12 +240,16 @@ internal class EnforcementStateStore(
         }
         // Written but now deleted or unreadable (tamper is latched) reads as
         // the highest Threat Limit: damaging the stored score never lowers it.
-        val stored = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
-        val streak = stored
-            ?: if (prefs.contains(KEY_STREAK) || store.wasWritten(KEY_STREAK)) AppConfig.MAX_WIPE_THRESHOLD else 0
+        var stored: Int? = null
+        var streak = 0
+        val read = ProtectedPrefsStore.readNow {
+            stored = store.readProtectedValueOrNull(KEY_STREAK)?.toIntOrNull()?.coerceAtLeast(0)
+            streak = stored
+                ?: if (prefs.contains(KEY_STREAK) || store.wasWritten(KEY_STREAK)) AppConfig.MAX_WIPE_THRESHOLD else 0
+        }
         // That limit is not cached: after a transient keystore error the stored
         // score is read again instead of staying at the limit.
-        if (stored != null || streak == 0) {
+        if (read != null && (stored != null || streak == 0)) {
             streakCache = streak
             streakRawCache = raw
         }
@@ -216,16 +265,23 @@ internal class EnforcementStateStore(
         }
     }
 
-    fun incrementStreak(byWeight: Int): Int = synchronized(streakLock) {
+    /** [write] stores the new streak, with what belongs to it; false when it did not: nothing is counted then. */
+    fun incrementStreak(
+        byWeight: Int,
+        write: (Pair<String, String>) -> Boolean = { (key, value) -> store.protectedPutString(key, value) }
+    ): Int = synchronized(streakLock) {
         // The whole read-modify-write stays inside the lock (reentrant, so the
         // synchronized getter/setter below do not release it): the computed value
         // is always derived from the just-read value and the write always lands
         // before another writer can run. The returned value is the value that was
-        // actually persisted (negative results are clamped to zero by setStreak),
+        // actually persisted (negative results are clamped to zero),
         // so callers can rely on it matching a subsequent read.
-        val newStreak = getStreak() + byWeight
-        val clamped = newStreak.coerceAtLeast(0)
-        setStreak(clamped)
+        // A point is not counted when the score cannot be read or stored now.
+        val current = ProtectedPrefsStore.readNow { getStreak() } ?: return@synchronized getStreak()
+        val clamped = (current + byWeight).coerceAtLeast(0)
+        if (!write(KEY_STREAK to clamped.toString())) return@synchronized current
+        streakCache = clamped
+        streakRawCache = store.readRawPref(KEY_STREAK)
         clamped
     }
 
@@ -241,9 +297,19 @@ internal class EnforcementStateStore(
      * wipe still fires on time. A plain deadline from an earlier version is
      * moved over at open ([migrateLegacyWipeDeadline]).
      */
-    fun getWipeDeadline(): Long = synchronized(deadlineLock) {
-        val outside = store.wipeDeadline()
-        if (outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
+    fun getWipeDeadline(): Long = readWipeDeadline() ?: 0L
+
+    /**
+     * Like [getWipeDeadline], but null when it could not be read now. While the
+     * copy outside the file cannot be read, a deadline stored in the file still
+     * counts; a missing or damaged one, or 0, does not: the outside copy may hold
+     * a deadline.
+     */
+    fun readWipeDeadline(): Long? = synchronized(deadlineLock) {
+        unstored(KEY_WIPE_DEADLINE)?.let { return@synchronized it.toLong() }
+        val read = store.wipeDeadline()
+        val outside = read.getOrNull()
+        if (read.isSuccess && outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
             val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
             if (plain > 0L) setWipeDeadline(plain)
             return@synchronized plain
@@ -252,8 +318,9 @@ internal class EnforcementStateStore(
             store.readProtectedValue(KEY_WIPE_DEADLINE)?.toLongOrNull()
         } catch (e: CryptoUnavailableException) {
             // The Keystore failed: no verdict on the stored copy.
-            return@synchronized outside ?: 0L
+            return@synchronized outside
         }
+        if (read.isFailure) return@synchronized stored?.takeIf { it > 0L }
         if (outside != null && stored != outside) ProtectedPrefsStore.markTampered()
         outside ?: stored ?: 0L
     }
@@ -261,11 +328,13 @@ internal class EnforcementStateStore(
     /**
      * Moves a plain deadline of an earlier version into the protected key, value
      * unchanged; with none stored, 0 is written, so a plain deadline written
-     * later is never read. A move that fails keeps the plain value and is
-     * retried at the next open, without latching tamper.
+     * later is never read. A move that fails, or that cannot read now whether a
+     * deadline is stored, keeps the plain value and is retried at the next open,
+     * without latching tamper.
      */
     fun migrateLegacyWipeDeadline(): Unit = synchronized(deadlineLock) {
-        if (store.wipeDeadline() != null || store.wasWritten(KEY_WIPE_DEADLINE)) return@synchronized
+        val outside = store.wipeDeadline()
+        if (outside.isFailure || outside.getOrNull() != null || store.wasWritten(KEY_WIPE_DEADLINE)) return@synchronized
         val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
         ProtectedPrefsStore.withoutTamperLatch {
             if (plain > 0L) {
@@ -282,12 +351,17 @@ internal class EnforcementStateStore(
      * fails, that record is removed again, because an outside record that
      * differs from the file reads as tampering. A cancel removes the outside
      * record first, and keeps the stored value when it cannot: the two stay
-     * consistent, and a deadline is only acted on while a countdown is running.
+     * consistent. A refused deadline, or refused cancel, holds in this process
+     * until [storeUnstored] stores it.
      */
     fun setWipeDeadline(deadline: Long): Boolean = synchronized(deadlineLock) {
         val outside = store.recordWipeDeadline(deadline)
-        if (!outside && deadline <= 0L) return@synchronized false
-        if (store.protectedPutString(KEY_WIPE_DEADLINE, deadline.toString())) {
+        val entry = listOf(KEY_WIPE_DEADLINE to deadline.toString())
+        if (!outside && deadline <= 0L) {
+            keepUnstored(entry)
+            return@synchronized false
+        }
+        if (put(entry)) {
             prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
             return@synchronized true
         }
@@ -302,17 +376,18 @@ internal class EnforcementStateStore(
     fun isWipeRetryPending(): Boolean =
         // Written but deleted or unreadable (tamper is latched) reads as pending:
         // a refused wipe is never dropped by damaging its marker.
-        store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING)?.toBooleanStrictOrNull()
+        (unstored(KEY_WIPE_RETRY_PENDING) ?: store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING))?.toBooleanStrictOrNull()
             // Only on a manifest that lists it: an unreadable manifest must not
             // start a wipe that was never decided.
             ?: store.isRecorded(KEY_WIPE_RETRY_PENDING)
 
-    fun setWipeRetryPending(pending: Boolean) {
+    fun setWipeRetryPending(pending: Boolean) = synchronized(securityStateLock) {
         if (pending) {
-            store.protectedPutBoolean(KEY_WIPE_RETRY_PENDING, true)
-        } else if (store.wasWritten(KEY_WIPE_RETRY_PENDING)) {
-            store.removeProtected(KEY_WIPE_RETRY_PENDING)
+            put(listOf(KEY_WIPE_RETRY_PENDING to "true"))
+            return@synchronized
         }
+        forgetUnstored(listOf(KEY_WIPE_RETRY_PENDING))
+        if (store.wasWritten(KEY_WIPE_RETRY_PENDING)) store.removeProtected(KEY_WIPE_RETRY_PENDING)
     }
 
     // --- Mode decided for a running countdown ---
@@ -321,21 +396,19 @@ internal class EnforcementStateStore(
      * Whether the running countdown was decided as a real wipe, or null when the
      * countdown carries no record (none yet, or one from an earlier version).
      */
-    fun getCountdownLive(): Boolean? =
-        store.protectedGetString(KEY_COUNTDOWN_LIVE, "").toBooleanStrictOrNull()
+    fun getCountdownLive(): Boolean? = get(KEY_COUNTDOWN_LIVE, "").toBooleanStrictOrNull()
 
     fun setCountdownLive(live: Boolean) {
-        store.protectedPutBoolean(KEY_COUNTDOWN_LIVE, live)
+        synchronized(securityStateLock) { put(listOf(KEY_COUNTDOWN_LIVE to live.toString())) }
     }
 
     // --- Mode of the wipe that ran ---
 
     /** Whether the executed wipe was a real one, or null when none is recorded. */
-    fun getWipeRanLive(): Boolean? =
-        store.protectedGetString(KEY_WIPE_RAN_LIVE, "").toBooleanStrictOrNull()
+    fun getWipeRanLive(): Boolean? = get(KEY_WIPE_RAN_LIVE, "").toBooleanStrictOrNull()
 
     fun setWipeRanLive(live: Boolean) {
-        store.protectedPutBoolean(KEY_WIPE_RAN_LIVE, live)
+        synchronized(securityStateLock) { put(listOf(KEY_WIPE_RAN_LIVE to live.toString())) }
     }
 
     // --- Acknowledged-pending-alarm marker ---
@@ -348,29 +421,36 @@ internal class EnforcementStateStore(
      * acknowledged it with the Armed PIN.
      */
     fun getPendingAlarm(): PendingAlarm? {
-        val category = store.protectedGetString(KEY_PENDING_ALARM_CATEGORY, "")
+        val category = get(KEY_PENDING_ALARM_CATEGORY, "")
         if (category.isBlank()) return null
         return PendingAlarm(
             category = category,
-            description = store.protectedGetString(KEY_PENDING_ALARM_DESCRIPTION, ""),
-            timestamp = store.protectedGetString(KEY_PENDING_ALARM_TIMESTAMP, "0").toLongOrNull() ?: 0L,
-            isCountdown = store.protectedGetBoolean(KEY_PENDING_ALARM_IS_COUNTDOWN, false)
+            description = get(KEY_PENDING_ALARM_DESCRIPTION, ""),
+            timestamp = get(KEY_PENDING_ALARM_TIMESTAMP, "0").toLongOrNull() ?: 0L,
+            isCountdown = get(KEY_PENDING_ALARM_IS_COUNTDOWN, "false").toBoolean()
         )
     }
 
     fun setPendingAlarm(alarm: PendingAlarm) {
-        store.protectedPutString(KEY_PENDING_ALARM_CATEGORY, alarm.category)
-        store.protectedPutString(KEY_PENDING_ALARM_DESCRIPTION, alarm.description)
-        store.protectedPutString(KEY_PENDING_ALARM_TIMESTAMP, alarm.timestamp.toString())
-        store.protectedPutBoolean(KEY_PENDING_ALARM_IS_COUNTDOWN, alarm.isCountdown)
+        val entries = listOf(
+            KEY_PENDING_ALARM_CATEGORY to alarm.category,
+            KEY_PENDING_ALARM_DESCRIPTION to alarm.description,
+            KEY_PENDING_ALARM_TIMESTAMP to alarm.timestamp.toString(),
+            KEY_PENDING_ALARM_IS_COUNTDOWN to alarm.isCountdown.toString()
+        )
+        synchronized(securityStateLock) { put(entries) }
     }
 
     fun clearPendingAlarm() {
-        store.removeProtected(
+        val keys = arrayOf(
             KEY_PENDING_ALARM_CATEGORY,
             KEY_PENDING_ALARM_DESCRIPTION,
             KEY_PENDING_ALARM_TIMESTAMP,
             KEY_PENDING_ALARM_IS_COUNTDOWN
         )
+        synchronized(securityStateLock) {
+            forgetUnstored(keys.asList())
+            store.removeProtected(*keys)
+        }
     }
 }

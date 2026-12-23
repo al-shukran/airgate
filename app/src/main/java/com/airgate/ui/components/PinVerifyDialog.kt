@@ -28,12 +28,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
+import com.airgate.data.repository.PinTry
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.ui.theme.ClearAirType
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Reusable PIN verification gate for security-sensitive actions (alarm disarm,
@@ -54,7 +53,7 @@ fun PinVerifyDialog(
     var pinText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(repository.getMonotonicNow()) }
-    var lockoutUntil by remember { mutableLongStateOf(repository.getPinLockoutUntil()) }
+    var lockoutUntil by remember { mutableLongStateOf(repository.readPinLockoutUntil() ?: 0L) }
     var isVerifying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -79,6 +78,13 @@ fun PinVerifyDialog(
         confirmLabel = confirmLabel,
         onConfirm = {
             if (isLocked || isVerifying) return@ClearAirDialog
+            // A lockout that could not be read when the dialog opened; one
+            // that still cannot is refused by the gate below.
+            repository.readPinLockoutUntil()?.let { until ->
+                lockoutUntil = until
+                now = repository.getMonotonicNow()
+                if (until > now) return@ClearAirDialog
+            }
             // Fail closed: a missing or unreadable PIN must never authorize.
             val pinToVerify = pinText
             val pinManager = PinManager()
@@ -89,31 +95,35 @@ fun PinVerifyDialog(
                 is PinGateDecision.PinUnreadable -> {
                     errorMessage = "PIN data is unreadable. Action blocked."
                 }
+                is PinGateDecision.CheckFailed -> {
+                    errorMessage = "The PIN could not be checked. Try again."
+                }
                 is PinGateDecision.Verify -> {
-                    // PBKDF2 (600k rounds) takes about a second; verify off the UI thread.
+                    // PBKDF2 (600k rounds) takes about a second; verify off the UI
+                    // thread, on the one that writes: the try is counted first.
                     isVerifying = true
                     scope.launch {
-                        val ok = withContext(Dispatchers.Default) {
-                            pinManager.checkPin(
-                                pinToVerify,
-                                decision.salt,
-                                decision.expectedHash,
-                                decision.iterations,
-                                decision.algorithm
-                            ).also { if (it == true) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
+                        val result = SecurityStateRepository.write {
+                            repository.tryPin {
+                                pinManager.checkPin(
+                                    pinToVerify,
+                                    decision.salt,
+                                    decision.expectedHash,
+                                    decision.iterations,
+                                    decision.algorithm
+                                )
+                            }.also { if (it is PinTry.Correct) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
                         }
-                        when (ok) {
-                            true -> {
-                                SecurityStateRepository.write { repository.clearPinFailures() }
-                                onVerified()
+                        when (result) {
+                            is PinTry.Correct -> onVerified()
+                            is PinTry.Wrong -> {
+                                result.lockedUntil?.let { lockoutUntil = it }
+                                errorMessage = "Incorrect PIN. Attempt ${result.attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
                             }
-                            false -> {
-                                val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
-                                if (deadline != null) lockoutUntil = deadline
-                                errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
-                            }
+                            is PinTry.Locked -> lockoutUntil = result.until
+                            is PinTry.NotCounted -> errorMessage = PIN_NOT_COUNTED_MESSAGE
                             // The keystore could not check the PIN: not a wrong attempt.
-                            null -> errorMessage = "The PIN could not be checked. Try again."
+                            is PinTry.NotChecked -> errorMessage = "The PIN could not be checked. Try again."
                         }
                         isVerifying = false
                     }

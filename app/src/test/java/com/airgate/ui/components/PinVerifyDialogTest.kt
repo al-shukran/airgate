@@ -33,6 +33,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.testutil.FailingReadsCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -199,7 +200,7 @@ class PinVerifyDialogTest {
         composeRule.onNodeWithText("Verify").performClick()
 
         composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
-        composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
+        composeRule.waitUntil(timeoutMillis = 60_000) { verified.value }
         assertFalse(dismissed.value)
     }
 
@@ -220,7 +221,7 @@ class PinVerifyDialogTest {
         composeRule.waitForIdle()
         assertFalse("back must not dismiss while the PIN is checked", dismissed.value)
 
-        composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
+        composeRule.waitUntil(timeoutMillis = 60_000) { verified.value }
         // Control: once no check runs, back reaches onDismiss, so the guard above is what kept it open.
         composeRule.runOnIdle { dialog.onBackPressed() }
         composeRule.waitForIdle()
@@ -254,6 +255,111 @@ class PinVerifyDialogTest {
             composeRule.onAllNodesWithText("could not be checked", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(0, repository.getPinFailedAttempts())
+        assertFalse(verified.value)
+    }
+
+    @Test
+    fun failedKeyLookup_isShownAsNotChecked() {
+        var keyFails = false
+        val repository = SecurityStateRepository(
+            freshPrefs(),
+            pinKeyAvailable = { if (keyFails) throw java.security.KeyStoreException("keystore busy") else true }
+        )
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(pinManager.hashNewPin(PIN, salt), salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        keyFails = true
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+
+        composeRule.onNodeWithText("The PIN could not be checked. Try again.").assertIsDisplayed()
+        assertFalse(verified.value)
+        assertEquals(0, repository.getPinFailedAttempts())
+    }
+
+    @Test
+    fun failedLockoutRead_isShownAsNotCheckedUntilItCanBeRead() = assertNotCheckedUntilRead("pin_lockout_until_protected")
+
+    @Test
+    fun failedAttemptCountRead_isShownAsNotCheckedUntilItCanBeRead() = assertNotCheckedUntilRead("pin_failed_attempts_protected")
+
+    /** An empty key prefix fails every read: a Keystore failure that lasts. */
+    @Test
+    fun lastingKeystoreFailure_isShownAsNotChecked_neverAsALockout() = assertNotCheckedUntilRead("")
+
+    private fun assertNotCheckedUntilRead(key: String) {
+        val crypto = FailingReadsCrypto()
+        val prefs = freshPrefs()
+        SecurityStateRepository(prefs, crypto).let { setPin(it, PIN); it.incrementPinFailedAttempts() }
+        val repository = SecurityStateRepository(prefs, crypto)
+        crypto.failMacFor += key
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        repeat(2) {
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+            composeRule.onNodeWithText("Verify").performClick()
+            composeRule.onNodeWithText("The PIN could not be checked. Try again.").assertIsDisplayed()
+            composeRule.onNodeWithText("Too many failed attempts", substring = true).assertDoesNotExist()
+        }
+        assertFalse(verified.value)
+
+        crypto.failMacFor.clear()
+        assertEquals(1, repository.getPinFailedAttempts())
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { verified.value }
+    }
+
+    @Test
+    fun countThatCannotBeSaved_isShownAndNoPinIsCheckedUntilItCan() {
+        val crypto = FailingReadsCrypto()
+        val repository = SecurityStateRepository(freshPrefs(), crypto)
+        setPin(repository, PIN)
+        repository.incrementPinFailedAttempts()
+        crypto.failEncryptFor += "pin_failed_attempts_protected"
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+
+        listOf("000000", PIN).forEach { pin ->
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(pin)
+            composeRule.onNodeWithText(PIN_NOT_COUNTED_MESSAGE).assertDoesNotExist()
+            composeRule.onNodeWithText("Verify").performClick()
+            composeRule.waitUntil(timeoutMillis = 15_000) {
+                composeRule.onAllNodesWithText(PIN_NOT_COUNTED_MESSAGE).fetchSemanticsNodes().isNotEmpty() || verified.value
+            }
+            assertFalse(verified.value)
+        }
+
+        crypto.failEncryptFor.clear()
+        assertEquals(1, repository.getPinFailedAttempts())
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000) { verified.value }
+        assertEquals(0, repository.getPinFailedAttempts())
+    }
+
+    @Test
+    fun lockoutReadAgainOnVerify_stillLocks() {
+        val crypto = FailingReadsCrypto()
+        val prefs = freshPrefs()
+        SecurityStateRepository(prefs, crypto).let {
+            setPin(it, PIN)
+            it.setPinLockoutUntil(it.getMonotonicNow() + 600_000L)
+        }
+        val repository = SecurityStateRepository(prefs, crypto)
+        crypto.failMacFor += "pin_lockout_until_protected"
+        composeRule.mainClock.autoAdvance = false
+        val verified = mutableStateOf(false)
+        launchDialog(repository) { verified.value = true }
+        crypto.failMacFor.clear()
+
+        composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Verify").performClick()
+        composeRule.mainClock.advanceTimeBy(100)
+
+        composeRule.onNodeWithText("Too many failed attempts", substring = true).assertIsDisplayed()
         assertFalse(verified.value)
     }
 

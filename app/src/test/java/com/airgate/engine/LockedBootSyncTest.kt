@@ -29,8 +29,12 @@ import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -77,25 +81,14 @@ class LockedBootSyncTest {
 
     private val lockedPrefs = FailingCommits(InMemorySharedPreferences())
 
-    /** Fails, like a Keystore error, to encrypt the security state while [failState] is set. */
-    private class StateWriteFails(private val d: PrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by d {
-        var failState = false
-        override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
-            if (failState && String(aad, Charsets.UTF_8) == "security_state") {
-                throw java.security.ProviderException("Keystore operation failed")
-            }
-            return d.encrypt(data, aad)
-        }
-    }
-
-    private val crypto = StateWriteFails()
+    private val crypto = FailingReadsCrypto()
     private var elapsed = 1_000_000L
     private var boot = 1
     private val countdown get() = LockedBootCountdown(lockedPrefs, { boot }, { elapsed }) { "boot-$boot" }
     private val delays = mutableListOf<Long>()
     private lateinit var repository: SecurityStateRepository
 
-    private fun repository(withRecord: Boolean = true) = SecurityStateRepository(
+    private fun repository(withRecord: Boolean = true, crypto: PrefsCrypto = this.crypto) = SecurityStateRepository(
         prefs, crypto,
         bootCountProvider = { boot },
         bootIdProvider = { "boot-$boot" },
@@ -103,7 +96,7 @@ class LockedBootSyncTest {
         lockedBootCountdown = if (withRecord) countdown else null
     )
 
-    private fun engine() = ThreatEngine(
+    private fun engine(repository: SecurityStateRepository = this.repository) = ThreatEngine(
         context, repository, DhizukuManager(context, Binder()),
         alarmNotifier = object : AlarmNotifier(context) {
             override fun launch(event: BreachEvent) = Unit
@@ -169,11 +162,11 @@ class LockedBootSyncTest {
     @Test
     fun aDisarmThatWasNotStored_keepsTheRecord() {
         engine().executeWipeState()
-        crypto.failState = true
+        crypto.failEncryptFor += STATE
 
         assertEquals(false, engine().cancelPendingWipe())
 
-        crypto.failState = false
+        crypto.failEncryptFor.clear()
         assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
         assertEquals(
             "a countdown still stored keeps running before the first unlock",
@@ -347,16 +340,134 @@ class LockedBootSyncTest {
     }
 
     @Test
+    fun oneFailedStateReadAtTheFirstUnlock_keepsTheRecordAndTheTimeOfTheLockedBoots() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+
+        // Opened while the state cannot be read, so it is not cached; then only the first read fails.
+        crypto.failMacFor += STATE
+        repository = repository()
+        crypto.failMacFor.clear()
+        crypto.failMacOnceFor += STATE
+        engine().reconcilePendingWipe()
+
+        assertEquals("the read failed", emptySet<String>(), crypto.failMacOnceFor)
+        assertEquals("120 s - 40 s - 30 s", listOf(50_000L), delays)
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+    }
+
+    @Test
+    fun aFailedStateReadAtTheFirstUnlockThatLasts_isDecidedByTheAuditTickWithTheSameTime() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+
+        crypto.failMacFor += STATE
+        unlock()
+        repeat(2) { engine().reconcileUnreadCountdown() }
+        assertEquals("nothing is decided", emptyList<Long>(), delays)
+        assertEquals("the record is kept", 80_000L, countdown.pending()?.remainingMs)
+        crypto.failMacFor.clear()
+        engine().reconcileUnreadCountdown()
+
+        assertEquals("120 s - 40 s", listOf(80_000L), delays)
+        assertEquals(80_000L, countdown.pending()?.remainingMs)
+    }
+
+    @Test
+    fun aCountdownWhoseRecordCouldNotBeWritten_isRecordedByTheNextAuditTick() {
+        crypto.failDecryptFor += "countdown_live"
+        engine().executeWipeState()
+        assertNull("the mode could not be read", countdown.pending())
+        crypto.failDecryptFor.clear()
+        elapsed += 10_000L
+
+        engine().reconcileUnreadCountdown()
+
+        assertEquals(LockedBootCountdown.Pending(110_000L, live = true, includeFrp = false), countdown.pending())
+
+        assertEquals(true, engine().cancelPendingWipe())
+        // A deadline left behind is not a countdown.
+        repository.setWipeDeadline(repository.getMonotonicNow() + 60_000L)
+        engine().reconcileUnreadCountdown()
+        assertNull("nothing is recorded after the disarm", countdown.pending())
+    }
+
+    @Test
+    fun aDisarmWhileTheAuditTickWritesAMissingRecord_leavesNoRecord() {
+        engine().executeWipeState()
+        countdown.clear()
+        // The tick stops after it read that a countdown runs, before it writes the record.
+        val reading = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        val stopping = object : PrefsCrypto by crypto {
+            override fun decrypt(ciphertext: ByteArray, iv: ByteArray, aad: ByteArray): ByteArray {
+                if (String(aad, Charsets.UTF_8) == "countdown_live") {
+                    reading.countDown()
+                    goOn.await(10, TimeUnit.SECONDS)
+                }
+                return crypto.decrypt(ciphertext, iv, aad)
+            }
+        }
+        val tick = thread { engine(repository(crypto = stopping)).reconcileUnreadCountdown() }
+        assertEquals(true, reading.await(10, TimeUnit.SECONDS))
+        var disarmed = false
+        val disarm = thread { disarmed = engine(repository()).cancelPendingWipe() }
+        disarm.join(500)
+        goOn.countDown()
+        tick.join()
+        disarm.join()
+
+        assertEquals(true, disarmed)
+        assertNull("no record is written after the disarm", countdown.pending())
+    }
+
+    @Test
+    fun aDisarmThatFailsWithTheKeystore_keepsTheTimeOfTheLockedBootsBefore() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+        unlock()
+        // The state cannot be stored, and what the record holds cannot be read either.
+        crypto.failEncryptFor += STATE
+        crypto.failDecryptFor += "countdown_live"
+
+        assertEquals(false, engine().cancelPendingWipe())
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+
+        crypto.failEncryptFor.clear()
+        crypto.failDecryptFor.clear()
+        engine().reconcileUnreadCountdown()
+        assertEquals(LockedBootCountdown.Pending(50_000L, live = true, includeFrp = false), countdown.pending())
+    }
+
+    @Test
+    fun aDisarmWhileTheDeadlineCannotBeRead_isRefusedAndKeepsTheRecord() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        unlock()
+        crypto.failMarkers = true
+        crypto.failDecryptFor += "wipe_deadline_protected"
+
+        assertEquals(false, engine().cancelPendingWipe())
+
+        crypto.failMarkers = false
+        crypto.failDecryptFor.clear()
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(80_000L, countdown.pending()?.remainingMs)
+    }
+
+    @Test
     fun aDisarmThatWasNotStored_keepsTheTimeOfTheLockedBootsBefore() {
         engine().executeWipeState()
         restartLocked(bootMs = 40_000L)
         restartLocked(bootMs = 30_000L)
         unlock()
-        crypto.failState = true
+        crypto.failEncryptFor += STATE
 
         repeat(2) { assertEquals(false, engine().cancelPendingWipe()) }
 
-        crypto.failState = false
+        crypto.failEncryptFor.clear()
         assertEquals(50_000L, repository.getWipeRemainingMs())
         assertEquals(50_000L, countdown.pending()?.remainingMs)
         assertEquals("a stored disarm still drops the record", true, engine().cancelPendingWipe())
@@ -410,5 +521,9 @@ class LockedBootSyncTest {
         assertEquals(listOf(120_000L), delays)
         assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
         assertEquals(120_000L, countdown.pending()?.remainingMs)
+    }
+
+    private companion object {
+        const val STATE = "security_state"
     }
 }

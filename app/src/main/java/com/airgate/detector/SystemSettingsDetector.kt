@@ -47,7 +47,7 @@ class SystemSettingsDetector(
     // [clockLock]: the broadcast and the poll run on different threads.
     private val clockLock = Any()
     @Volatile
-    private var clockBaselineMs = restoreClockBaseline()
+    private var clockBaselineMs: Long? = restoreClockBaseline()
 
     // Last state seen by the settings poll; null when unknown. A breach fires
     // only on a change to "on", so a state that stays on does not re-run the
@@ -91,16 +91,19 @@ class SystemSettingsDetector(
      * sum again. Pure timezone changes do not move the epoch at all. A shift
      * within the tolerance is stored only when [storeShift] is set (a broadcast),
      * so the poll does no write while the clock stays put. Returns the store
-     * write, or null when nothing was stored.
+     * write, or null when nothing was stored. While the Keystore cannot read the
+     * tolerance or the stored baseline, the next poll judges the clock.
      */
     private fun judgeClock(source: String, storeShift: Boolean): Deferred<Unit>? = synchronized(clockLock) {
-        val toleranceMs = repository.getConfig().clockSkewToleranceMinutes.coerceAtLeast(1) * 60_000L
+        val config = repository.readConfig() ?: return null
+        val baselineMs = clockBaselineMs ?: restoreClockBaseline()?.also { clockBaselineMs = it } ?: return null
+        val toleranceMs = config.clockSkewToleranceMinutes.coerceAtLeast(1) * 60_000L
         val currentOffsetMs = clockOffsetProvider()
-        val skewMs = abs(currentOffsetMs - clockBaselineMs)
+        val skewMs = abs(currentOffsetMs - baselineMs)
         when {
             skewMs > toleranceMs -> {
                 clockBaselineMs = currentOffsetMs
-                saveClockBaseline(0L).also {
+                saveClockBaseline(currentOffsetMs, 0L).also {
                     listener.onBreachDetected(
                         breachOf(
                             ViolationType.SYSTEM_CLOCK_CHANGED,
@@ -109,7 +112,7 @@ class SystemSettingsDetector(
                     )
                 }
             }
-            storeShift -> saveClockBaseline(currentOffsetMs - clockBaselineMs)
+            storeShift -> saveClockBaseline(baselineMs, currentOffsetMs - baselineMs)
             else -> null
         }
     }
@@ -120,10 +123,12 @@ class SystemSettingsDetector(
      * The boot is named by its id; the boot count (which the shell can write) is
      * used only where the id cannot be read, and to read records saved before
      * the id. A shift made while the process was down is judged by the next poll.
+     * Null, storing nothing, when the Keystore cannot read the record now.
      */
-    private fun restoreClockBaseline(): Long {
+    private fun restoreClockBaseline(): Long? {
         val offset = clockOffsetProvider()
-        val parts = repository.getClockBaseline()?.split(':')
+        val record = repository.readNow { repository.getClockBaseline().orEmpty() } ?: return null
+        val parts = record.ifEmpty { null }?.split(':')
         val bootNames = listOfNotNull(repository.currentBootId(), repository.currentBootCount()?.toString())
         val baseline = parts?.getOrNull(1)?.toLongOrNull()
         val drift = parts?.getOrNull(2)?.toLongOrNull() ?: 0L
@@ -138,8 +143,8 @@ class SystemSettingsDetector(
 
     private fun bootName(): String? = repository.currentBootId() ?: repository.currentBootCount()?.toString()
 
-    private fun saveClockBaseline(driftMs: Long): Deferred<Unit> =
-        storeClockBaseline("${bootName()}:$clockBaselineMs:$driftMs")
+    private fun saveClockBaseline(baselineMs: Long, driftMs: Long): Deferred<Unit> =
+        storeClockBaseline("${bootName()}:$baselineMs:$driftMs")
 
     // The detector is built on the main thread, and a protected write does
     // keystore work: it runs on the write thread, in order.

@@ -94,6 +94,19 @@ class ProtectedPrefsStoreTest {
     // so the unavailable branch is pinned by injecting the failure explicitly.
     private fun storeWithFallback(): ProtectedPrefsStore = ProtectedPrefsStore(prefs, cryptoFactory = { null })
 
+    // --- Values held outside the file ---
+
+    @Test
+    fun withoutAKeystore_theOutsideValuesAreUnreadNotMissing() {
+        val unavailable = storeWithFallback()
+
+        assertNull(ProtectedPrefsStore.readNow { unavailable.isLiveArmed() })
+        assertNull(ProtectedPrefsStore.readNow { unavailable.wasWritten("k") })
+        assertThrows(CryptoUnavailableException::class.java) { unavailable.wasWrittenOrThrow("k") }
+        assertTrue(unavailable.wipeDeadline().isFailure)
+        assertTrue(unavailable.clockFloor().isFailure)
+    }
+
     // --- protect/unprotect round-trip ---
 
     @Test

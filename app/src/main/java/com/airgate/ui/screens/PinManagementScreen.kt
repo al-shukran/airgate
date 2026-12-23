@@ -72,7 +72,7 @@ fun PinManagementScreen(
     val scope = rememberCoroutineScope()
     var verifyingCurrentPin by remember { mutableStateOf(false) }
 
-    fun saveNewPin() {
+    fun saveNewPin(currentPinVerified: Boolean) {
         // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
         val newPin = newPinText
         val pinManager = PinManager()
@@ -97,7 +97,8 @@ fun PinManagementScreen(
                     hash,
                     salt,
                     PinManager.CURRENT_ITERATIONS,
-                    PinManager.KEYED_ALGORITHM
+                    PinManager.KEYED_ALGORITHM,
+                    currentPinVerified
                 )
             }
 
@@ -123,7 +124,7 @@ fun PinManagementScreen(
             onDismiss = { verifyingCurrentPin = false },
             onVerified = {
                 verifyingCurrentPin = false
-                saveNewPin()
+                saveNewPin(currentPinVerified = true)
             }
         )
     }
@@ -232,7 +233,7 @@ fun PinManagementScreen(
                         // Replacing a PIN needs the current one, so an unlocked
                         // screen cannot be used to take over every PIN gate.
                         if (resolvePinGate(repository) is PinGateDecision.NoPinConfigured) {
-                            saveNewPin()
+                            saveNewPin(currentPinVerified = false)
                         } else {
                             verifyingCurrentPin = true
                         }

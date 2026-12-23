@@ -19,11 +19,21 @@ package com.airgate.data.crypto
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
+import java.security.KeyStoreException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * The aliases in this keystore, for a caller that knows the app has a key. The
+ * platform answers a lookup that failed like one that found nothing (`aliases`
+ * lists none, `containsAlias` is false), so an empty list means that the keystore
+ * could not be read, and throws: a marker is never read as missing then.
+ */
+internal fun KeyStore.listedAliases(): List<String> =
+    aliases().toList().ifEmpty { throw KeyStoreException("the keystore could not be read") }
 
 /**
  * AndroidKeyStore-backed [PrefsCrypto]: AES-GCM for confidentiality and an
@@ -137,10 +147,10 @@ class KeystoreManager(
     }
 
     /** The marker is a keystore alias: an app-data file edit cannot delete it. */
-    override fun isStateAnchored(): Boolean = keyStore.containsAlias(STATE_ANCHOR_ALIAS)
+    override fun isStateAnchored(): Boolean = STATE_ANCHOR_ALIAS in keyStore.listedAliases()
 
     override fun anchorState() {
-        if (!keyStore.containsAlias(STATE_ANCHOR_ALIAS)) generateMasterKey(STATE_ANCHOR_ALIAS)
+        if (!isStateAnchored()) generateMasterKey(STATE_ANCHOR_ALIAS)
     }
 
     // Stores using other keys (tests) keep their own marker.
@@ -148,10 +158,10 @@ class KeystoreManager(
         if (hmacKeyAlias == HMAC_KEY_ALIAS) LIVE_ARMED_ALIAS else "$LIVE_ARMED_ALIAS.$hmacKeyAlias"
 
     /** The marker is a keystore alias: an app-data file edit cannot delete it. */
-    override fun isLiveArmed(): Boolean = keyStore.containsAlias(liveArmedAlias)
+    override fun isLiveArmed(): Boolean = liveArmedAlias in keyStore.listedAliases()
 
     override fun recordLiveArmed(live: Boolean) {
-        val present = keyStore.containsAlias(liveArmedAlias)
+        val present = isLiveArmed()
         if (live && !present) generateMasterKey(liveArmedAlias)
         if (!live && present) keyStore.deleteEntry(liveArmedAlias)
     }
@@ -171,7 +181,7 @@ class KeystoreManager(
 
     private fun wipeDeadlineAliases(): List<String> =
         // A numeric rest only: the default prefix also starts the other stores' names.
-        keyStore.aliases().toList().filter {
+        keyStore.listedAliases().filter {
             it.startsWith(wipeDeadlinePrefix) && it.removePrefix(wipeDeadlinePrefix).toLongOrNull() != null
         }
 
@@ -206,7 +216,7 @@ class KeystoreManager(
     }
 
     private fun numberedAliases(prefix: String): List<Pair<String, Long>> =
-        keyStore.aliases().toList().mapNotNull { alias ->
+        keyStore.listedAliases().mapNotNull { alias ->
             alias.removePrefix(prefix).takeIf { alias.startsWith(prefix) }
                 ?.toLongOrNull()?.let { alias to it }
         }

@@ -54,6 +54,42 @@ data class PinData(
 }
 
 /**
+ * What a read of the stored Armed PIN found. Only [Usable] can verify a PIN;
+ * [Lost] and [CouldNotCheck] are kept apart because only a lost PIN may be set
+ * again without the old one.
+ */
+sealed class StoredPin {
+    /** No PIN was ever set. */
+    data object NotSet : StoredPin()
+
+    /** The record is readable and, when it is keyed, its keystore key exists. */
+    data class Usable(val data: PinData) : StoredPin()
+
+    /** The record is damaged or deleted, or its keystore key is gone. Tamper is latched. */
+    data object Lost : StoredPin()
+
+    /** The Keystore failed now: no verdict on the PIN. Recorded as an operational failure. */
+    data object CouldNotCheck : StoredPin()
+}
+
+/** How one PIN try ended ([PinStore.tryPin]). */
+sealed class PinTry {
+    data object Correct : PinTry()
+
+    /** A wrong PIN: [attempts] in a row now, and the lockout it started, if any. */
+    data class Wrong(val attempts: Int, val lockedUntil: Long?) : PinTry()
+
+    /** Not checked: a lockout runs until this [MonotonicClock.now] reading. */
+    data class Locked(val until: Long) : PinTry()
+
+    /** Not checked: the count of wrong PINs cannot be saved now. */
+    data object NotCounted : PinTry()
+
+    /** No verdict: the count, the lockout or the PIN could not be read or checked now. */
+    data object NotChecked : PinTry()
+}
+
+/**
  * Persistence of PIN credential material and its lockout state (failed-attempt
  * counter and exponential-backoff lockout deadline).
  *
@@ -63,6 +99,9 @@ data class PinData(
  * attempts are entered from the lock screen and the verify dialog, which can
  * race a concurrent reset, so a lost update here would silently undercount
  * attempts and widen the brute-force window.
+ *
+ * A PIN is checked only through [tryPin], which saves the attempt as a failed
+ * one first: while the count cannot be saved, no PIN is checked at all.
  *
  * The counter and the deadline are protected values (encrypted, MACed, and
  * recorded in the store's manifest), like the credential itself: an edited,
@@ -111,6 +150,8 @@ internal class PinStore(
         private const val KEY_PIN_FAILED_ATTEMPTS = "pin_failed_attempts_protected"
         private const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until_protected"
 
+        private const val DAMAGED = Long.MIN_VALUE
+
         /**
          * Process-wide monitor serializing the failed-attempt counter's
          * read-modify-write and the lockout-state transitions (reset, deadline
@@ -120,6 +161,13 @@ internal class PinStore(
         private val lockoutLock = Any()
 
         /**
+         * Held for a whole [tryPin], so tries started together run one after the
+         * other. Not [lockoutLock]: a PIN check takes about a second, and opening a
+         * repository takes that lock on the main thread.
+         */
+        private val tryLock = Any()
+
+        /**
          * Repaired lockout deadlines not stored yet, by preferences file. A read
          * that finds the deadline deleted or unreadable computes the repair once
          * and hands its write to the write thread; until that write lands, every
@@ -127,6 +175,13 @@ internal class PinStore(
          * out by later reads. Guarded by itself, never held across keystore work.
          */
         private val pendingDeadlines = java.util.WeakHashMap<SharedPreferences, Long>()
+
+        /**
+         * The failed attempts as they should be stored, by preferences file, while
+         * the write that takes back a try or resets the count has failed. Every read
+         * returns them until a write succeeds. Guarded by [pendingDeadlines].
+         */
+        private val pendingAttempts = java.util.WeakHashMap<SharedPreferences, Int>()
     }
 
     /**
@@ -134,10 +189,27 @@ internal class PinStore(
      * has since been deleted still counts as set (its read fails closed and
      * latches tamper), so deleting it never reopens first-run setup.
      */
-    fun isPinSet(): Boolean {
-        if (prefs.contains(KEY_PIN_RECORD)) return true
-        if (prefs.contains(KEY_PIN_HASH) && prefs.contains(KEY_PIN_SALT)) return true
-        return store.wasWritten(KEY_PIN_RECORD)
+    fun isPinSet(): Boolean = isPinStored() || store.wasWritten(KEY_PIN_RECORD)
+
+    /** True when a credential is in the file now, readable or not. */
+    fun isPinStored(): Boolean =
+        prefs.contains(KEY_PIN_RECORD) || (prefs.contains(KEY_PIN_HASH) && prefs.contains(KEY_PIN_SALT))
+
+    /**
+     * The stored credential; the keystore key of a keyed record is not checked
+     * here. A record that cannot be read latches tamper, a Keystore failure does not.
+     */
+    fun readPin(): StoredPin = try {
+        if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
+            StoredPin.NotSet
+        } else {
+            readPinData()?.let { StoredPin.Usable(it) } ?: run {
+                ProtectedPrefsStore.markTampered()
+                StoredPin.Lost
+            }
+        }
+    } catch (e: CryptoUnavailableException) {
+        StoredPin.CouldNotCheck
     }
 
     /**
@@ -157,18 +229,25 @@ internal class PinStore(
         return store.protectedPutAll(listOf(KEY_PIN_RECORD to record))
     }
 
-    fun getPinData(): PinData? {
-        if (prefs.contains(KEY_PIN_RECORD) || store.wasWritten(KEY_PIN_RECORD)) {
+    fun getPinData(): PinData? = try {
+        readPinData()
+    } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /** Throws [CryptoUnavailableException] when the Keystore failed. */
+    private fun readPinData(): PinData? {
+        if (prefs.contains(KEY_PIN_RECORD) || store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
             // The record is the source of truth once written. A present-but-
             // unreadable or deleted record is tamper/corruption and fails closed:
             // it never falls through to a legacy credential, so a downgrade
             // cannot mask a corrupted or deleted record.
-            val record = store.readProtectedValueOrNull(KEY_PIN_RECORD) ?: return null
+            val record = store.readProtectedValue(KEY_PIN_RECORD) ?: return null
             return parseRecord(record)
         }
-        val hashB64 = store.unprotectString(KEY_PIN_HASH, prefs.getString(KEY_PIN_HASH, null) ?: return null, "")
-        val saltB64 = store.unprotectString(KEY_PIN_SALT, prefs.getString(KEY_PIN_SALT, null) ?: return null, "")
-        if (hashB64.isEmpty() || saltB64.isEmpty()) return null
+        val hashB64 = store.unprotectOrThrow(KEY_PIN_HASH, prefs.getString(KEY_PIN_HASH, null) ?: return null)
+        val saltB64 = store.unprotectOrThrow(KEY_PIN_SALT, prefs.getString(KEY_PIN_SALT, null) ?: return null)
+        if (hashB64.isNullOrEmpty() || saltB64.isNullOrEmpty()) return null
         return try {
             val hash = Base64.getDecoder().decode(hashB64)
             val salt = Base64.getDecoder().decode(saltB64)
@@ -187,6 +266,7 @@ internal class PinStore(
      * the next wrong PIN locks instead of reopening the full attempt budget.
      */
     fun getPinFailedAttempts(): Int {
+        pendingAttempts()?.let { return it }
         if (!isMigrated(KEY_PIN_FAILED_ATTEMPTS)) {
             return runCatching { prefs.getInt(LEGACY_KEY_PIN_FAILED_ATTEMPTS, 0) }.getOrDefault(0).coerceAtLeast(0)
         }
@@ -194,12 +274,84 @@ internal class PinStore(
             ?: PinLockoutPolicy.MAX_ATTEMPTS
     }
 
-    fun incrementPinFailedAttempts(): Int {
+    private fun pendingAttempts(): Int? = synchronized(pendingDeadlines) { pendingAttempts[prefs] }
+
+    /**
+     * Runs one PIN try; [check] says whether the typed PIN is right, null when it
+     * could not be checked. The try is saved as a failed attempt, with the lockout
+     * that earns, before [check] runs, and taken back when the PIN is right or
+     * could not be checked. So a try that cannot be counted is never checked, right
+     * PIN or not, and one cut off by the end of the process stays counted. What a
+     * try cannot read or write never counts toward the Keystore-outage response.
+     * Slow: call it off the main thread.
+     */
+    fun tryPin(check: () -> Boolean?): PinTry = ProtectedPrefsStore.withoutOutageCount {
+        synchronized(tryLock) {
+            val until = readPinLockoutUntil() ?: return@withoutOutageCount PinTry.NotChecked
+            if (until > clock.now()) return@withoutOutageCount PinTry.Locked(until)
+            val before = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return@withoutOutageCount PinTry.NotChecked
+            val attempts = incrementPinFailedAttempts() ?: return@withoutOutageCount PinTry.NotCounted
+            when (check()) {
+                true -> {
+                    resetPinFailedAttempts()
+                    PinTry.Correct
+                }
+                false -> PinTry.Wrong(attempts, readPinLockoutUntil()?.takeIf { it > clock.now() })
+                null -> {
+                    saveFailures(before, until)
+                    PinTry.NotChecked
+                }
+            }
+        }
+    }
+
+    /**
+     * Counts one failed attempt and, from [PinLockoutPolicy.MAX_ATTEMPTS] on, starts
+     * the lockout it earns, in one write. Returns the count, or null when it cannot
+     * be read or saved now: nothing is counted then.
+     */
+    fun incrementPinFailedAttempts(): Int? {
         synchronized(lockoutLock) {
-            val current = getPinFailedAttempts()
-            val count = if (current == Int.MAX_VALUE) Int.MAX_VALUE else current + 1
-            store.protectedPutString(KEY_PIN_FAILED_ATTEMPTS, count.toString())
-            return count
+            val until = readPinLockoutUntil() ?: return null
+            val before = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return null
+            val count = if (before == Int.MAX_VALUE) Int.MAX_VALUE else before + 1
+            val lockout = if (count < PinLockoutPolicy.MAX_ATTEMPTS) until else clock.now() + PinLockoutPolicy.lockoutMs(count)
+            if (saveFailures(count, lockout)) return count
+            // A failed disk write still changes the values in memory: put them back.
+            saveFailures(before, until)
+            return null
+        }
+    }
+
+    /**
+     * Stores the count and the lockout deadline in one write; true when they are
+     * stored. Until they are, every read in this process returns them.
+     */
+    private fun saveFailures(attempts: Int, lockoutUntil: Long): Boolean {
+        synchronized(lockoutLock) {
+            synchronized(pendingDeadlines) {
+                pendingAttempts[prefs] = attempts
+                pendingDeadlines[prefs] = lockoutUntil
+            }
+            if (lockoutUntil > 0L) clock.persistNow()
+            val stored = store.protectedPutAll(
+                listOf(KEY_PIN_FAILED_ATTEMPTS to attempts.toString(), KEY_PIN_LOCKOUT_UNTIL to lockoutUntil.toString())
+            )
+            if (stored) {
+                synchronized(pendingDeadlines) {
+                    pendingAttempts.remove(prefs)
+                    pendingDeadlines.remove(prefs)
+                }
+            }
+            return stored
+        }
+    }
+
+    /** Writes again a count that could not be stored, such as the reset after the right PIN. */
+    fun storeUnstored() {
+        synchronized(lockoutLock) {
+            val attempts = pendingAttempts() ?: return
+            saveFailures(attempts, readPinLockoutUntil() ?: return)
         }
     }
 
@@ -207,9 +359,7 @@ internal class PinStore(
         synchronized(lockoutLock) {
             // Written as zero rather than removed, so a later deletion of either
             // key is detected instead of reading as a reset.
-            if (store.protectedPutAll(listOf(KEY_PIN_FAILED_ATTEMPTS to "0", KEY_PIN_LOCKOUT_UNTIL to "0"))) {
-                dropPendingDeadline(null)
-            }
+            saveFailures(0, 0L)
             prefs.edit {
                 remove(LEGACY_KEY_PIN_FAILED_ATTEMPTS)
                 remove(LEGACY_KEY_PIN_LOCKOUT_UNTIL)
@@ -218,7 +368,9 @@ internal class PinStore(
     }
 
     /**
-     * The absolute lockout deadline, or 0 when none is recorded. An unreadable
+     * The absolute lockout deadline, 0 when none is recorded, or null when the
+     * Keystore could not read it or the failed-attempt count now: no PIN attempt
+     * is accepted then, and nothing is stored or replaced. A damaged
      * or deleted deadline latches tamper and is replaced by the lockout the
      * current counter earns (at least the first lockout step), starting now.
      *
@@ -226,19 +378,23 @@ internal class PinStore(
      * thread (the lock screen reads this while it composes). It is computed
      * once and held in memory until that write lands.
      */
-    fun getPinLockoutUntil(): Long {
-        if (!isMigrated(KEY_PIN_LOCKOUT_UNTIL)) {
+    fun readPinLockoutUntil(): Long? {
+        val failedAttempts = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return null
+        val migrated = ProtectedPrefsStore.readNow { isMigrated(KEY_PIN_LOCKOUT_UNTIL) } ?: return null
+        if (!migrated) {
             return runCatching { prefs.getLong(LEGACY_KEY_PIN_LOCKOUT_UNTIL, 0L) }.getOrDefault(0L)
         }
         synchronized(pendingDeadlines) { pendingDeadlines[prefs] }?.let { return it }
-        store.readProtectedValueOrNull(KEY_PIN_LOCKOUT_UNTIL)?.toLongOrNull()?.let { return it }
-        val attempts = maxOf(getPinFailedAttempts(), PinLockoutPolicy.MAX_ATTEMPTS)
+        val stored = readStoredLockout() ?: return null
+        if (stored != DAMAGED) return stored
+        val attempts = maxOf(failedAttempts, PinLockoutPolicy.MAX_ATTEMPTS)
         val repair = clock.now() + PinLockoutPolicy.lockoutMs(attempts)
         val deadline = synchronized(pendingDeadlines) {
             pendingDeadlines[prefs]?.let { return it }
             // A deadline stored since the read above (a write lands before it
             // drops the pending value) is the one to keep.
-            store.readProtectedValueOrNull(KEY_PIN_LOCKOUT_UNTIL)?.toLongOrNull()?.let { return it }
+            val latest = readStoredLockout() ?: return null
+            if (latest != DAMAGED) return latest
             pendingDeadlines[prefs] = repair
             repair
         }
@@ -246,11 +402,21 @@ internal class PinStore(
             synchronized(lockoutLock) {
                 // Skipped when a later lockout write or reset replaced it.
                 val current = synchronized(pendingDeadlines) { pendingDeadlines[prefs] }
-                if (current == deadline && writeLockoutUntil(deadline)) dropPendingDeadline(deadline)
+                val stored = current == deadline && ProtectedPrefsStore.withoutOutageCount { writeLockoutUntil(deadline) }
+                if (stored) dropPendingDeadline(deadline)
             }
         }
         return deadline
     }
+
+    /** The stored deadline, [DAMAGED] when it is deleted or fails verification, null when it cannot be read now. */
+    private fun readStoredLockout(): Long? = ProtectedPrefsStore.readNow {
+        store.readProtectedValueOrNull(KEY_PIN_LOCKOUT_UNTIL)?.toLongOrNull() ?: DAMAGED
+    }
+
+    /** Like [readPinLockoutUntil]; a deadline that cannot be read now reads as a first lockout, stored nowhere. */
+    fun getPinLockoutUntil(): Long =
+        readPinLockoutUntil() ?: (clock.now() + PinLockoutPolicy.lockoutMs(PinLockoutPolicy.MAX_ATTEMPTS))
 
     /** Forgets the pending repaired deadline once a stored value replaced it ([expected] null: any). */
     private fun dropPendingDeadline(expected: Long?) {
@@ -276,12 +442,15 @@ internal class PinStore(
             val attempts = all[LEGACY_KEY_PIN_FAILED_ATTEMPTS]
             val deadline = all[LEGACY_KEY_PIN_LOCKOUT_UNTIL]
             // Only a protected value in the manifest counts as moved: a plain value
-            // under a protected name is overwritten, never trusted.
+            // under a protected name is overwritten, never trusted. A manifest that
+            // cannot be read now says nothing: the plain values stay as they are.
+            val attemptsMoved = ProtectedPrefsStore.readNow { store.wasWritten(KEY_PIN_FAILED_ATTEMPTS) } ?: return
+            val deadlineMoved = ProtectedPrefsStore.readNow { store.wasWritten(KEY_PIN_LOCKOUT_UNTIL) } ?: return
             val moved = buildList {
-                if (!store.wasWritten(KEY_PIN_FAILED_ATTEMPTS)) {
+                if (!attemptsMoved) {
                     add(KEY_PIN_FAILED_ATTEMPTS to ((attempts as? Number)?.toInt() ?: 0).coerceAtLeast(0).toString())
                 }
-                if (!store.wasWritten(KEY_PIN_LOCKOUT_UNTIL)) {
+                if (!deadlineMoved) {
                     add(KEY_PIN_LOCKOUT_UNTIL to ((deadline as? Number)?.toLong() ?: 0L).toString())
                 }
             }

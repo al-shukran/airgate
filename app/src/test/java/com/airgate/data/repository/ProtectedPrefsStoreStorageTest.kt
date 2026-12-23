@@ -35,6 +35,7 @@ import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.util.Base64
 import javax.crypto.AEADBadTagException
+import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.Rule
 
@@ -456,7 +457,7 @@ class ProtectedPrefsStoreStorageTest {
         // The refused-write contract on the JVM: a working keystore writes
         // an encrypted state, then a broken crypto refuses to overwrite it — the
         // prior encrypted value survives, nothing is persisted in plaintext, and
-        // a fresh repository reads the prior value, not the refused one.
+        // after a restart the prior value is read, not the refused one.
         val (repository, prefs) = repositoryAndPrefs()
         repository.setSecurityState(SecurityState.ALARM_ACTIVE)
         val before = prefs.getString("security_state", null)!!
@@ -469,9 +470,9 @@ class ProtectedPrefsStoreStorageTest {
         assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
         assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
 
-        val reloaded = SecurityStateRepository(prefs)
+        val reloaded = SecurityStateRepository(prefs.afterRestart())
         assertEquals(
-            "a fresh repository must read the persisted value, not the refused one",
+            "a restarted process must read the persisted value, not the refused one",
             SecurityState.ALARM_ACTIVE,
             reloaded.getSecurityState()
         )

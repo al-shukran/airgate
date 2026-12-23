@@ -40,12 +40,14 @@ class AndroidKeyStoreRule : TestRule {
                 // A write an earlier test left on the write thread lands before the keystore is reset.
                 drainProtectedWrites()
                 FakeAndroidKeyStore.install()
+                FakeAndroidKeyStore.failLookups(false)
                 FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
                 // The PIN key goes with the PIN record, as on a device whose app data is cleared.
                 FakeAndroidKeyStore.Registry.keys.remove("AirgatePinKey")
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
+                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockFloor.") }
                 FakeAndroidKeyStore.clearGeneratedOn()
                 try {
                     base.evaluate()

@@ -198,8 +198,26 @@ class SecurityStateRepository(
      */
     fun consumeKeystoreOutage(): Boolean = ProtectedPrefsStore.consumeOperationalFailureStreak()
 
-    /** True while a Keystore failure is recorded that no audit tick has counted yet. */
-    fun isKeystoreFailurePending(): Boolean = ProtectedPrefsStore.isOperationalFailurePending()
+    /**
+     * The result of [read], or null when the Keystore failed while it ran. A
+     * decision (a wipe, a countdown, a state change) reads through this: the
+     * strict fallbacks the plain getters return during a failure are no values.
+     */
+    fun <T : Any> readNow(read: () -> T): T? = ProtectedPrefsStore.readNow(read)
+
+    /** Latches tamper again: its response could not be decided while the Keystore failed. */
+    fun keepStateTamper() = ProtectedPrefsStore.markTampered()
+
+    /**
+     * Called on every audit tick: writes again the enforcement state and the PIN
+     * count whose write was refused. Until then every repository of this process
+     * reads them as they should be stored. The repeats of one refused write do
+     * not count toward the outage response.
+     */
+    fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
+        synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
+        pinStore.storeUnstored()
+    }
 
     // --- PIN credentials & lockout ---
 
@@ -211,45 +229,58 @@ class SecurityStateRepository(
      * not merely a present one: a present-but-unreadable PIN would leave the
      * owner able to arm the device but never able to pass the disarm gates.
      */
-    fun isPinUsable(): Boolean {
-        if (!isPinSet()) return false
-        return usablePinData() != null
-    }
+    fun isPinUsable(): Boolean = readPin() is StoredPin.Usable
+
+    /** The stored PIN record when it can be verified ([StoredPin.Usable]), else null. */
+    fun usablePinData(): PinData? = (readPin() as? StoredPin.Usable)?.data
 
     /**
-     * The stored PIN record when it can be verified: readable, and for a
-     * keystore-keyed record ([PinManager.KEYED_ALGORITHM]) its keystore key
-     * still exists. A keyed record whose key is gone is unreadable, never a
-     * wrong PIN, so it cannot feed the lockout. A key that is gone also latches
-     * tamper at this read, so a PIN set again before the next audit tick
-     * cannot hide the loss; a keystore that cannot answer is recorded as an
-     * operational failure instead.
+     * The state of the stored PIN. A record is usable when it is readable and,
+     * for a keystore-keyed one ([PinManager.KEYED_ALGORITHM]), its keystore key
+     * still exists. A keyed record whose key is gone is lost, never a wrong PIN,
+     * so it cannot feed the lockout. A lost PIN latches tamper at this read, so
+     * a PIN set again before the next audit tick cannot hide the loss; a
+     * keystore that cannot answer is recorded as an operational failure instead
+     * and reads as [StoredPin.CouldNotCheck].
      */
-    fun usablePinData(): PinData? {
-        val data = getPinData() ?: return null
-        if (data.algorithm != PinManager.KEYED_ALGORITHM) return data
+    fun readPin(): StoredPin {
+        val pin = pinStore.readPin()
+        if (pin !is StoredPin.Usable || pin.data.algorithm != PinManager.KEYED_ALGORITHM) return pin
         val keyPresent = try {
             pinKeyAvailable()
         } catch (e: Exception) {
             ProtectedPrefsStore.markOperationalFailure()
-            return null
+            return StoredPin.CouldNotCheck
         }
-        if (!keyPresent) {
-            ProtectedPrefsStore.markTampered()
-            return null
-        }
-        return data
+        if (keyPresent) return pin
+        ProtectedPrefsStore.markTampered()
+        return StoredPin.Lost
     }
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
      *
+     * Replacing a stored PIN that is not lost needs the old one: without
+     * [currentPinVerified] such a save latches tamper. A lost PIN latched it
+     * when it was read.
+     *
      * @return true when the credential was durably persisted; false when the
      *   write was refused or failed, in which case the previous credential (if
      *   any) remains usable.
      */
-    fun savePin(pinHash: ByteArray, salt: ByteArray, iterations: Int, algorithm: String): Boolean =
-        synchronized(pinWriteLock) { pinStore.savePin(pinHash, salt, iterations, algorithm) }
+    fun savePin(
+        pinHash: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        algorithm: String,
+        currentPinVerified: Boolean = false
+    ): Boolean = synchronized(pinWriteLock) {
+        val unverifiedReplace = !currentPinVerified && pinStore.isPinStored() &&
+            ProtectedPrefsStore.withoutTamperLatch { readPin() } !is StoredPin.Lost
+        val saved = pinStore.savePin(pinHash, salt, iterations, algorithm)
+        if (saved && unverifiedReplace) ProtectedPrefsStore.markTampered()
+        saved
+    }
 
     /**
      * Saves the PIN record only while the stored hash is still [expectedHash]
@@ -269,29 +300,19 @@ class SecurityStateRepository(
 
     fun getPinData(): PinData? = pinStore.getPinData()
 
+    /** Runs one PIN try; every PIN is checked through this ([PinStore.tryPin]). */
+    fun tryPin(check: () -> Boolean?): PinTry = pinStore.tryPin(check)
+
     fun getPinFailedAttempts(): Int = pinStore.getPinFailedAttempts()
 
-    fun incrementPinFailedAttempts(): Int = pinStore.incrementPinFailedAttempts()
+    fun incrementPinFailedAttempts(): Int? = pinStore.incrementPinFailedAttempts()
 
     fun resetPinFailedAttempts() = pinStore.resetPinFailedAttempts()
 
-    /** Clears the failed-attempt count and any lockout: a correct or new PIN was entered. */
+    /** Clears the failed-attempt count and any lockout: a new PIN was set. */
     fun clearPinFailures() {
         resetPinFailedAttempts()
         setPinLockoutUntil(0L)
-    }
-
-    /**
-     * Counts one wrong PIN and, from [PinLockoutPolicy.MAX_ATTEMPTS] attempts on,
-     * sets a lockout deadline on the monotonic clock. Returns the attempt count
-     * and that deadline, or null when no lockout started.
-     */
-    fun recordPinFailure(): Pair<Int, Long?> {
-        val attempts = incrementPinFailedAttempts()
-        if (attempts < PinLockoutPolicy.MAX_ATTEMPTS) return attempts to null
-        val deadline = getMonotonicNow() + PinLockoutPolicy.lockoutMs(attempts)
-        setPinLockoutUntil(deadline)
-        return attempts to deadline
     }
 
     /**
@@ -308,7 +329,8 @@ class SecurityStateRepository(
      * hide.
      */
     fun checkpointClock() {
-        if (getWipeDeadline() > 0L) {
+        // A deadline that cannot be read now may be a countdown's.
+        if (readWipeDeadline() != 0L) {
             clock.persistNow()
             lockedBootCountdown?.checkpoint()
         } else {
@@ -322,6 +344,12 @@ class SecurityStateRepository(
      * `getMonotonicNow() + PinLockoutPolicy.lockoutMs(attempts)`.
      */
     fun getPinLockoutUntil(): Long = pinStore.getPinLockoutUntil()
+
+    /**
+     * Like [getPinLockoutUntil], but null while the deadline or the failed-attempt
+     * count cannot be read: no PIN attempt is accepted then.
+     */
+    fun readPinLockoutUntil(): Long? = pinStore.readPinLockoutUntil()
 
     fun setPinLockoutUntil(deadline: Long) = pinStore.setPinLockoutUntil(deadline)
 
@@ -370,6 +398,9 @@ class SecurityStateRepository(
      */
     fun getWipeDeadline(): Long = enforcementStateStore.getWipeDeadline()
 
+    /** Like [getWipeDeadline], but null when it cannot be read now. */
+    fun readWipeDeadline(): Long? = enforcementStateStore.readWipeDeadline()
+
     /** Stores [deadline] (0: none); true when it is stored. */
     fun setWipeDeadline(deadline: Long): Boolean {
         if (deadline > 0L) clock.persistNow()
@@ -383,16 +414,53 @@ class SecurityStateRepository(
      * the state here: a running countdown with a deadline is recorded with its
      * remaining time and mode, anything else clears the record. Called on every
      * change of the state or the deadline and at every watchdog start, so the
-     * record never outlives a disarm, an executed wipe or a reset. [atMostMs]
-     * is the time left known from a record of this countdown dropped just before.
+     * record never outlives a disarm, an executed wipe or a reset. While the
+     * state, the deadline or the mode cannot be read the record stays as it is.
+     * [atMostMs] is the time left known from a record of this countdown dropped
+     * just before. Under the wipe lock, so what is read here still holds when the
+     * record is written: no record follows a disarm.
      */
     fun syncLockedBootCountdown(atMostMs: Long = Long.MAX_VALUE) {
         val countdown = lockedBootCountdown ?: return
-        if (getSecurityState() != SecurityState.COUNTDOWN_WIPE || getWipeDeadline() <= 0L) {
-            countdown.clear()
-            return
+        synchronized(wipeTransitionLock) {
+            val running = readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } ?: return
+            val deadline = if (running) readWipeDeadline() ?: return else 0L
+            if (deadline <= 0L) {
+                countdown.clear()
+                return
+            }
+            val live = readNow { getCountdownLive() == true } ?: return
+            val config = readConfig() ?: return
+            countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), live, config.includeFRPData)
         }
-        countdown.record(getWipeDeadline(), minOf(getWipeRemainingMs(), atMostMs), live = getCountdownLive() == true, includeFrp = getConfig().includeFRPData)
+    }
+
+    /**
+     * Writes the device-protected record of a running countdown that has none:
+     * it could not be written, or what it holds could not be read, when the
+     * countdown started. Called on every audit tick.
+     */
+    fun recordMissingLockedBootCountdown() {
+        val countdown = lockedBootCountdown ?: return
+        synchronized(wipeTransitionLock) {
+            if (readNow { getSecurityState() } != SecurityState.COUNTDOWN_WIPE) return
+            val deadline = readWipeDeadline() ?: return
+            if (deadline > 0L && countdown.remainingOf(deadline) == null) syncLockedBootCountdown()
+        }
+    }
+
+    /** The device-protected record of the countdown [wipeDeadline], or null when it has none. */
+    fun lockedBootCountdownOf(wipeDeadline: Long): LockedBootCountdown.Pending? =
+        lockedBootCountdown?.takeIf { it.remainingOf(wipeDeadline) != null }?.pending()
+
+    /**
+     * After a disarm that was not stored: puts back the record [dropped] for it,
+     * with [remainingMs] left. That needs no protected value, so the time of a
+     * locked boot is kept when the Keystore fails from the disarm on.
+     */
+    fun restoreLockedBootCountdown(wipeDeadline: Long, remainingMs: Long, dropped: LockedBootCountdown.Pending?) {
+        if (dropped != null) lockedBootCountdown?.record(wipeDeadline, remainingMs, dropped.live, dropped.includeFrp)
+        syncLockedBootCountdown(atMostMs = remainingMs)
     }
 
     /**
@@ -401,8 +469,7 @@ class SecurityStateRepository(
      * unlock, but the device-protected record did: for the same countdown the
      * smaller time left counts.
      */
-    fun getWipeRemainingMs(): Long {
-        val deadline = getWipeDeadline()
+    fun getWipeRemainingMs(deadline: Long = getWipeDeadline()): Long {
         if (deadline <= 0L) return 0L
         val remaining = (deadline - clock.now()).coerceAtLeast(0L)
         return minOf(remaining, lockedBootCountdown?.remainingOf(deadline) ?: remaining)
@@ -424,7 +491,9 @@ class SecurityStateRepository(
         // the write that would then overwrite it.
         synchronized(wipeTransitionLock) {
             enforcementStateStore.setStreak(0)
-            val wipeDecided = isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
+            // A state that cannot be read now may be a countdown: it is kept.
+            val wipeDecided = isWipeRetryPending() ||
+                readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } != false
             if (!wipeDecided) {
                 setSecurityState(SecurityState.ARMED_COMPLIANT)
                 clearPendingAlarm()
@@ -491,10 +560,13 @@ class SecurityStateRepository(
 
     fun getConfig(): AppConfig = configStore.getConfig()
 
+    /** The stored config, or null when the Keystore cannot read it now: what a decision or an edit starts from. */
+    fun readConfig(): AppConfig? = readNow { configStore.getConfig() }
+
     /**
      * The config, or null when reading it would first store the live-armed
-     * marker. Screens read with this on the main thread and fall back to
-     * [getConfig] on the write thread.
+     * marker or the Keystore cannot read it now. Screens read with this on the
+     * main thread and fall back to [getConfig] on the write thread.
      */
     fun getConfigWithoutRepair(): AppConfig? = configStore.getConfigWithoutRepair()
 
@@ -557,14 +629,22 @@ class SecurityStateRepository(
      * PIN to verify, and every save disarms (above), so the refusal is skipped:
      * it would leave the owner armed-but-unable-to-disarm.
      *
+     * While the Keystore fails, so the PIN could not be checked or the stored
+     * config could not be read, nothing is saved: the stored config stays.
+     *
      * Returns the effective config (which may differ from the requested one).
      */
     fun saveConfig(config: AppConfig, armedPinVerified: Boolean = false): AppConfig {
-        val stored = configStore.getConfig()
-        if (!armedPinVerified && stored.isWeakenedBy(config) && isPinUsable()) return stored
+        // A config read during a Keystore failure holds fallbacks: a change
+        // cannot be judged against it, and it is not returned for a further edit.
+        val stored = readConfig() ?: return configStore.lastRead ?: getConfig()
+        val pin = readPin()
+        if (pin is StoredPin.CouldNotCheck) return stored
+        val pinUsable = pin is StoredPin.Usable
+        if (!armedPinVerified && stored.isWeakenedBy(config) && pinUsable) return stored
         val enablingNow = config.isEnabled && !stored.isEnabled
         val effective = when {
-            config.isEnabled && !isPinUsable() -> config.copy(isEnabled = false)
+            config.isEnabled && !pinUsable -> config.copy(isEnabled = false)
             enablingNow && !notificationsAllowedProvider() -> config.copy(isEnabled = false)
             enablingNow && !bluetoothConnectAllowedProvider() -> config.copy(isEnabled = false)
             enablingNow && !exactAlarmAllowedProvider() -> config.copy(isEnabled = false)
@@ -590,6 +670,16 @@ class SecurityStateRepository(
      */
     fun claimScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Boolean =
         violationTracker.claimScoringGroupPoint(violationType, windowMs)
+
+    /**
+     * Counts one threat point for the violation: claims its group's daily point and
+     * raises the streak in one write, so a refused write spends no claim. Returns
+     * the streak, unchanged when the point was already claimed or not stored.
+     */
+    fun countScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Int =
+        enforcementStateStore.incrementStreak(1) { streak ->
+            violationTracker.claimScoringGroupPoint(violationType, windowMs, with = listOf(streak))
+        }
 
     fun shouldTriggerAlarmAlert(violationType: ViolationType, maxAlerts: Int, tailMinutes: Int): Boolean =
         violationTracker.shouldTriggerAlarmAlert(violationType, maxAlerts, tailMinutes)

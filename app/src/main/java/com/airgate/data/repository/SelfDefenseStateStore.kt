@@ -70,14 +70,18 @@ internal class SelfDefenseStateStore(
     /** Failures since the last successful check: the length of the current outage. */
     fun getDhizukuOutageLength(): Int = store.protectedGetInt(KEY_DHIZUKU_OUTAGE, 0)
 
+    /** Counts one failed check; 0, storing nothing, when the counts cannot be read now. */
     fun incrementDhizukuFailures(): Int {
         synchronized(counterLock) {
-            val count = getDhizukuConsecutiveFailures() + 1
+            val (failures, outage) = ProtectedPrefsStore.readNow {
+                getDhizukuConsecutiveFailures() to getDhizukuOutageLength()
+            } ?: return 0
+            val count = failures + 1
             store.protectedPutAll(
                 listOf(
                     KEY_DHIZUKU_FAILURES to count.toString(),
                     KEY_DHIZUKU_SUCCESSES to "0",
-                    KEY_DHIZUKU_OUTAGE to (getDhizukuOutageLength() + 1).toString()
+                    KEY_DHIZUKU_OUTAGE to (outage + 1).toString()
                 )
             )
             return count
@@ -98,7 +102,8 @@ internal class SelfDefenseStateStore(
     fun recordDhizukuSuccess() {
         synchronized(counterLock) {
             if (getDhizukuConsecutiveFailures() == 0) return
-            val successes = store.protectedGetInt(KEY_DHIZUKU_SUCCESSES, 0) + 1
+            val stored = ProtectedPrefsStore.readNow { store.protectedGetInt(KEY_DHIZUKU_SUCCESSES, 0) } ?: return
+            val successes = stored + 1
             if (successes >= SUCCESSES_TO_CLEAR) {
                 clear()
             } else {

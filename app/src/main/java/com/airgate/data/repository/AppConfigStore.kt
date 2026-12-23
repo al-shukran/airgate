@@ -91,15 +91,22 @@ internal class AppConfigStore(
     @Volatile
     private var configCache: CachedConfig? = null
 
+    /** The last config read in full; a save refused during a Keystore failure returns it. */
+    @Volatile
+    var lastRead: AppConfig? = null
+        private set
+
     fun getConfig(): AppConfig = readConfig(repair = true)!!
 
     /**
      * The config, or null when reading it would first store the live-armed
      * marker (an install from before the marker, or a live save whose marker
      * write failed). That write generates a keystore key, so a caller on the
-     * main thread reads with [getConfig] on the write thread instead.
+     * main thread reads with [getConfig] on the write thread instead. Also null
+     * when the Keystore could not read it now.
      */
-    fun getConfigWithoutRepair(): AppConfig? = readConfig(repair = false)
+    fun getConfigWithoutRepair(): AppConfig? =
+        ProtectedPrefsStore.readNow { listOf(readConfig(repair = false)) }?.single()
 
     private fun readConfig(repair: Boolean): AppConfig? {
         val cached = configCache
@@ -115,7 +122,10 @@ internal class AppConfigStore(
             val config = buildConfig(repair) ?: return null
             // A config read while the Keystore failed holds fallbacks, not the
             // stored values: it is not kept, so the next read reads them again.
-            if (ProtectedPrefsStore.operationalFailures() == failures) configCache = CachedConfig(config, raw)
+            if (ProtectedPrefsStore.operationalFailures() == failures) {
+                configCache = CachedConfig(config, raw)
+                lastRead = config
+            }
             return config
         }
     }
@@ -169,9 +179,13 @@ internal class AppConfigStore(
         // Installs from before the marker, and a live save whose marker write
         // failed, gain it here. Under [markerLock], so a read of the old live
         // values cannot set it again after a save cleared it.
-        val marked = store.isLiveArmed()
-        if (storedLive && !marked && !repair) return null
-        val live = marked || (storedLive && store.recordLiveArmed(true)) || storedLive
+        // A marker that cannot be read now (null) is not set again.
+        val marked = ProtectedPrefsStore.readNow { store.isLiveArmed() }
+        if (storedLive && marked == false) {
+            if (!repair) return null
+            store.recordLiveArmed(true)
+        }
+        val live = marked == true || storedLive
         val selfTamperTierName = store.protectedGetString(KEY_SELF_TAMPER_TIER, defaultConfig.selfTamperTier.name)
         val selfTamperTier = runCatching { ResponseTier.valueOf(selfTamperTierName) }.getOrDefault(defaultConfig.selfTamperTier)
         return AppConfig(
@@ -230,6 +244,7 @@ internal class AppConfigStore(
         if (committed && buildConfig() == config) {
             if (live) store.recordLiveArmed(true)
             configCache = CachedConfig(config, rawConfig())
+            lastRead = config
         } else {
             configCache = null
         }
