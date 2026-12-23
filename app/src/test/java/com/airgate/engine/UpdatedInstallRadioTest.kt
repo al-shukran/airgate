@@ -283,18 +283,127 @@ class UpdatedInstallRadioTest {
     }
 
     @Test
-    fun `on again after a switch-off broadcast wipes at Threat Limit 1`() = forEachRadio { type ->
+    fun `on again right after an off broadcast alarms again without a point`() = forEachRadio { type ->
         start(updated = true)
         arm(paranoid)
         setOn(type, true)
         poll()
-        assertNoPointAndNoWipe()
 
         broadcast(type, on = false)
         broadcast(type, on = true)
 
-        assertTrue("$type", binder.wipeCalled)
-        assertEquals("$type", 1, repository.getStreak())
+        assertEquals("$type", listOf(type, type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `an off broadcast starts the count of off reads again`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+        setOn(type, false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE - 1)
+        broadcast(type, on = false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE - 1)
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", listOf(type, type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a restart of the NFC service alarms again without a point`() {
+        start(updated = true)
+        arm(paranoid)
+        nfc.setEnabled(true)
+        poll()
+
+        nfcBroadcast(NfcAdapter.STATE_TURNING_OFF)
+        nfcBroadcast(NfcAdapter.STATE_OFF)
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        nfcBroadcast(NfcAdapter.STATE_ON)
+
+        assertEquals(listOf(NFC, NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `90 seconds of off reads without a broadcast leave the radio exempt`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+        setOn(type, false)
+        poll(times = 9)
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `NFC that takes long to start keeps the exemption`() {
+        start(updated = true)
+        arm(paranoid)
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        poll(times = 24)
+        nfcBroadcast(NfcAdapter.STATE_ON)
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `NFC that failed to start and is on later keeps the exemption`() {
+        start(updated = true)
+        arm(paranoid)
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        nfcBroadcast(NfcAdapter.STATE_OFF)
+        poll(times = 24)
+        nfc.setEnabled(true)
+        poll()
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `an NFC start announced while paused keeps the exemption`() {
+        start(updated = true)
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        arm(paranoid)
+        poll(times = 24)
+        nfc.setEnabled(true)
+        poll()
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `NFC that has started is seen off by settled off reads`() {
+        val started = listOf<() -> Unit>(
+            { arm(paranoid); nfcBroadcast(NfcAdapter.STATE_ON) },
+            { arm(paranoid); nfc.setEnabled(true); poll() },
+            { nfcBroadcast(NfcAdapter.STATE_ON); arm(paranoid) }
+        )
+        for (isStarted in started) {
+            prefs = InMemorySharedPreferences()
+            binder = Binder()
+            start(updated = true)
+            nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+            isStarted()
+            assertNoPointAndNoWipe()
+            nfc.setEnabled(false)
+            poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+            nfc.setEnabled(true)
+            poll()
+
+            assertTrue(binder.wipeCalled)
+        }
     }
 
     @Test
@@ -332,13 +441,15 @@ class UpdatedInstallRadioTest {
         val other = if (type == NFC) HOTSPOT else NFC
         start(updated = true)
         arm(paranoid)
-        broadcast(other, on = false)
-
         setOn(type, true)
-        poll()
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
 
         assertEquals("$type", listOf(type), alarms)
         assertNoPointAndNoWipe()
+
+        setOn(other, true)
+        poll()
+        assertTrue("$other", binder.wipeCalled)
     }
 
     @Test
@@ -366,7 +477,10 @@ class UpdatedInstallRadioTest {
         start(updated = true)
         arm(paranoid)
         setOn(type, true)
-        val off = Thread { broadcast(type, on = false) }
+        val off = Thread {
+            setOn(type, false)
+            poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        }
         onReport = {
             off.start()
             off.join(500)
@@ -397,7 +511,7 @@ class UpdatedInstallRadioTest {
     fun `the alarm of a scored radio keeps its alert limit`() = forEachRadio { type ->
         start(updated = true)
         arm(live.copy(notificationsPerBreach = 1))
-        broadcast(type, on = false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
 
         repeat(3) {
             broadcast(type, on = true)

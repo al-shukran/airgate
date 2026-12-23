@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The Wi-Fi hotspot and NFC are monitored like Bluetooth: either one that is on raises an alarm and adds a Wireless threat point, also when it was already on at the start, and shows in the wireless row of Shield Status. After an update from an earlier version, NFC or a hotspot that is already on raises an alarm at every start, whatever the alert limits, and adds no point until it was seen off once. Turned on again after that, it adds a point, and at Threat Limit 1 that starts the wipe.
+- The Wi-Fi hotspot and NFC are monitored like Bluetooth: either one that is on raises an alarm and adds a Wireless threat point, also when it was already on at the start, and shows in the wireless row of Shield Status. After an update from an earlier version, NFC or a hotspot that is already on raises an alarm at every start, whatever the alert limits, and adds no point until it read as off for about two minutes in a row, so a restart of the NFC service or a slow start of it adds none. Turned on again after that, it adds a point, and at Threat Limit 1 that starts the wipe.
 
 ### Security
 
