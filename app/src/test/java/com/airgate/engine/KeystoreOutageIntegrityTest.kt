@@ -30,6 +30,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -118,7 +119,14 @@ class KeystoreOutageIntegrityTest {
         ctx = Ctx(File(System.getProperty("java.io.tmpdir"), "ag_outage_" + UUID.randomUUID()).apply { mkdirs() })
     }
 
-    private fun open() = SecurityStateRepository(prefs, crypto, elapsedRealtimeProvider = { 5_000L })
+    private var pinKeyFails = false
+
+    private fun open() = SecurityStateRepository(
+        prefs,
+        crypto,
+        pinKeyAvailable = { if (pinKeyFails) throw java.security.KeyStoreException("keystore busy") else true },
+        elapsedRealtimeProvider = { 5_000L }
+    )
 
     private fun engineFor(repo: SecurityStateRepository) =
         ThreatEngine(ctx, repo, DhizukuManager(ctx, binder), customWindowMs = 0L, alarmNotifier = Notifier(ctx), graceWipeScheduler = Sched())
@@ -126,9 +134,9 @@ class KeystoreOutageIntegrityTest {
     private fun auditFor(repo: SecurityStateRepository) =
         PostureAudit(ctx, repo, DhizukuManager(ctx, binder), engineFor(repo), expectedSignatureHash = "x")
 
-    private fun provision(config: AppConfig): SecurityStateRepository {
+    private fun provision(config: AppConfig, algorithm: String = PinManager.DEFAULT_ALGORITHM): SecurityStateRepository {
         val repo = open()
-        assertTrue(repo.savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM))
+        assertTrue(repo.savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, algorithm))
         repo.saveConfig(config, armedPinVerified = true)
         assertEquals(config, repo.getConfig())
         repo.setSecurityState(SecurityState.ARMED_COMPLIANT)
@@ -187,6 +195,7 @@ class KeystoreOutageIntegrityTest {
         val first = provision(live)
         engineFor(first).processSelfDefenseBreach("start a countdown")
         assertEquals(SecurityState.COUNTDOWN_WIPE, first.getSecurityState())
+        drainProtectedWrites()
         prefs.edit().remove("security_state").commit()
 
         crypto.down = true
@@ -195,6 +204,34 @@ class KeystoreOutageIntegrityTest {
 
         assertTrue("the deleted countdown starts the tamper response", auditFor(repo).checkTamperOnly())
         assertEquals(SecurityState.COUNTDOWN_WIPE, repo.getSecurityState())
+    }
+
+    @Test
+    fun aPinKeyThatKeepsFailing_staysArmedAndStartsTheTamperResponseOnTheThirdTick() {
+        val repo = provision(liveNoGrace, PinManager.KEYED_ALGORITHM)
+        val audit = auditFor(repo)
+        pinKeyFails = true
+        assertTrue(repo.saveConfig(liveNoGrace.copy(wipeThreshold = 1)).isEnabled)
+
+        assertFalse(audit.checkTamperOnly())
+        assertFalse(audit.checkTamperOnly())
+        assertEquals(0, binder.wipes)
+        assertTrue(audit.checkTamperOnly())
+        assertEquals(1, binder.wipes)
+    }
+
+    @Test
+    fun aPinReplacedWithoutTheOldOneAfterAKeystoreFailure_startsTheTamperResponse() {
+        val repo = provision(liveNoGrace, PinManager.KEYED_ALGORITHM)
+        val audit = auditFor(repo)
+        pinKeyFails = true
+        assertFalse(repo.isPinUsable())
+        pinKeyFails = false
+
+        assertTrue(repo.savePin(ByteArray(32) { 1 }, ByteArray(16) { 2 }, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+
+        assertTrue(audit.checkTamperOnly())
+        assertEquals(1, binder.wipes)
     }
 
     @Test

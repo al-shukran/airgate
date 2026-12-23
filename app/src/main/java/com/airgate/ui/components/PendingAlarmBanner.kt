@@ -16,25 +16,13 @@
 
 package com.airgate.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.domain.model.PendingAlarm
+import com.airgate.ui.theme.ClearAirType
 
 /**
  * The persistent, in-app alarm banner: the belt-and-suspenders surface that
@@ -48,51 +36,24 @@ fun PendingAlarmBanner(
     pendingAlarm: PendingAlarm,
     onAcknowledge: () -> Unit
 ) {
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer
+    Island(modifier = Modifier.fillMaxWidth(), style = IslandStyle.Wash) {
+        Text(
+            text = if (pendingAlarm.isCountdown)
+                "WIPE COUNTDOWN ACTIVE"
+            else
+                "SECURITY ALARM — ACTION REQUIRED",
+            style = ClearAirType.label,
+            color = MaterialTheme.colorScheme.onErrorContainer
         )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = if (pendingAlarm.isCountdown)
-                    "WIPE COUNTDOWN ACTIVE"
-                else
-                    "SECURITY ALARM — ACTION REQUIRED",
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
-            )
-            Text(
-                text = "${pendingAlarm.category} — ${pendingAlarm.description}",
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                fontSize = 13.sp,
-                lineHeight = 18.sp
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Button(
-                onClick = onAcknowledge,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text(
-                    text = if (pendingAlarm.isCountdown) "Disarm & Cancel Wipe" else "Acknowledge with Armed PIN",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
-                )
-            }
-        }
+        Text(
+            text = "${pendingAlarm.category} — ${pendingAlarm.description}",
+            style = ClearAirType.body,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        PrimaryActionButton(
+            text = if (pendingAlarm.isCountdown) "Disarm & Cancel Wipe" else "Acknowledge with Armed PIN",
+            onClick = onAcknowledge,
+            style = CapsuleStyle.Danger
+        )
     }
 }

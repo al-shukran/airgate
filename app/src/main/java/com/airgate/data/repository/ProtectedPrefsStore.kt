@@ -17,6 +17,7 @@
 package com.airgate.data.repository
 
 import android.content.SharedPreferences
+import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PrefsCrypto
 import java.security.MessageDigest
@@ -75,7 +76,9 @@ internal class CryptoUnavailableException(message: String, cause: Throwable?) : 
 internal class ProtectedPrefsStore(
     private val prefs: SharedPreferences,
     crypto: PrefsCrypto? = null,
-    private val cryptoFactory: () -> PrefsCrypto? = { runCatching { KeystoreManager() }.getOrNull() }
+    private val cryptoFactory: (KeyCreation) -> PrefsCrypto? = { creation ->
+        runCatching { KeystoreManager(creation = creation) }.getOrNull()
+    }
 ) {
     companion object {
         private const val ENC_PREFIX = "enc:"
@@ -116,6 +119,23 @@ internal class ProtectedPrefsStore(
         /** Audit ticks in a row with a crypto-provider failure before the tamper response. */
         const val OPERATIONAL_FAILURE_TICKS = 3
 
+        /** Failures met on this thread, also inside [withoutTamperLatch]; see [readNow]. */
+        private val failuresOnThread = ThreadLocal.withInitial { 0L }
+
+        /**
+         * The result of [read], or null when the crypto provider failed on this
+         * thread while it ran. A failed read is no value: what [read] returned
+         * holds fallbacks then, so it is not stored, cached or decided on.
+         */
+        fun <T : Any> readNow(read: () -> T): T? {
+            val before = failuresOnThread.get()
+            val value = read()
+            return value.takeIf { failuresOnThread.get() == before }
+        }
+
+        /** How often [replaceLostKeys] ran: a store drops the keys it cached before. */
+        private val keyReplacements = java.util.concurrent.atomic.AtomicInteger(0)
+
         private val operationalFailureSeen = java.util.concurrent.atomic.AtomicBoolean(false)
         private val operationalFailureTicks = java.util.concurrent.atomic.AtomicInteger(0)
         private val operationalFailureCount = java.util.concurrent.atomic.AtomicLong(0)
@@ -124,12 +144,14 @@ internal class ProtectedPrefsStore(
          * Records that the crypto provider (the Android Keystore) failed. Such a
          * failure says nothing about the stored bytes, so it does not latch tamper
          * at once; [consumeOperationalFailureStreak] escalates one that persists.
-         * Quiet inside [withoutTamperLatch], like [markTampered].
+         * Quiet inside [withoutTamperLatch], like [markTampered]; inside
+         * [withoutOutageCount] it is recorded but does not count for the audit.
          */
         fun markOperationalFailure() {
+            failuresOnThread.set(failuresOnThread.get()!! + 1)
             if (quietFailures.get() == true) return
-            operationalFailureSeen.set(true)
             operationalFailureCount.incrementAndGet()
+            if (uncountedFailures.get() != true) operationalFailureSeen.set(true)
         }
 
         /**
@@ -164,13 +186,26 @@ internal class ProtectedPrefsStore(
          * a failed move is retried later, and a keystore or disk failure during
          * an upgrade must not start the tamper response.
          */
-        fun <T> withoutTamperLatch(block: () -> T): T {
-            val previous = quietFailures.get()
-            quietFailures.set(true)
+        fun <T> withoutTamperLatch(block: () -> T): T = raising(quietFailures, block)
+
+        private val uncountedFailures = ThreadLocal<Boolean>()
+
+        /**
+         * Runs [block] without counting the failures it meets on this thread
+         * toward [consumeOperationalFailureStreak]; tamper still latches and
+         * [readNow] still sees them. For work whose repeats say nothing about how
+         * long the Keystore fails: the PIN tries of the owner, and writes tried
+         * again at every audit tick. The audit's own reads count a real outage.
+         */
+        fun <T> withoutOutageCount(block: () -> T): T = raising(uncountedFailures, block)
+
+        private fun <T> raising(flag: ThreadLocal<Boolean>, block: () -> T): T {
+            val previous = flag.get()
+            flag.set(true)
             try {
                 return block()
             } finally {
-                quietFailures.set(previous)
+                flag.set(previous)
             }
         }
     }
@@ -183,19 +218,44 @@ internal class ProtectedPrefsStore(
     // not: the next access re-tries, so a transient keystore outage cannot
     // permanently freeze protected writes for the rest of the process.
     @Volatile
-    private var fallbackCrypto: PrefsCrypto? = null
+    private var fallbackCrypto: CachedCrypto? = null
+
+    private class CachedCrypto(val crypto: PrefsCrypto, val replacements: Int)
 
     private val keystore: PrefsCrypto?
         get() = injectedCrypto ?: fallbackCryptoOrCreate()
 
     private fun fallbackCryptoOrCreate(): PrefsCrypto? {
-        fallbackCrypto?.let { return it }
+        cachedFallback()?.let { return it }
         synchronized(this) {
-            fallbackCrypto?.let { return it }
-            val created = cryptoFactory()
-            if (created != null) fallbackCrypto = created
+            cachedFallback()?.let { return it }
+            val replacements = keyReplacements.get()
+            // With protected values stored the keys exist: one that is not found
+            // was not read, or is lost, and is not created over.
+            val created = cryptoFactory(if (holdsProtectedValues()) KeyCreation.NEVER else KeyCreation.MISSING)
+            if (created != null) fallbackCrypto = CachedCrypto(created, replacements)
             return created
         }
+    }
+
+    private fun cachedFallback(): PrefsCrypto? =
+        fallbackCrypto?.takeIf { it.replacements == keyReplacements.get() }?.crypto
+
+    /** True when the file holds a protected value, or cannot be read. */
+    private fun holdsProtectedValues(): Boolean = runCatching {
+        prefs.all.values.any { it is String && it.startsWith(ENC_PREFIX) }
+    }.getOrDefault(true)
+
+    /**
+     * Creates the keys again that are gone or damaged, so protected values can be
+     * stored again; the values kept under them then fail verification. Only for a
+     * Keystore failure that lasted ([consumeOperationalFailureStreak]). A Keystore
+     * that cannot create, read and use a spare key keeps its keys.
+     */
+    fun replaceLostKeys() {
+        if (injectedCrypto != null) return
+        cryptoFactory(KeyCreation.REPLACE)
+        keyReplacements.incrementAndGet()
     }
 
     /** Set once the outside-the-file marker is known to exist; it is never removed. */
@@ -278,11 +338,17 @@ internal class ProtectedPrefsStore(
      * latches tamper, a crypto-provider failure is recorded as operational.
      */
     private fun verified(key: String, stored: String): String? = try {
-        tryUnprotect(key, stored) ?: run {
-            markTampered()
-            null
-        }
+        unprotectOrThrow(key, stored)
     } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /**
+     * [stored] verified and decrypted, or null (tamper is latched) when it fails
+     * verification. Throws [CryptoUnavailableException] when the Keystore failed.
+     */
+    fun unprotectOrThrow(key: String, stored: String): String? = tryUnprotect(key, stored) ?: run {
+        markTampered()
         null
     }
 
@@ -306,15 +372,25 @@ internal class ProtectedPrefsStore(
      * damaged" and does not keep a fail-closed value it read during an outage.
      */
     fun readProtectedValue(key: String): String? {
-        val stored = readStoredString(key) ?: run {
-            // A readable manifest that lists the key means it was deleted. An
-            // unreadable one already latched tamper, unless the Keystore failed.
-            if (isRecorded(key)) markTampered()
-            return null
-        }
-        return tryUnprotect(key, stored) ?: run {
-            markTampered()
-            null
+        val stored = readStoredString(key) ?: storedIfRecorded(key) ?: return null
+        return unprotectOrThrow(key, stored)
+    }
+
+    /**
+     * For a [key] just read as absent: null when the manifest does not list it,
+     * and when it was deleted (tamper is latched). A write can store the value
+     * between the two reads, so a listed key is looked up again under
+     * [manifestLock], which every write holds: only one still listed and still
+     * absent was deleted. An unreadable manifest already latched tamper, or
+     * throws when the Keystore failed.
+     */
+    private fun storedIfRecorded(key: String): String? {
+        if (readManifestOrThrow()?.contains(key) != true) return null
+        return synchronized(manifestLock) {
+            readStoredString(key) ?: run {
+                if (readManifestOrThrow()?.contains(key) == true) markTampered()
+                null
+            }
         }
     }
 
@@ -431,13 +507,7 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    fun protectedGetString(key: String, default: String): String {
-        val stored = readStoredString(key) ?: run {
-            if (isRecorded(key)) markTampered()
-            return default
-        }
-        return unprotectString(key, stored, default)
-    }
+    fun protectedGetString(key: String, default: String): String = readProtectedValueOrNull(key) ?: default
 
     fun protectedPutInt(key: String, value: Int): Boolean = protectedPutString(key, value.toString())
 
@@ -508,6 +578,16 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * Like [wasWritten], but throws [CryptoUnavailableException] when the Keystore
+     * failed, also when only the marker that tells a deleted file from a fresh
+     * install could not be read.
+     */
+    fun wasWrittenOrThrow(key: String): Boolean {
+        val manifest = readManifestOrThrow() ?: return true
+        return key in manifest
+    }
+
+    /**
      * The decoded manifest: empty before the first protected write, null when it
      * should exist but is missing or unreadable (tamper is latched, unless the
      * crypto provider failed: then the failure is recorded as operational).
@@ -521,16 +601,20 @@ internal class ProtectedPrefsStore(
     /**
      * Like [readManifest], but throws [CryptoUnavailableException] when the
      * Keystore failed, so a write never rebuilds or rewrites a manifest it could
-     * not read.
+     * not read. Also when only the marker could not be read: a missing manifest
+     * can then be a deleted one.
      */
     private fun readManifestOrThrow(): Set<String>? {
-        val raw = readStoredString(KEY_MANIFEST)
-        if (raw == null) {
-            if (isAnchored()) {
+        val raw = readStoredString(KEY_MANIFEST) ?: run {
+            val anchored = readNow { isAnchored() }
+                ?: throw CryptoUnavailableException("the state marker could not be read", null)
+            if (!anchored) return emptySet()
+            // The first write stores the manifest before it sets the marker, so a
+            // manifest written since the read above is found now.
+            readStoredString(KEY_MANIFEST) ?: run {
                 markTampered()
                 return null
             }
-            return emptySet()
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
         val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
@@ -556,8 +640,8 @@ internal class ProtectedPrefsStore(
         changes: MutableMap<String, String?>
     ): Boolean {
         val absent = readStoredString(KEY_MANIFEST) == null
-        val firstManifest = absent && !isAnchored()
         val current = readManifestOrThrow()
+        val firstManifest = absent && current != null
         if (!absent && current != null && current.containsAll(keys)) return false
         val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
         val blob = protectString(KEY_MANIFEST, encodeManifest(updated))
@@ -596,11 +680,12 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             checkGeneration()
             if (readStoredString(KEY_MANIFEST) != null) {
-                if (!isAnchored() && prefs.edit().commit()) anchor()
+                if (readNow { isAnchored() } == false && prefs.edit().commit()) anchor()
                 return
             }
             val present = presentProtectedKeys()
-            if (present.isEmpty() || isAnchored()) return
+            // A marker that cannot be read now may exist: the manifest is not rebuilt.
+            if (present.isEmpty() || readNow { isAnchored() } != false) return
             val blob = try {
                 protectString(KEY_MANIFEST, encodeManifest(present))
             } catch (e: IllegalStateException) {
@@ -633,8 +718,10 @@ internal class ProtectedPrefsStore(
      * recorded, or one whose protected values differ from those sealed with the
      * generation, is an older or mixed copy of the file: the tamper flag is
      * latched. A good file that is ahead has its generation recorded now, so the
-     * previous copy cannot be put back. Installs from before the generation have
-     * neither record and are not judged.
+     * previous copy cannot be put back, but only once it is on disk: after a
+     * refused write only this process sees it ahead, and a restart finds the file
+     * from before. Installs from before the generation have neither record and are
+     * not judged.
      */
     private fun checkGeneration() {
         generationUnchecked = true
@@ -657,7 +744,7 @@ internal class ProtectedPrefsStore(
         val inFile = record?.first
         if (inFile == null || inFile < (outside ?: 0L) || record.second != digestOf(protectedValues())) {
             markTampered()
-        } else if (inFile > (outside ?: 0L)) {
+        } else if (inFile > (outside ?: 0L) && prefs.edit().commit()) {
             recordGeneration(inFile)
         }
     }
@@ -722,22 +809,35 @@ internal class ProtectedPrefsStore(
 
     /**
      * The live-armed marker held outside the preferences file
-     * ([PrefsCrypto.isLiveArmed]); false when no keystore can be reached.
+     * ([PrefsCrypto.isLiveArmed]). A failed read, or no keystore, reads as false
+     * and is recorded as operational, so [readNow] tells it from a missing marker
+     * and no config is kept from it.
      */
-    fun isLiveArmed(): Boolean = runCatching { keystore?.isLiveArmed() == true }.getOrDefault(false)
+    fun isLiveArmed(): Boolean = markerOrFalse { it.isLiveArmed() }
+
+    private fun markerOrFalse(read: (PrefsCrypto) -> Boolean): Boolean = try {
+        read(checkNotNull(keystore) { "no crypto available" })
+    } catch (e: Exception) {
+        markOperationalFailure()
+        false
+    }
 
     /** Sets or clears the live-armed marker; returns false when that failed. */
     fun recordLiveArmed(live: Boolean): Boolean = runCatching { keystore?.recordLiveArmed(live) != null }.getOrDefault(false)
 
-    /** The countdown deadline held outside the file ([PrefsCrypto.wipeDeadline]). */
-    fun wipeDeadline(): Long? = runCatching { keystore?.wipeDeadline() }.getOrNull()
+    /**
+     * The countdown deadline held outside the file ([PrefsCrypto.wipeDeadline]),
+     * null when none; a failure, recorded as operational, when it could not be read.
+     */
+    fun wipeDeadline(): Result<Long?> =
+        runCatching { checkNotNull(keystore) { "no crypto available" }.wipeDeadline() }.onFailure { markOperationalFailure() }
 
     /** Records or (0) removes that deadline; returns false when that failed. */
     fun recordWipeDeadline(deadline: Long): Boolean =
         runCatching { keystore?.recordWipeDeadline(deadline) != null }.getOrDefault(false)
 
-    /** The clock floor held outside the file ([PrefsCrypto.clockFloor]); null when none or unreadable. */
-    fun clockFloor(): Long? = runCatching { keystore?.clockFloor() }.getOrNull()
+    /** The clock floor held outside the file ([PrefsCrypto.clockFloor]), null when none; a failure when it could not be read. */
+    fun clockFloor(): Result<Long?> = runCatching { checkNotNull(keystore) { "no crypto available" }.clockFloor() }
 
     /** Raises that floor; returns false when that failed. */
     fun recordClockFloor(floor: Long): Boolean =
@@ -751,7 +851,7 @@ internal class ProtectedPrefsStore(
 
     private fun isAnchored(): Boolean {
         if (anchorSeen) return true
-        val anchored = runCatching { keystore?.isStateAnchored() == true }.getOrDefault(false)
+        val anchored = markerOrFalse { it.isStateAnchored() }
         if (anchored) anchorSeen = true
         return anchored
     }

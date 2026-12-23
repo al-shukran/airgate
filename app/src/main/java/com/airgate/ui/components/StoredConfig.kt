@@ -24,17 +24,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
+import kotlinx.coroutines.delay
+
+private const val READ_RETRY_MS = 1_000L
+
+/** Reads the stored config on the write thread, again every second while the Keystore cannot read it. */
+suspend fun awaitStoredConfig(repository: SecurityStateRepository): AppConfig {
+    while (true) {
+        SecurityStateRepository.write { repository.readConfig() }?.let { return it }
+        delay(READ_RETRY_MS)
+    }
+}
 
 /**
  * The stored config for a screen. Read on the main thread when that read
  * stores nothing; a read that must first store the live-armed marker runs on
- * the write thread instead, and this is null until it arrives.
+ * the write thread instead, and this is null until it arrives. A screen that
+ * only shows the config gets the strict fallbacks while the Keystore cannot read
+ * it; one that saves changes made to it ([forEditing]) waits for the stored
+ * values, so no fallback is ever saved as a setting.
  */
 @Composable
-fun rememberStoredConfig(repository: SecurityStateRepository): AppConfig? {
+fun rememberStoredConfig(repository: SecurityStateRepository, forEditing: Boolean = false): AppConfig? {
     var config by remember(repository) { mutableStateOf(repository.getConfigWithoutRepair()) }
     if (config == null) {
-        LaunchedEffect(repository) { config = SecurityStateRepository.write { repository.getConfig() } }
+        LaunchedEffect(repository) {
+            config = if (forEditing) awaitStoredConfig(repository) else SecurityStateRepository.write { repository.getConfig() }
+        }
     }
     return config
 }

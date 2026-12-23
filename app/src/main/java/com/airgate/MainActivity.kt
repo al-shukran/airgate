@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -62,8 +63,8 @@ class MainActivity : ComponentActivity() {
     // Hoisted to class scope so the lifecycle observer and the
     // recomposition layer share the same single source of truth.
     private val currentScreen = mutableStateOf(Screen.AUTH_PIN)
-    // Appearance preference: off by default, so the app renders with its brand
-    // #0055EA accent. Toggled from Settings; the theme recomposes immediately.
+    // Appearance preference: off by default, so the app renders in the Clear Air
+    // colors. Toggled from Settings; the theme recomposes immediately.
     private val useSystemColors = mutableStateOf(false)
     private lateinit var themePrefs: ThemePrefsStore
     // Which Guide tab to open next (0 = Protection Vectors, 1 = Violations).
@@ -144,7 +145,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { innerPadding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        // The tab bar's height is consumed, so a screen pads only for what
+                        // of the keyboard reaches above the bar.
+                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
                             // System back gesture handler
                             BackHandler(enabled = currentScreen.value != Screen.DASHBOARD && currentScreen.value != Screen.AUTH_PIN && securityState != SecurityState.WIPING) {
                                 when (currentScreen.value) {

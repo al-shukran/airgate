@@ -1,0 +1,184 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */package com.airgate.data.repository
+
+import com.airgate.data.crypto.PinManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.testutil.FailingReadsCrypto
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.ui.components.AuthPinSubmitDecision
+import com.airgate.ui.components.decideAuthPinSubmit
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * A Keystore that fails while the PIN is read leaves the PIN unchecked: it is
+ * not a lost PIN, unlocks nothing and changes no stored setting.
+ */
+class PinCheckOnKeystoreErrorTest {
+
+    private val prefs = InMemorySharedPreferences()
+    private val crypto = FailingReadsCrypto()
+    private var pinKeyFails = false
+
+    private val live = AppConfig(isEnabled = true, dryRunMode = false)
+
+    @Before
+    @After
+    fun clearLatches() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+    }
+
+    private fun open() = SecurityStateRepository(
+        prefs,
+        crypto,
+        pinKeyAvailable = { if (pinKeyFails) throw java.security.KeyStoreException("keystore busy") else true },
+        elapsedRealtimeProvider = { 5_000L }
+    )
+
+    private fun savePin(repository: SecurityStateRepository, fill: Byte = 1) = repository.savePin(
+        ByteArray(32) { fill }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM
+    )
+
+    private fun armed(): SecurityStateRepository = open().also {
+        assertTrue(savePin(it))
+        assertEquals(live, it.saveConfig(live))
+        assertEquals(live, it.getConfig())
+    }
+
+    private fun submit(repository: SecurityStateRepository) =
+        decideAuthPinSubmit(repository, { _, _, _, _, _ -> true }, "246810")
+
+    private fun assertNotChecked(repository: SecurityStateRepository) {
+        assertEquals(AuthPinSubmitDecision.CheckFailed, submit(repository))
+        assertFalse(repository.isPinUsable())
+        assertFalse("a Keystore failure is no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a failed key lookup leaves the PIN unchecked`() {
+        val repository = armed()
+        pinKeyFails = true
+        assertNotChecked(repository)
+
+        pinKeyFails = false
+        assertEquals(AuthPinSubmitDecision.Unlock, submit(repository))
+    }
+
+    @Test
+    fun `a record whose MAC cannot be computed leaves the PIN unchecked`() {
+        val repository = armed()
+        crypto.failMacFor += "pin_record"
+        assertNotChecked(repository)
+
+        crypto.failMacFor.clear()
+        assertEquals(AuthPinSubmitDecision.Unlock, submit(repository))
+    }
+
+    @Test
+    fun `a record that cannot be decrypted leaves the PIN unchecked`() {
+        val repository = armed()
+        crypto.failDecryptFor += "pin_record"
+        assertNotChecked(repository)
+    }
+
+    @Test
+    fun `a record of an earlier version that cannot be read leaves the PIN unchecked`() {
+        val store = ProtectedPrefsStore(prefs, crypto)
+        prefs.edit()
+            .putString("pin_hash", store.protectString("pin_hash", "AQID"))
+            .putString("pin_salt", store.protectString("pin_salt", "BAUG"))
+            .commit()
+        val repository = open()
+        assertEquals(AuthPinSubmitDecision.Unlock, submit(repository))
+
+        crypto.failMacFor += "pin_salt"
+        assertNotChecked(repository)
+    }
+
+    @Test
+    fun `a missing record with an unreadable manifest leaves the PIN unchecked`() {
+        armed()
+        prefs.edit().remove("pin_record").commit()
+        val repository = open()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        crypto.failMacFor += "protected_key_manifest"
+        // A new instance holds no decoded manifest.
+        assertNotChecked(open().also { ProtectedPrefsStore.consumeProcessTamperFlag() })
+
+        crypto.failMacFor.clear()
+        assertEquals("a deleted record is lost", AuthPinSubmitDecision.PinUnreadable, submit(repository))
+    }
+
+    @Test
+    fun `an empty file is no first run while the marker cannot be read`() {
+        armed()
+        prefs.edit().clear().commit()
+        crypto.failMarkers = true
+        val repository = open()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        assertNotChecked(repository)
+    }
+
+    @Test
+    fun `a stricter save while the PIN cannot be checked keeps the stored config`() {
+        val repository = armed()
+        pinKeyFails = true
+
+        assertEquals(live, repository.saveConfig(live.copy(wipeThreshold = 1)))
+        assertEquals(live, open().getConfig())
+    }
+
+    @Test
+    fun `a weaker save while the PIN record cannot be read keeps the stored config`() {
+        val repository = armed()
+        crypto.failMacFor += "pin_record"
+
+        assertEquals(live, repository.saveConfig(live.copy(isEnabled = false)))
+        assertEquals(live, repository.saveConfig(live.copy(dryRunMode = true)))
+        crypto.failMacFor.clear()
+        assertEquals(live, open().getConfig())
+    }
+
+    @Test
+    fun `a save while the stored config cannot be read keeps it`() {
+        armed()
+        val repository = open()
+        crypto.failDecryptFor += "config_dry_run_mode"
+        crypto.failMarkers = true
+
+        repository.saveConfig(live.copy(dryRunMode = true))
+
+        crypto.failDecryptFor.clear()
+        crypto.failMarkers = false
+        assertEquals(live, open().getConfig())
+    }
+
+    @Test
+    fun `a PIN replaced without the old one latches tamper`() {
+        val repository = armed()
+        assertFalse("the first PIN is no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+
+        assertTrue(savePin(repository, fill = 2))
+
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+}

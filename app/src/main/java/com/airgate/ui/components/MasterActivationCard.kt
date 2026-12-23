@@ -20,17 +20,8 @@ import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,13 +29,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
+import com.airgate.ui.theme.ClearAirType
 
 /** Master Activation card: the protection on/off switch on the dashboard. */
 @Composable
@@ -61,79 +51,57 @@ fun MasterActivationCard(
     onVerifiedConfigChange: (AppConfig) -> Unit
 ) {
     val latestConfig by rememberUpdatedState(config)
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+    SettingsCard(title = "PROTECTION", modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SectionLabel("PROTECTION")
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (config.isEnabled) "Protection Active" else "Protection Paused",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (config.isEnabled) "Your airgapped phone is monitored." else "Tap the switch to enable background security watchdogs.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.isEnabled,
-                    onCheckedChange = { isChecked ->
-                        // Refuse to arm until an Armed PIN is configured and readable,
-                        // the app can post notifications, Bluetooth state can be read,
-                        // AND exact-alarm access is granted — without these the owner
-                        // could never disarm, could never see the wipe countdown, the
-                        // monitor would be blind to a live Bluetooth radio, or the
-                        // precise wipe deadline could never fire on time.
-                        if (isChecked && (!pinUsable || !notificationsGranted || !bluetoothConnectGranted || !exactAlarmGranted)) {
-                            onEnableBlocked()
-                            return@Switch
-                        }
-                        // Pausing lifts Airgate's own blocks and stops enforcement,
-                        // so it needs the Armed PIN: the caller runs [confirm]
-                        // only after the PIN is verified.
-                        if (!isChecked) {
-                            onPauseRequested {
-                                // The config as it is once the PIN is verified.
-                                onVerifiedConfigChange(latestConfig.copy(isEnabled = false))
-                                SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
-                            }
-                            return@Switch
-                        }
-                        onConfigChange(config.copy(isEnabled = true))
-                        // The service always runs; flipping this only changes
-                        // enforcement. Re-start it to re-arm the safety-net
-                        // alarm (schedule() no-ops while disabled) once the saved
-                        // config says the watchdog is armed.
-                        SecurityStateRepository.afterWrites { WatchdogService.startService(context) }
-                    },
-                    modifier = Modifier.testTag("master_activation_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                    )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (config.isEnabled) "Protection Active" else "Protection Paused",
+                    style = ClearAirType.titleL,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (config.isEnabled) "Your airgapped phone is monitored." else "Tap the switch to enable background security watchdogs.",
+                    style = ClearAirType.small,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            ClearAirSwitch(
+                checked = config.isEnabled,
+                onCheckedChange = { isChecked ->
+                    // Refuse to arm until an Armed PIN is configured and readable,
+                    // the app can post notifications, Bluetooth state can be read,
+                    // AND exact-alarm access is granted — without these the owner
+                    // could never disarm, could never see the wipe countdown, the
+                    // monitor would be blind to a live Bluetooth radio, or the
+                    // precise wipe deadline could never fire on time.
+                    if (isChecked && (!pinUsable || !notificationsGranted || !bluetoothConnectGranted || !exactAlarmGranted)) {
+                        onEnableBlocked()
+                        return@ClearAirSwitch
+                    }
+                    // Pausing lifts Airgate's own blocks and stops enforcement,
+                    // so it needs the Armed PIN: the caller runs [confirm]
+                    // only after the PIN is verified.
+                    if (!isChecked) {
+                        onPauseRequested {
+                            // The config as it is once the PIN is verified.
+                            onVerifiedConfigChange(latestConfig.copy(isEnabled = false))
+                            SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
+                        }
+                        return@ClearAirSwitch
+                    }
+                    onConfigChange(config.copy(isEnabled = true))
+                    // The service always runs; flipping this only changes
+                    // enforcement. Re-start it to re-arm the safety-net
+                    // alarm (schedule() no-ops while disabled) once the saved
+                    // config says the watchdog is armed.
+                    SecurityStateRepository.afterWrites { WatchdogService.startService(context) }
+                },
+                modifier = Modifier.testTag("master_activation_switch")
+            )
         }
     }
 }

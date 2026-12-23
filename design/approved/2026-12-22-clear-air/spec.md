@@ -11,6 +11,24 @@ Frames: `png/<day|night>-<id>.png`, 412 x 915 dp at scale 1.75 (`*-big.png`: 360
 - Every string and state label comes from the current code, not from the frames (see "Frames with older wording").
 - Both OFL fonts, Archivo and JetBrains Mono, are bundled in the APK.
 
+## Decisions: design gaps (2026-12-22)
+
+- Decision (2026-12-22): a status colour says what is verified. Confirmed = vault on vaultWash. Problem, unknown included = rose on roseWash. Neutral (paused, checking, zero, not exempt) = ink2 on raised. Warning (points below the threshold) = sparkText on sparkWash. Every status keeps its word.
+- Decision (2026-12-22): Home Shield Status pills take their tone from the layer's `isOk`, never from the word: true = confirmed, false = problem. The placeholder shown before the first check ("Unknown") is a problem, as `isOk` is false.
+- Decision (2026-12-22): Guide pills: "Active" confirmed; "Paused" neutral; "Checking…" neutral; a shield layer's word takes the Home tone from its `isOk`; a layer with no status ("Unknown") is a problem. The layer count pill is neutral while "Checking…" and at "0 Layers Active", confirmed from 1.
+- Decision (2026-12-22): dial pill: "PAUSED" is neutral. "ALARM ACTIVE", "COUNTDOWN WIPE" and "WIPING" are problem at any score. "ARMED COMPLIANT" follows the score mapping. Dial digit and meter follow the score mapping in every state, paused included.
+- Decision (2026-12-22): Security Activity pill: "Paused" neutral; "All Clear" confirmed; "At Risk" follows the score mapping (warning below the threshold, problem at it), as frame `activity` draws. The "At Risk = rose" word list applies to Shield Status rows.
+- Decision (2026-12-22): every `ColorScheme` slot is set from a token, per the table "Colour slots"; none keeps a Material baseline value. `surfaceTint` equals `surface` (never `Color.Transparent`, which composites as black).
+- Decision (2026-12-22): with "Use System Colors" on, `ink3` = the dynamic scheme's `outline`, `spark` = its `tertiary`, `scrim` = its `scrim`, and `surfaceTint` = its `surface`.
+- Decision (2026-12-22): dialog dim: the dialog window's dim amount is 0.28 in day and 0.45 in night. `AlertDialog` does not read `ColorScheme.scrim`; these values give the frames' dimmed paper within 2 levels per channel. The `scrim` slot holds the token colour without alpha.
+- Decision (2026-12-22): dialog scroll: the body text, the PIN field and its error or lockout line scroll together; title and actions stay fixed. A new error or lockout line is scrolled into view.
+- Decision (2026-12-22): dialog fade: a 16 dp gradient from transparent to the dialog container colour at the bottom edge of the scroll region, drawn only while that edge cuts the body text and content remains below. It is never drawn over the PIN field, the error line or the lockout line. A dialog that fits has no fade, also where its frame draws one.
+- Decision (2026-12-22): dialog confirm capsules are primary, as the frames draw, except "Yes, Go Live" and "Reset Defaults" (danger). "Acknowledge" and "Disarm" in the Capsule danger list are the alarm banner and alarm screen capsules, not the dialog buttons.
+- Decision (2026-12-22): permission buttons are quiet small capsules whether the permission is granted or missing; the pill carries the state.
+- Decision (2026-12-22): the Switch stays the only click target of its row. "Whole row is toggleable" does not apply; the Switch keeps a 48 dp touch target.
+- Decision (2026-12-23): the disabled Capsule label is `ink2` and the off Switch border and knob are `edge`, not the `ink3` of the Components table, which reaches only 2.99:1 on raised by day.
+- Decision (2026-12-23): while an alarm is pending (`getPendingAlarm() != null`) the Home dial pill and the Security Activity pill are rose, at any score and while paused; their words, the dial digit, the meter and the bar do not change.
+
 ## Frames with older wording
 
 Day and night alike. Where a frame and the code differ, build the code.
@@ -27,7 +45,7 @@ Not drawn, because the code added them later:
 - Security Activity with protection off and below the threshold: pill "Paused", sentence "No threat points are recorded. Protection is paused." (`activity-empty` and `activity-inactive` show the protection-on wording).
 - A disarm that could not be saved: "The wipe was not cancelled: the disarm could not be saved. Enter your Armed PIN again." as a Home snackbar, and as a Toast on the alarm screen (system-drawn).
 
-The wipe actions card is titled "Simulated Destructive Actions" in live mode too: that is current code copy, which the redesign does not change.
+The wipe actions card is titled "Simulated Destructive Actions" in a dry run and "Destructive Actions" for a live wipe.
 
 ## Screens (code to frame ids)
 | Screen | Code | Frame ids |
@@ -77,6 +95,59 @@ Status mapping (replaces secondary / tertiary / error of Theme.kt): 0 points = v
 
 Compose mapping: replace `LightColorScheme`/`DarkColorScheme` with a Clear Air palette: background=paper, surface=island, surfaceVariant=raised, onSurface=ink, onSurfaceVariant=ink2, outline=edge, outlineVariant=hairline, primary=primary, onPrimary=onPrimary, error=rose, errorContainer=roseWash, onError=onRose, tertiary=sparkText, tertiaryContainer=sparkWash, secondary=vault, secondaryContainer=vaultWash. "Use System Colors" keeps today's `dynamic*ColorScheme` branch.
 
+### Colour slots
+
+| ColorScheme slot | token | day | night |
+|---|---|---|---|
+| primary | primary | #2B2530 | #FBF6EC |
+| onPrimary | onPrimary | #FBF6EC | #2B2530 |
+| primaryContainer | raised | #F2ECE0 | #2A262E |
+| onPrimaryContainer | ink | #2B2530 | #F5EFE4 |
+| inversePrimary | onPrimary | #FBF6EC | #2B2530 |
+| secondary | vault | #2A56A8 | #8DBBFF |
+| onSecondary | onRose | #FFFDF8 | #2B2530 |
+| secondaryContainer | vaultWash | #E6EAF2 | #232B3B |
+| onSecondaryContainer | vault | #2A56A8 | #8DBBFF |
+| tertiary | sparkText | #94500C | #F2A14A |
+| onTertiary | onRose | #FFFDF8 | #2B2530 |
+| tertiaryContainer | sparkWash | #FAE8D2 | #382A1F |
+| onTertiaryContainer | sparkText | #94500C | #F2A14A |
+| background | paper | #FBF6EC | #151317 |
+| onBackground | ink | #2B2530 | #F5EFE4 |
+| surface | island | #FFFDF8 | #1F1C22 |
+| onSurface | ink | #2B2530 | #F5EFE4 |
+| surfaceVariant | raised | #F2ECE0 | #2A262E |
+| onSurfaceVariant | ink2 | #665E6B | #ABA3AE |
+| surfaceTint | island | #FFFDF8 | #1F1C22 |
+| inverseSurface | primary | #2B2530 | #FBF6EC |
+| inverseOnSurface | onPrimary | #FBF6EC | #2B2530 |
+| error | rose | #B3261E | #FF8A80 |
+| onError | onRose | #FFFDF8 | #2B2530 |
+| errorContainer | roseWash | #F8E1DE | #3A1F22 |
+| onErrorContainer | rose | #B3261E | #FF8A80 |
+| outline | edge | #8B838F | #8A828D |
+| outlineVariant | hairline | #E6DDCC | #36313B |
+| scrim | scrim | #2B2530 | #050406 |
+| surfaceBright | island | #FFFDF8 | #1F1C22 |
+| surfaceDim | raised | #F2ECE0 | #2A262E |
+| surfaceContainer | paper | #FBF6EC | #151317 |
+| surfaceContainerHigh | island | #FFFDF8 | #1F1C22 |
+| surfaceContainerHighest | raised | #F2ECE0 | #2A262E |
+| surfaceContainerLow | island | #FFFDF8 | #1F1C22 |
+| surfaceContainerLowest | island | #FFFDF8 | #1F1C22 |
+| primaryFixed | raised | #F2ECE0 | #2A262E |
+| primaryFixedDim | raised | #F2ECE0 | #2A262E |
+| onPrimaryFixed | ink | #2B2530 | #F5EFE4 |
+| onPrimaryFixedVariant | ink2 | #665E6B | #ABA3AE |
+| secondaryFixed | vaultWash | #E6EAF2 | #232B3B |
+| secondaryFixedDim | vaultWash | #E6EAF2 | #232B3B |
+| onSecondaryFixed | vault | #2A56A8 | #8DBBFF |
+| onSecondaryFixedVariant | vault | #2A56A8 | #8DBBFF |
+| tertiaryFixed | sparkWash | #FAE8D2 | #382A1F |
+| tertiaryFixedDim | sparkWash | #FAE8D2 | #382A1F |
+| onTertiaryFixed | sparkText | #94500C | #F2A14A |
+| onTertiaryFixedVariant | sparkText | #94500C | #F2A14A |
+
 ## Type
 | Role | Family | Weight | sp (size/line) | Tracking |
 |---|---|---|---|---|
@@ -112,6 +183,7 @@ Spacing 4, 8, 12, 16, 20 (screen gutter), 24, 32. Radius: island 24, dialog 28, 
 | Pill | 4 x 10 padding, label style, wash fill; text words are never dropped (colour is not the only signal). |
 | Note | raised or wash fill, 16 radius, 20 dp glyph + body text. |
 | Tab bar | paper fill, 1 dp hairline top, four tabs (Home, Activity, Settings, Guide), active = ink label (700) + 6 dp spark diamond above the icon; icons Clear Air outline 1.75 stroke. On the lock screens the tabs are disabled (45 % opacity), as today. |
+| Snackbar | fill = `inverseSurface` (day #2B2530, night #FBF6EC), text = `inverseOnSurface` in small (13/18), radius 16, padding 16 x 14, 12 dp from the screen sides and above the tab bar, flat (no shadow), one or two lines, no action, no dismiss icon, Material minimum height and Short duration kept. Same look for every message. |
 
 ## Icons
 

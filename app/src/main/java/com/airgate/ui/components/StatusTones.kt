@@ -14,8 +14,11 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-package com.airgate.receiver
+package com.airgate.ui.components
 
-import android.app.admin.DeviceAdminReceiver
-
-class DeviceAdminReceiver : DeviceAdminReceiver()
+/** The tone of a status that follows the score: confirmed at zero, a warning below the threshold. */
+internal fun scoreTone(score: Int, threshold: Int): PillTone = when {
+    score >= threshold -> PillTone.Problem
+    score > 0 -> PillTone.Warning
+    else -> PillTone.Confirmed
+}

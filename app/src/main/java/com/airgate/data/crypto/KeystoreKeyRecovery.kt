@@ -19,38 +19,53 @@ package com.airgate.data.crypto
 import java.security.UnrecoverableKeyException
 import javax.crypto.SecretKey
 
+/** What may be done about a key that is missing or cannot be read. */
+enum class KeyCreation {
+    /** Nothing: stored values depend on the key, so it exists or was lost. */
+    NEVER,
+
+    /** A missing key is created: nothing stored depends on it. */
+    MISSING,
+
+    /** A missing or damaged key is created again: the failure lasted, and the tamper response starts. */
+    REPLACE
+}
+
 /**
- * Fetches-or-recovers a keystore key for an alias: an absent alias is generated,
- * and an alias whose key material cannot be recovered (corrupted / permanently
- * invalidated) is deleted and regenerated so protected persistence keeps
- * working. Values encrypted under the lost key can no longer be verified and
- * fail closed at the store layer, forcing the owner to re-provision.
+ * Reads the keystore key of an alias and creates it only as [KeyCreation] allows.
  *
- * Recovery is triggered only by [UnrecoverableKeyException] — the documented
- * "key cannot be recovered" signal from KeyStore.getEntry. Deleting a healthy
- * key on a transient keystore blip would make every previously-encrypted value
- * unreadable and force a full re-provision, so unrelated failures are allowed
- * to propagate instead of being misread as corruption.
+ * The platform answers a lookup that failed like one that found nothing, or with
+ * the [UnrecoverableKeyException] a damaged key gives. One failure therefore says
+ * nothing about the key: it is thrown, and no key is created or deleted. For
+ * [KeyCreation.REPLACE], [isListed] throws unless the keystore just proved that it
+ * works ([aliasesOnceProven]), and the key is read again after that. Values
+ * protected with a replaced key can no longer be verified and fail closed at the
+ * store layer.
  *
- * Pure and JVM-testable: the keystore operations are injected as lambdas, so
- * every recovery branch runs without the Android Keystore.
+ * Pure and JVM-testable: the keystore operations are injected as lambdas.
  */
 internal class KeystoreKeyRecovery(
-    private val containsAlias: (String) -> Boolean,
-    private val readSecretKey: (String) -> SecretKey,
+    private val isListed: (String) -> Boolean,
+    private val readSecretKey: (String) -> SecretKey?,
     private val deleteAlias: (String) -> Unit,
     private val generateKey: (String) -> Unit
 ) {
-    fun ensureKey(alias: String): SecretKey {
-        if (!containsAlias(alias)) {
-            generateKey(alias)
-        }
-        return try {
-            readSecretKey(alias)
+    fun ensureKey(alias: String, creation: KeyCreation): SecretKey {
+        val listed = isListed(alias)
+        try {
+            readSecretKey(alias)?.let { return it }
         } catch (e: UnrecoverableKeyException) {
+            // Listed by a keystore that works, so the key itself is damaged.
+            if (creation != KeyCreation.REPLACE || !listed) throw e
             deleteAlias(alias)
-            generateKey(alias)
-            readSecretKey(alias)
+            return create(alias)
         }
+        if (listed || creation == KeyCreation.NEVER) throw UnrecoverableKeyException("the key $alias could not be read")
+        return create(alias)
+    }
+
+    private fun create(alias: String): SecretKey {
+        generateKey(alias)
+        return readSecretKey(alias) ?: throw UnrecoverableKeyException("the new key $alias could not be read")
     }
 }

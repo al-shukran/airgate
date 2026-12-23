@@ -24,6 +24,7 @@ import com.airgate.dhizuku.DhizukuBinderWrapper
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.engine.ThreatEngine
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -52,7 +53,7 @@ class DeviceOwnerOutageAlarmTest {
     }
 
     private class MockSharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any>()
+        private val map = ConcurrentHashMap<String, Any>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? = map[key] as? String ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues

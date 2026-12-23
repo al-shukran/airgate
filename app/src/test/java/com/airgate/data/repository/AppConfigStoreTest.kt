@@ -20,6 +20,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.ResponseTier
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,7 +36,7 @@ import org.junit.Test
 class AppConfigStoreTest {
 
     private class MockSharedPreferences(private val commitSucceeds: Boolean = true) : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
@@ -246,8 +247,9 @@ class AppConfigStoreTest {
     @Test
     fun `saveConfig does not cache when keystore is unavailable`() {
         // A standalone store with no crypto: every write is refused, so the cache
-        // must remain empty and getConfig() must rebuild from disk (returning
-        // defaults when nothing is persisted).
+        // must remain empty and getConfig() must rebuild from disk. Without a
+        // keystore it is unknown whether values were stored: each limit reads as
+        // the strictest one, not as the default of a fresh install.
         val noCryptoStore = ProtectedPrefsStore(prefs, cryptoFactory = { null })
         val failingConfigStore = AppConfigStore(prefs, noCryptoStore)
 
@@ -256,7 +258,7 @@ class AppConfigStoreTest {
         val config = failingConfigStore.getConfig()
         assertEquals(
             "a failed save must not cache the requested config",
-            AppConfig().wipeThreshold,
+            AppConfig.aggressivePreset().wipeThreshold,
             config.wipeThreshold
         )
     }

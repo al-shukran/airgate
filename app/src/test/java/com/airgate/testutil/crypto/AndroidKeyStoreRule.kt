@@ -16,6 +16,7 @@
 
 package com.airgate.testutil.crypto
 
+import com.airgate.data.crypto.KeystoreManager
 import com.airgate.testutil.drainProtectedWrites
 import org.junit.rules.TestRule
 import org.junit.runner.Description
@@ -40,12 +41,18 @@ class AndroidKeyStoreRule : TestRule {
                 // A write an earlier test left on the write thread lands before the keystore is reset.
                 drainProtectedWrites()
                 FakeAndroidKeyStore.install()
+                FakeAndroidKeyStore.failLookups(false)
+                FakeAndroidKeyStore.failKeyUse(false)
+                FakeAndroidKeyStore.Registry.damaged.clear()
                 FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
                 // The PIN key goes with the PIN record, as on a device whose app data is cleared.
                 FakeAndroidKeyStore.Registry.keys.remove("AirgatePinKey")
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
                 FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
+                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockFloor.") }
+                // The app's own keys exist before any screen runs.
+                KeystoreManager()
                 FakeAndroidKeyStore.clearGeneratedOn()
                 try {
                     base.evaluate()

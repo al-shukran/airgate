@@ -31,7 +31,7 @@ Thanks for your interest. Airgate is a personal, security-critical tool: it is a
 | `make build` | debug APK assembles |
 | `make android-test` | instrumented tests on a device or the `s4_dev` emulator |
 
-`make verify` runs `unit`, `lint`, and `build` in sequence. CI mirrors them: the `checks` job (unit + lint + build, plus `tools/check-supply-chain.sh`) and the `instrumented` job (emulator) run on every pull request and every push to `master`, and the `CI passed` job fails unless both succeeded. `CI passed` is the check a pull request needs before it merges. CodeQL (`.github/workflows/codeql.yml`) scans the Kotlin code with a real debug build, the workflows and the Python tools every night.
+`make verify` runs `unit`, `lint`, and `build` in sequence. CI mirrors them: the `checks` job (unit + lint + build, plus `tools/check-supply-chain.sh`) and the `instrumented` job (emulator) run on every pull request and every push to `master`, and the `CI passed` job fails unless both succeeded. `CI passed` is the check a pull request needs before it merges. CodeQL (`.github/workflows/codeql.yml`) scans the Kotlin code with a real debug build, the workflows and the Python tools on every push to `master` and every night.
 
 ## Release build
 

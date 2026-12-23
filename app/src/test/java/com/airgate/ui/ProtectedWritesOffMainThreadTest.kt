@@ -142,7 +142,8 @@ class ProtectedWritesOffMainThreadTest {
 
         composeRule.onNode(hasSetTextAction()).performTextReplacement("000000")
         composeRule.onNodeWithText("Verify").performClick()
-        composeRule.waitUntil(15_000) { repository.getPinFailedAttempts() == 1 }
+        awaitWrongPinShown()
+        assertEquals(1, repository.getPinFailedAttempts())
         composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
         composeRule.onNodeWithText("Verify").performClick()
         composeRule.waitUntil(15_000) { verified.value }
@@ -161,7 +162,8 @@ class ProtectedWritesOffMainThreadTest {
 
         composeRule.onNode(hasSetTextAction()).performTextReplacement("000000")
         composeRule.onNodeWithText("Unlock").performScrollTo().performClick()
-        composeRule.waitUntil(15_000) { repository.getPinFailedAttempts() == 1 }
+        awaitWrongPinShown()
+        assertEquals(1, repository.getPinFailedAttempts())
         composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
         composeRule.onNodeWithText("Unlock").performScrollTo().performClick()
         composeRule.waitUntil(15_000) { authenticated.value }
@@ -280,7 +282,8 @@ class ProtectedWritesOffMainThreadTest {
         composeRule.onNode(hasText("Armed PIN")).performTextReplacement(PIN)
         FakeAndroidKeyStore.clearGeneratedOn()
         composeRule.onNodeWithText("Replace").performClick()
-        composeRule.waitUntil(15_000) {
+        // Four 600k-round derivations, several seconds each on a loaded machine.
+        composeRule.waitUntil(60_000) {
             composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
@@ -339,6 +342,11 @@ class ProtectedWritesOffMainThreadTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertNotNull("the watchdog must start once the config write has landed", shadowApp.peekNextStartedService())
         assertTrue(repository.getConfig().isEnabled)
+    }
+
+    /** The try is counted before the PIN is checked: only the shown result ends it. */
+    private fun awaitWrongPinShown() = composeRule.waitUntil(15_000) {
+        composeRule.onAllNodesWithText("Incorrect PIN", substring = true).fetchSemanticsNodes().isNotEmpty()
     }
 
     private fun assertWritesOffMainThread() {

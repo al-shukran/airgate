@@ -18,21 +18,20 @@ package com.airgate.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,22 +39,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.R
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.StoredPin
 import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.ErrorText
 import com.airgate.ui.components.HeroIconBadge
 import com.airgate.ui.components.InfoIconRow
+import com.airgate.ui.components.PIN_NOT_COUNTED_MESSAGE
+import com.airgate.ui.components.PinField
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.decideAuthPinSubmit
 import com.airgate.ui.components.upgradePinRecord
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,27 +68,36 @@ fun AuthPinScreen(
     repository: SecurityStateRepository,
     onAuthenticated: () -> Unit
 ) {
-    val isSetupMode = !repository.isPinSet()
+    // "Try again" raises this to read the PIN once more.
+    var pinReads by remember { mutableIntStateOf(0) }
+    val storedPin = pinReads.let { repository.readPin() }
+    // Null while the failed attempts or the lockout cannot be read: no PIN is accepted then.
+    val storedLockout = remember(pinReads) { repository.readPinLockoutUntil() }
+    val isSetupMode = storedPin is StoredPin.NotSet
     val activity = androidx.activity.compose.LocalActivity.current
     // Re-provision mode: the owner is setting a fresh PIN because the stored
     // material is missing or unreadable. Overrides first-time-setup detection so
     // an owner whose PIN data cannot be read is not permanently locked out.
     var reProvisionMode by remember { mutableStateOf(false) }
     val inSetupMode = isSetupMode || reProvisionMode
-    val pinUnreadable = !inSetupMode && !repository.isPinUsable()
+    val pinUnreadable = !inSetupMode && storedPin is StoredPin.Lost
+    // The keystore failed: the PIN may be fine, so it is never set again from here.
+    val pinCheckFailed = !inSetupMode && !pinUnreadable &&
+        (storedPin is StoredPin.CouldNotCheck || storedLockout == null)
     var pinText by remember { mutableStateOf("") }
     var confirmPinText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(repository.getMonotonicNow()) }
-    var lockoutUntil by remember { mutableLongStateOf(repository.getPinLockoutUntil()) }
+    var lockoutUntil by remember { mutableLongStateOf(storedLockout ?: 0L) }
     var isSubmitting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val remainingLockedMs = (lockoutUntil - now).coerceAtLeast(0L)
     // The lockout throttles guesses against a readable PIN. It never applies in
     // setup/re-provision (there is no credential to guess yet) and never against
-    // unreadable material (a storage fault is not a wrong guess).
-    val isLocked = remainingLockedMs > 0 && !inSetupMode && !pinUnreadable
+    // unreadable material (a storage fault is not a wrong guess). While the PIN
+    // cannot be checked the button only reads it again, so no guess is possible.
+    val isLocked = remainingLockedMs > 0 && !inSetupMode && !pinUnreadable && !pinCheckFailed
 
     LaunchedEffect(isLocked) {
         while (lockoutUntil > repository.getMonotonicNow()) {
@@ -102,12 +113,15 @@ fun AuthPinScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                // The scroll region ends at the keyboard, so the button can be brought above it.
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
                 .padding(horizontal = 24.dp, vertical = 32.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically)
         ) {
             HeroIconBadge(
-                icon = Icons.Filled.Lock,
+                icon = ImageVector.vectorResource(R.drawable.ic_lock),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
 
@@ -117,8 +131,7 @@ fun AuthPinScreen(
             ) {
                 Text(
                     text = if (inSetupMode) "Create Armed PIN" else "Enter Armed PIN",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = ClearAirType.display,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -130,10 +143,9 @@ fun AuthPinScreen(
                     } else {
                         "Unlock Airgate with your Armed PIN."
                     },
-                    fontSize = 13.sp,
+                    style = ClearAirType.body,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    lineHeight = 18.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -142,39 +154,35 @@ fun AuthPinScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                OutlinedTextField(
+                PinField(
                     value = pinText,
                     onValueChange = { input ->
                         pinText = input.filter { it.isDigit() }
                         errorMessage = ""
                     },
-                    label = { Text(if (inSetupMode) "New PIN (6+ digits)" else "Enter PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
+                    label = if (inSetupMode) "New PIN (6+ digits)" else "Enter PIN",
                     isError = errorMessage.isNotEmpty() || isLocked || pinUnreadable,
-                    readOnly = isLocked || pinUnreadable,
-                    modifier = Modifier.fillMaxWidth()
+                    readOnly = isLocked || pinUnreadable
                 )
 
                 if (inSetupMode) {
-                    OutlinedTextField(
+                    PinField(
                         value = confirmPinText,
                         onValueChange = { input ->
                             confirmPinText = input.filter { it.isDigit() }
                             errorMessage = ""
                         },
-                        label = { Text("Confirm PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        isError = errorMessage.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
+                        label = "Confirm PIN",
+                        isError = errorMessage.isNotEmpty()
                     )
                 }
 
                 if (errorMessage.isNotEmpty()) {
                     ErrorText(errorMessage)
+                }
+
+                if (pinCheckFailed && errorMessage.isEmpty()) {
+                    ErrorText("The PIN could not be checked. Try again.")
                 }
 
                 if (pinUnreadable) {
@@ -190,12 +198,7 @@ fun AuthPinScreen(
                 }
 
                 if (isLocked) {
-                    Text(
-                        text = "Too many failed attempts. PIN locked for $remainingSeconds s.",
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    ErrorText("Too many failed attempts. PIN locked for $remainingSeconds s.")
                 }
             }
 
@@ -210,6 +213,7 @@ fun AuthPinScreen(
                     isLocked -> "Locked ($remainingSeconds s)"
                     inSetupMode -> "Set PIN & Continue"
                     pinUnreadable -> "Re-provision PIN"
+                    pinCheckFailed -> "Try again"
                     else -> "Unlock"
                 },
                 onClick = {
@@ -226,7 +230,7 @@ fun AuthPinScreen(
                             isSubmitting = true
                             scope.launch {
                                 val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-                                val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt) }.getOrNull() }
+                                val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt, repository::releasePinKey) }.getOrNull() }
                                 // Re-derive the hash from the typed PIN and confirm it matches
                                 // before anything is persisted: never commit a credential that
                                 // cannot verify the PIN it is meant to represent.
@@ -268,13 +272,25 @@ fun AuthPinScreen(
                         }
                     } else if (pinUnreadable) {
                         reProvisionMode = true
+                    } else if (pinCheckFailed) {
+                        errorMessage = ""
+                        repository.readPinLockoutUntil()?.let { lockoutUntil = it }
+                        now = repository.getMonotonicNow()
+                        pinReads++
                     } else {
                         if (isSubmitting) return@PrimaryActionButton
+                        // The lockout as stored now; one that cannot be read is refused by the gate below.
+                        repository.readPinLockoutUntil()?.let { until ->
+                            lockoutUntil = until
+                            now = repository.getMonotonicNow()
+                            if (until > now) return@PrimaryActionButton
+                        }
                         val pinToVerify = pinText
                         isSubmitting = true
                         scope.launch {
-                            // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
-                            val outcome = withContext(Dispatchers.Default) {
+                            // PBKDF2 (600k rounds) takes about a second; never block the UI
+                            // thread. On the thread that writes: the try is counted first.
+                            val outcome = SecurityStateRepository.write {
                                 decideAuthPinSubmit(repository, pinManager::checkPin, pinToVerify) {
                                     upgradePinRecord(repository, pinManager, pinToVerify, it)
                                 }
@@ -293,17 +309,15 @@ fun AuthPinScreen(
                                     errorMessage = ""
                                 }
                                 is AuthPinSubmitDecision.IncorrectPin -> {
-                                    val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
-                                    if (deadline != null) lockoutUntil = deadline
-                                    errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                                    outcome.lockedUntil?.let { lockoutUntil = it }
+                                    errorMessage = "Incorrect PIN. Attempt ${outcome.attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
                                 }
+                                is AuthPinSubmitDecision.Locked -> lockoutUntil = outcome.until
+                                is AuthPinSubmitDecision.NotCounted -> errorMessage = PIN_NOT_COUNTED_MESSAGE
                                 is AuthPinSubmitDecision.CheckFailed -> {
                                     errorMessage = "The PIN could not be checked. Try again."
                                 }
-                                is AuthPinSubmitDecision.Unlock -> {
-                                    SecurityStateRepository.write { repository.clearPinFailures() }
-                                    onAuthenticated()
-                                }
+                                is AuthPinSubmitDecision.Unlock -> onAuthenticated()
                             }
                             isSubmitting = false
                         }

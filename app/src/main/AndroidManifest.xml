@@ -21,6 +21,7 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -46,6 +47,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -71,19 +73,19 @@
                 android:value="continuous device security posture monitoring and breach response" />
         </service>
 
-        <receiver
-            android:name=".receiver.DeviceAdminReceiver"
-            android:permission="android.permission.BIND_DEVICE_ADMIN"
-            android:exported="true">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
+        <!-- Direct-boot aware: saves the progress of a running wipe countdown before the
+             first unlock after a restart. -->
+        <service
+            android:name=".service.LockedCountdownService"
+            android:directBootAware="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keeps the progress of a running security countdown until the first unlock after a restart" />
+        </service>
 
-        <!-- Direct-boot aware, with GraceWipeReceiver only: they run a wipe countdown
+        <!-- Direct-boot aware, with GraceWipeReceiver: they run a wipe countdown
              before the first unlock after a restart, from device-protected storage. -->
         <receiver
             android:name=".receiver.BootReceiver"

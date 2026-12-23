@@ -18,28 +18,16 @@ package com.airgate.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,22 +37,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.R
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.ui.components.BackNavigationTopAppBar
 import com.airgate.ui.components.ErrorText
 import com.airgate.ui.components.HeroIconBadge
 import com.airgate.ui.components.InfoIconRow
+import com.airgate.ui.components.PinField
 import com.airgate.ui.components.PinGateDecision
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.resolvePinGate
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,14 +72,14 @@ fun PinManagementScreen(
     val scope = rememberCoroutineScope()
     var verifyingCurrentPin by remember { mutableStateOf(false) }
 
-    fun saveNewPin() {
+    fun saveNewPin(currentPinVerified: Boolean) {
         // PBKDF2 (600k rounds) takes about a second; never block the UI thread.
         val newPin = newPinText
         val pinManager = PinManager()
         isSubmitting = true
         scope.launch {
             val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-            val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt) }.getOrNull() }
+            val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt, repository::releasePinKey) }.getOrNull() }
             // Re-derive the hash from the typed PIN and confirm it matches
             // before anything is persisted: never commit a credential that
             // cannot verify the PIN it is meant to represent.
@@ -108,7 +97,8 @@ fun PinManagementScreen(
                     hash,
                     salt,
                     PinManager.CURRENT_ITERATIONS,
-                    PinManager.KEYED_ALGORITHM
+                    PinManager.KEYED_ALGORITHM,
+                    currentPinVerified
                 )
             }
 
@@ -134,7 +124,7 @@ fun PinManagementScreen(
             onDismiss = { verifyingCurrentPin = false },
             onVerified = {
                 verifyingCurrentPin = false
-                saveNewPin()
+                saveNewPin(currentPinVerified = true)
             }
         )
     }
@@ -144,8 +134,7 @@ fun PinManagementScreen(
         topBar = {
             BackNavigationTopAppBar(
                 title = "Change PIN",
-                onBack = onBack,
-                titleFontSize = 18.sp
+                onBack = onBack
             )
         }
     ) { innerPadding ->
@@ -153,12 +142,14 @@ fun PinManagementScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                // The scroll region ends at the keyboard, so the button can be brought above it.
+                .imePadding()
                 .padding(horizontal = 24.dp, vertical = 32.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically)
         ) {
             HeroIconBadge(
-                icon = Icons.Filled.LockReset,
+                icon = ImageVector.vectorResource(R.drawable.ic_lockreset),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
 
@@ -168,8 +159,7 @@ fun PinManagementScreen(
             ) {
                 Text(
                     text = "Change Armed PIN",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                    style = ClearAirType.display,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -177,10 +167,9 @@ fun PinManagementScreen(
 
                 Text(
                     text = "Replace the PIN used to protect app entry, alarm disarm, streak clearing, and setting edits.",
-                    fontSize = 13.sp,
+                    style = ClearAirType.body,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    lineHeight = 18.sp,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -189,34 +178,26 @@ fun PinManagementScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                OutlinedTextField(
+                PinField(
                     value = newPinText,
                     onValueChange = { input ->
                         newPinText = input.filter { it.isDigit() }
                         errorMessage = ""
                         successMessage = ""
                     },
-                    label = { Text("New PIN (6+ digits)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    isError = errorMessage.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth()
+                    label = "New PIN (6+ digits)",
+                    isError = errorMessage.isNotEmpty()
                 )
 
-                OutlinedTextField(
+                PinField(
                     value = confirmPinText,
                     onValueChange = { input ->
                         confirmPinText = input.filter { it.isDigit() }
                         errorMessage = ""
                         successMessage = ""
                     },
-                    label = { Text("Confirm New PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    isError = errorMessage.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Confirm New PIN",
+                    isError = errorMessage.isNotEmpty()
                 )
 
                 if (errorMessage.isNotEmpty()) {
@@ -229,30 +210,13 @@ fun PinManagementScreen(
             )
 
             if (successMessage.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = successMessage,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+                InfoIconRow(
+                    text = successMessage,
+                    icon = ImageVector.vectorResource(R.drawable.ic_check),
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    textStyle = ClearAirType.label
+                )
             }
 
             PrimaryActionButton(
@@ -269,7 +233,7 @@ fun PinManagementScreen(
                         // Replacing a PIN needs the current one, so an unlocked
                         // screen cannot be used to take over every PIN gate.
                         if (resolvePinGate(repository) is PinGateDecision.NoPinConfigured) {
-                            saveNewPin()
+                            saveNewPin(currentPinVerified = false)
                         } else {
                             verifyingCurrentPin = true
                         }

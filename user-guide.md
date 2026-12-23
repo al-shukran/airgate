@@ -29,7 +29,7 @@ Why you'd want this: the Armed PIN is the single key to the app. It guards:
 
 How it is stored: the PIN is never kept in plaintext. It is first keyed with a secret key that stays inside this phone's Android Keystore, then run through PBKDF2-HMAC-SHA256 (600,000 rounds) with a random salt, and only that scrambled value is stored. A copy of the stored data cannot be guessed away from this phone: every guess needs the phone's keystore. A PIN set with an earlier version (120,000 rounds, no keystore key) keeps working and is moved to the new form the next time you enter it correctly.
 
-After 5 wrong attempts the PIN locks out with an **exponential backoff** — 30 s, then 60 s, then 120 s, and so on, up to a maximum of 24 hours. Think of a door that freezes shut a little longer after every failed guess: slow enough that an attacker cannot hammer through it, but harmless if you simply mistyped.
+After 5 wrong attempts the PIN locks out with an **exponential backoff** — 30 s, then 60 s, then 120 s, and so on, up to a maximum of 24 hours. Think of a door that freezes shut a little longer after every failed guess: slow enough that an attacker cannot hammer through it, but harmless if you simply mistyped. If the phone cannot save the count of wrong attempts, Airgate checks no PIN at all, not even the right one, and says so on the screen; try again until it can.
 
 <img src="art/screens/mockups/pin-lock-light.png" alt="Armed PIN lock screen" width="340" style="border: 1px solid #aaaaaa; border-radius: 8px;" />
 
@@ -100,7 +100,7 @@ Settings is a long screen of cards, each owning one concern. Walk through them t
 
 ### Required permissions
 
-The phone cannot function without these, so the card turns red until every grant is made:
+The phone cannot function without these, so until every grant is made the card shows a red border, a red section label and a red warning line:
 
 - **Dhizuku Access** — enables policy enforcement and the wipe via the Device Owner. Tap "Authorize Dhizuku" and confirm in the Dhizuku app.
 - **Display over other apps** — the alarm must be able to show over the lock screen. Tap "Allow Overlay".
@@ -132,7 +132,7 @@ These sliders tune how trigger-happy the app is. Defaults are shown in parenthes
 - **Threat Limit** (3) — the wipe threshold, 1–10 points. Lower = the phone wipes sooner. You'd lower it in high-risk situations; raise it if the phone lives in a low-risk environment and you want tolerance for false alarms.
 - **Alarms Per Breach** (3, 2–10) — how many repeated warning notifications a single breach may fire before the app stops nagging.
 - **Notification Tail Gap** (12 h, 12 h–7 d) — how long a breach "episode" lasts for re-alarming. After this window, the same condition counts as a new episode and can alert again. You'd widen it if a long-running breach should keep alerting you (for example while you are asleep), or narrow it to avoid noise.
-- **Pre-Wipe Grace Window** (60 s, 0–3600 s) — if greater than zero, reaching the threshold starts a **countdown** instead of wiping instantly, giving you a chance to disarm. The countdown runs as an exact alarm, so it is only armed while the **Exact alarms** access is granted; if that access is ever unavailable, the path fails closed to an immediate wipe. You'd use a grace window if you want a last-moment escape for false positives, at the cost of giving a genuinely compromised phone extra time. Time while the phone is powered off does not count toward the countdown, and up to about 10 seconds before each power-off is lost as well (see "Design limits" in `SECURITY.md`).
+- **Pre-Wipe Grace Window** (60 s, 0–3600 s) — if greater than zero, reaching the threshold starts a **countdown** instead of wiping instantly, giving you a chance to disarm. The countdown runs as an exact alarm, so it is only armed while the **Exact alarms** access is granted; if that access is ever unavailable, the path fails closed to an immediate wipe. You'd use a grace window if you want a last-moment escape for false positives, at the cost of giving a genuinely compromised phone extra time. Time while the phone is powered off does not count toward the countdown, and up to about 10 seconds before each power-off is lost as well, whether or not the phone was unlocked (see "Design limits" in `SECURITY.md`).
 - **Safety Net Check Cadence** (15 min, 1–60 min) — how often the AlarmManager-driven background audit re-checks radio states and restrictions. Lower = faster detection but more battery; higher = battery savings but a longer blind window.
 - **Clock Skew Tolerance** (5 min, 1–60 min) — how much the system clock may move before a "system clock changed" violation fires. You'd raise it if your device's clock drifts.
 

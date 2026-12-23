@@ -122,7 +122,8 @@ class PendingAlarmBannerFlowTest {
 
         composeRule.waitUntil(timeoutMillis = 15_000) {
             repository.getPendingAlarm() == null &&
-                repository.getSecurityState() == SecurityState.ARMED_COMPLIANT
+                repository.getSecurityState() == SecurityState.ARMED_COMPLIANT &&
+                composeRule.onAllNodesWithText("WIPE COUNTDOWN ACTIVE").fetchSemanticsNodes().isEmpty()
         }
         composeRule.onNodeWithText("WIPE COUNTDOWN ACTIVE").assertDoesNotExist()
     }

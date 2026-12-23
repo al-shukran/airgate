@@ -32,29 +32,36 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.R
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
+import com.airgate.ui.components.CapsuleStyle
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.theme.AirgateTheme
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.launch
 
 class AlarmActivity : ComponentActivity() {
@@ -68,8 +75,8 @@ class AlarmActivity : ComponentActivity() {
     private var breachCategory by mutableStateOf("SECURITY BREACH")
     private var breachDescription by mutableStateOf("Unauthorized activity detected")
     private var isCountdown by mutableStateOf(false)
-    // The PIN was verified and the disarm is queued: an activity recreated before
-    // it closes (rotation) must not ring again.
+    // The PIN was verified and the disarm is queued: an activity recreated before it closes
+    // (rotation) closes only once the disarm is stored.
     private var disarmVerified = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,6 +91,8 @@ class AlarmActivity : ComponentActivity() {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
+        // System bar icons that follow the theme, so they are readable on the screen background.
+        enableEdgeToEdge()
 
         repository = SecurityStateRepository(applicationContext)
         dhizukuManager = DhizukuManager(applicationContext)
@@ -94,14 +103,27 @@ class AlarmActivity : ComponentActivity() {
             finish()
             return
         }
-        if (savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true) {
+        disarmVerified = savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true
+        if (disarmVerified && isDisarmStored()) {
             finish()
             return
         }
 
         showAlarm(intent)
+        // The countdown intent names no breach: a recreated alarm keeps the one it showed. The saved
+        // breach is never older than this intent (after process death it is the first one again), and
+        // a newer breach arrives through onNewIntent.
+        savedInstanceState?.getString(STATE_BREACH_CATEGORY)?.let { breachCategory = it }
+        savedInstanceState?.getString(STATE_BREACH_DESCRIPTION)?.let { breachDescription = it }
 
         startAlarmAudioAndVibration()
+        // The disarm queued before the recreation may not have landed yet: decide again once it has.
+        if (disarmVerified) {
+            SecurityStateRepository.afterWrites {
+                if (isDestroyed) return@afterWrites
+                if (isDisarmStored()) closeAlarm() else showDisarmNotSaved()
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -117,10 +139,13 @@ class AlarmActivity : ComponentActivity() {
             LaunchedEffect(securityState) {
                 if (securityState == SecurityState.WIPING) finish()
             }
+            // A countdown runs even when its launch never reached this alarm, or when the alarm
+            // was recreated while a queued disarm showed the armed state for a moment.
+            val countdownShown = isCountdown || securityState == SecurityState.COUNTDOWN_WIPE
             AirgateTheme {
                 if (showPinDialog) {
                     // A refused wipe waiting to run again is a pending wipe too.
-                    val cancelsWipe = isCountdown || repository.isWipeRetryPending()
+                    val cancelsWipe = countdownShown || repository.isWipeRetryPending()
                     PinVerifyDialog(
                         repository = repository,
                         // Only a countdown alarm has a scheduled wipe; a plain alarm's
@@ -144,17 +169,14 @@ class AlarmActivity : ComponentActivity() {
                                 threatEngine.cancelPendingWipe()
                             }
                             scope.launch {
-                                if (disarmed.await()) {
-                                    stopAlarmAudioAndVibration()
-                                    finish()
-                                } else {
+                                if (!disarmed.await()) {
                                     // The disarm was not stored: the countdown runs on.
+                                    showDisarmNotSaved()
+                                } else if (!isDisarmStored()) {
+                                    // A countdown or a breach that followed the disarm keeps the alarm.
                                     disarmVerified = false
-                                    Toast.makeText(
-                                        this@AlarmActivity,
-                                        ThreatEngine.CANCEL_NOT_SAVED_MESSAGE,
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                } else {
+                                    closeAlarm()
                                 }
                             }
                         }
@@ -163,7 +185,7 @@ class AlarmActivity : ComponentActivity() {
                 AlarmScreen(
                     breachCategory = breachCategory,
                     breachDescription = breachDescription,
-                    isCountdown = isCountdown,
+                    isCountdown = countdownShown,
                     onDismissAlarm = {
                         showPinDialog = true
                     }
@@ -176,10 +198,44 @@ class AlarmActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_DISARM_VERIFIED, disarmVerified)
+        outState.putString(STATE_BREACH_CATEGORY, breachCategory)
+        outState.putString(STATE_BREACH_DESCRIPTION, breachDescription)
     }
 
     private companion object {
+        const val NOT_DISMISSED_MESSAGE = "The alarm was not dismissed. Enter your Armed PIN again."
         const val STATE_DISARM_VERIFIED = "disarm_verified"
+        const val STATE_BREACH_CATEGORY = "breach_category"
+        const val STATE_BREACH_DESCRIPTION = "breach_description"
+    }
+
+    /**
+     * Armed and compliant, no refused wipe waiting to run again and no pending alarm, all read without
+     * a Keystore failure: a failed read can look like nothing pending. Under the wipe lock: a disarm
+     * that cannot be stored shows the disarmed state before it puts the countdown back.
+     */
+    private fun isDisarmStored(): Boolean = synchronized(SecurityStateRepository.wipeTransitionLock) {
+        val failures = ProtectedPrefsStore.operationalFailures()
+        repository.getSecurityState() == SecurityState.ARMED_COMPLIANT &&
+            !repository.isWipeRetryPending() &&
+            repository.getPendingAlarm() == null &&
+            ProtectedPrefsStore.operationalFailures() == failures
+    }
+
+    private fun closeAlarm() {
+        stopAlarmAudioAndVibration()
+        finish()
+    }
+
+    private fun showDisarmNotSaved() {
+        disarmVerified = false
+        // Only a countdown or a refused wipe leaves a wipe that "was not cancelled". While the
+        // stored state cannot be read, what the alarm was launched as stands in.
+        val wipePending = repository.readNow {
+            repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE || repository.isWipeRetryPending()
+        } ?: isCountdown
+        val message = if (wipePending) ThreatEngine.CANCEL_NOT_SAVED_MESSAGE else NOT_DISMISSED_MESSAGE
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     /**
@@ -266,53 +322,58 @@ fun AlarmScreen(
     isCountdown: Boolean,
     onDismissAlarm: () -> Unit
 ) {
-    val accent = MaterialTheme.colorScheme.error
+    val scheme = MaterialTheme.colorScheme
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 28.dp, vertical = 48.dp)
+            .background(scheme.background)
+            .safeDrawingPadding()
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Centred while it fits; a long text or a large font scrolls it, and the capsule
+        // below keeps its full size.
         Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.weight(1f))
-
             Box(
                 modifier = Modifier
                     .size(88.dp)
-                    .background(accent.copy(alpha = 0.12f), CircleShape)
-                    .border(1.dp, accent.copy(alpha = 0.28f), CircleShape),
+                    .background(scheme.errorContainer, CircleShape)
+                    .border(1.dp, scheme.error, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Filled.GppMaybe,
+                    imageVector = ImageVector.vectorResource(R.drawable.ic_shieldbang),
                     contentDescription = null,
-                    tint = accent,
+                    tint = scheme.error,
                     modifier = Modifier.size(44.dp)
                 )
             }
 
             Spacer(modifier = Modifier.height(36.dp))
 
+            // Drawn in capitals as an eyebrow; the semantics keep the category as it is named.
             Text(
-                text = breachCategory,
-                color = accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 1.8.sp,
-                textAlign = TextAlign.Center
+                text = breachCategory.uppercase(),
+                style = ClearAirType.eyebrow,
+                color = scheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(breachCategory) }
             )
 
             Spacer(modifier = Modifier.height(14.dp))
 
             Text(
                 text = if (isCountdown) "Wipe Imminent" else "Security Breach",
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
+                style = ClearAirType.display,
+                color = scheme.onBackground,
                 textAlign = TextAlign.Center
             )
 
@@ -320,36 +381,30 @@ fun AlarmScreen(
 
             Text(
                 text = breachDescription,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
+                style = ClearAirType.body,
+                color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            PrimaryActionButton(
-                text = if (isCountdown) "Disarm & Cancel Wipe" else "Disarm & Dismiss Alarm",
-                onClick = onDismissAlarm,
-                height = 54.dp,
-                cornerRadius = 16.dp,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
-                    contentColor = MaterialTheme.colorScheme.onError
-                )
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = if (isCountdown)
-                    "Wipe imminent · PIN required to cancel"
-                else
-                    "Alarm active · PIN required",
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        PrimaryActionButton(
+            text = if (isCountdown) "Disarm & Cancel Wipe" else "Disarm & Dismiss Alarm",
+            onClick = onDismissAlarm,
+            style = CapsuleStyle.Danger
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = if (isCountdown)
+                "Wipe imminent · PIN required to cancel"
+            else
+                "Alarm active · PIN required",
+            style = ClearAirType.small,
+            color = scheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
     }
 }

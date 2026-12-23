@@ -48,7 +48,8 @@ class DhizukuExecutorInstrumentedTest {
     @Test
     fun identityValidation_rejectsThisAppAndMissingServer_onDevice() {
         val ownPackage = context.packageName
-        val ownComponent = ComponentName(ownPackage, "$ownPackage.DeviceAdminReceiver")
+        // This app's package with Dhizuku's admin class name.
+        val ownComponent = ComponentName(ownPackage, DhizukuServerIdentity.ADMIN_CLASS_NAME)
         val validDhizukuComponent = ComponentName(
             DhizukuServerIdentity.PACKAGE_NAME,
             DhizukuServerIdentity.ADMIN_CLASS_NAME

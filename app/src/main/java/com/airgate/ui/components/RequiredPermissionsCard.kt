@@ -24,32 +24,19 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.airgate.dhizuku.DhizukuManager
+import com.airgate.ui.theme.ClearAirType
 
 /**
  * Required Access & Permissions card. These grants are essential for correct
- * operation, so missing grants are highlighted with an error container + warning
+ * operation, so missing grants are highlighted with a rose border + warning
  * text to demand the owner's attention instead of silently degrading (alarms hidden
  * behind lockscreen, or policies unenforced because device-owner authority is missing).
  *
@@ -83,350 +70,208 @@ fun RequiredPermissionsCard(
 
     val requiredGranted = dhizukuGranted && overlayGranted && notificationsGranted &&
         bluetoothConnectGranted && exactAlarmGranted
-    ElevatedCard(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (requiredGranted) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.errorContainer
-        )
+    Island(
+        modifier = Modifier.fillMaxWidth(),
+        style = if (requiredGranted) IslandStyle.Plain else IslandStyle.Bad
     ) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionLabel(
-                text = "REQUIRED PERMISSIONS",
-                color = if (requiredGranted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onErrorContainer
-            )
+        SectionLabel(
+            text = "REQUIRED PERMISSIONS",
+            color = if (requiredGranted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+        )
 
-            if (!requiredGranted) {
-                Text(
-                    text = "The app cannot function without these. Grant each below.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    lineHeight = 16.sp
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            // Dhizuku Access
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Dhizuku Access", modifier = Modifier.weight(1f).padding(end = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (dhizukuGranted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
-                ) {
-                    Text(
-                        text = if (dhizukuGranted) "Granted" else "Required",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (dhizukuGranted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
+        if (!requiredGranted) {
             Text(
-                text = "Enables enforcement and wipe via device owner.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
+                text = "The app cannot function without these. Grant each below.",
+                style = ClearAirType.small,
+                color = MaterialTheme.colorScheme.error
             )
-            Button(
-                onClick = {
-                    // The grant request is a bounded Dhizuku transaction: a wedged
-                    // Dhizuku server stalls this call for at most the manager's
-                    // timeout (default 3s, under the ANR threshold) and reports
-                    // "not granted" instead of blocking the UI indefinitely.
-                    dhizukuManager.requestPermission(context) { granted ->
-                        onDhizukuGrantedChange(granted)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (dhizukuGranted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
-                    contentColor = if (dhizukuGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Authorize Dhizuku", fontWeight = FontWeight.SemiBold)
-            }
+        }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Display over other apps
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Display over other apps", modifier = Modifier.weight(1f).padding(end = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (overlayGranted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
-                ) {
-                    Text(
-                        text = if (overlayGranted) "Granted" else "Required",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (overlayGranted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                    )
+        // Dhizuku Access
+        GrantTitle("Dhizuku Access", dhizukuGranted)
+        Text(
+            text = "Enables enforcement and wipe via device owner.",
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        PrimaryActionButton(
+            text = "Authorize Dhizuku",
+            onClick = {
+                // The grant request is a bounded Dhizuku transaction: a wedged
+                // Dhizuku server stalls this call for at most the manager's
+                // timeout (default 3s, under the ANR threshold) and reports
+                // "not granted" instead of blocking the UI indefinitely.
+                dhizukuManager.requestPermission(context) { granted ->
+                    onDhizukuGrantedChange(granted)
                 }
-            }
-            Text(
-                text = "Alarm must show over the lock screen.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-            Button(
-                onClick = {
-                    try {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                "package:${context.packageName}".toUri()
-                            )
+            },
+            style = CapsuleStyle.Quiet,
+            small = true
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Display over other apps
+        GrantTitle("Display over other apps", overlayGranted)
+        Text(
+            text = "Alarm must show over the lock screen.",
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        PrimaryActionButton(
+            text = "Allow Overlay",
+            onClick = {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            "package:${context.packageName}".toUri()
                         )
-                    } catch (e: Exception) {
-                        try {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = "package:${context.packageName}".toUri()
-                                }
-                            )
-                        } catch (e2: Exception) {
-                            // Best effort: nothing else to try
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (overlayGranted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
-                    contentColor = if (overlayGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Allow Overlay", fontWeight = FontWeight.SemiBold)
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            // Notifications
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Notifications", modifier = Modifier.weight(1f).padding(end = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (notificationsGranted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
-                ) {
-                    Text(
-                        text = if (notificationsGranted) "Granted" else "Required",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (notificationsGranted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
                     )
-                }
-            }
-            Text(
-                text = "The alarm needs notifications and full-screen alerts to wake you.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-            Button(
-                onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        onNotificationsGrantedChange(true)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (notificationsGranted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
-                    contentColor = if (notificationsGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Allow Notifications", fontWeight = FontWeight.SemiBold)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // On Android 14+ the full-screen-intent permission is independently
-                // revocable; arming requires it, so give the owner the in-app path to
-                // the dedicated system setting.
-                Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
-                                    "package:${context.packageName}".toUri()
-                                )
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (notificationsGranted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
-                        contentColor = if (notificationsGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError
-                    )
-                ) {
-                    Text("Allow Full-Screen Alerts", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            // Bluetooth state detection
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Bluetooth detection", modifier = Modifier.weight(1f).padding(end = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (bluetoothConnectGranted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
-                ) {
-                    Text(
-                        text = if (bluetoothConnectGranted) "Granted" else "Required",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (bluetoothConnectGranted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-            Text(
-                text = "The monitor must be able to read Bluetooth state to detect a live radio.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-            Button(
-                onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                    } else {
-                        onBluetoothConnectGrantedChange(true)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (bluetoothConnectGranted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
-                    contentColor = if (bluetoothConnectGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError
-                )
-            ) {
-                Text("Allow Bluetooth Detection", fontWeight = FontWeight.SemiBold)
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            // Exact alarms (SCHEDULE_EXACT_ALARM / "Alarms & reminders" access)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Exact alarms", modifier = Modifier.weight(1f).padding(end = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (exactAlarmGranted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
-                ) {
-                    Text(
-                        text = if (exactAlarmGranted) "Granted" else "Required",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (exactAlarmGranted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
-            }
-            Text(
-                text = "The precise wipe countdown is armed as an exact alarm; without this access its deadline could never be guaranteed. Grant “Alarms & reminders” in system settings.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                    data = "package:${context.packageName}".toUri()
-                                }
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (exactAlarmGranted) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.error,
-                        contentColor = if (exactAlarmGranted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onError
-                    )
-                ) {
-                    Text("Allow Exact Alarms", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-            // Battery optimization exemption (recommended, not strictly required)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Battery optimization", modifier = Modifier.weight(1f).padding(end = 16.dp), fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (batteryExempt) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = if (batteryExempt) "Exempt" else "Not exempt",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (batteryExempt) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Text(
-                text = "Keeps the watchdog running. Recommended.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
-            )
-            Button(
-                onClick = {
+                } catch (e: Exception) {
                     try {
                         context.startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = "package:${context.packageName}".toUri()
                             }
                         )
-                    } catch (e: Exception) {
-                        // Fall back to general battery settings if unavailable
+                    } catch (e2: Exception) {
+                        // Best effort: nothing else to try
+                    }
+                }
+            },
+            style = CapsuleStyle.Quiet,
+            small = true
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Notifications
+        GrantTitle("Notifications", notificationsGranted)
+        Text(
+            text = "The alarm needs notifications and full-screen alerts to wake you.",
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        PrimaryActionButton(
+            text = "Allow Notifications",
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    onNotificationsGrantedChange(true)
+                }
+            },
+            style = CapsuleStyle.Quiet,
+            small = true
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // On Android 14+ the full-screen-intent permission is independently
+            // revocable; arming requires it, so give the owner the in-app path to
+            // the dedicated system setting.
+            PrimaryActionButton(
+                text = "Allow Full-Screen Alerts",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                "package:${context.packageName}".toUri()
+                            )
+                        )
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-            ) {
-                Text("Allow Exemption", fontWeight = FontWeight.SemiBold)
-            }
+                style = CapsuleStyle.Quiet,
+                small = true
+            )
         }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Bluetooth state detection
+        GrantTitle("Bluetooth detection", bluetoothConnectGranted)
+        Text(
+            text = "The monitor must be able to read Bluetooth state to detect a live radio.",
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        PrimaryActionButton(
+            text = "Allow Bluetooth Detection",
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    onBluetoothConnectGrantedChange(true)
+                }
+            },
+            style = CapsuleStyle.Quiet,
+            small = true
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Exact alarms (SCHEDULE_EXACT_ALARM / "Alarms & reminders" access)
+        GrantTitle("Exact alarms", exactAlarmGranted)
+        Text(
+            text = "The precise wipe countdown is armed as an exact alarm; without this access its deadline could never be guaranteed. Grant “Alarms & reminders” in system settings.",
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PrimaryActionButton(
+                text = "Allow Exact Alarms",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                data = "package:${context.packageName}".toUri()
+                            }
+                        )
+                    }
+                },
+                style = CapsuleStyle.Quiet,
+                small = true
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Battery optimization exemption (recommended, not strictly required)
+        TitleAndPill("Battery optimization") {
+            Pill(text = if (batteryExempt) "Exempt" else "Not exempt", tone = PillTone.Neutral)
+        }
+        Text(
+            text = "Keeps the watchdog running. Recommended.",
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        PrimaryActionButton(
+            text = "Allow Exemption",
+            onClick = {
+                try {
+                    context.startActivity(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = "package:${context.packageName}".toUri()
+                        }
+                    )
+                } catch (e: Exception) {
+                    // Fall back to general battery settings if unavailable
+                }
+            },
+            style = CapsuleStyle.Quiet,
+            small = true
+        )
+    }
+}
+
+@Composable
+private fun GrantTitle(title: String, granted: Boolean) {
+    TitleAndPill(title) {
+        Pill(
+            text = if (granted) "Granted" else "Required",
+            tone = if (granted) PillTone.Confirmed else PillTone.Problem
+        )
     }
 }

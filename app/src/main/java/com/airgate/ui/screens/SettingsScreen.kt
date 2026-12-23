@@ -28,14 +28,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -51,21 +47,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.StoredPin
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
 import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
 import com.airgate.ui.components.BackNavigationTopAppBar
+import com.airgate.ui.components.ClearAirDialog
 import com.airgate.ui.components.DeveloperTestingCard
 import com.airgate.ui.components.HardeningWipeScopeCard
+import com.airgate.ui.components.Island
 import com.airgate.ui.components.MasterControlsCard
 import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.PinSecurityCard
@@ -104,7 +103,7 @@ fun SettingsScreen(
     }
 
     // Nothing is shown until the stored config is read (see rememberStoredConfig).
-    val storedConfig = rememberStoredConfig(repository) ?: return
+    val storedConfig = rememberStoredConfig(repository, forEditing = true) ?: return
     var config by remember { mutableStateOf(storedConfig) }
     var showResetDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -145,8 +144,9 @@ fun SettingsScreen(
     val queuedHolder = remember { arrayOfNulls<AppConfig>(1) }
     fun saveConfig(newConfig: AppConfig) {
         // While armed, a change that weakens enforcement waits for the Armed
-        // PIN; the config stays untouched until it is verified. An unusable PIN
-        // cannot be verified: the change goes on to the disarm below instead.
+        // PIN; the config stays untouched until it is verified. A missing or lost
+        // PIN cannot be verified: the change goes on to the disarm below instead.
+        // One the keystore could not check now is asked for as usual.
         // Judged against the saved config and any config still on the write
         // thread (armed as shown here, since an arm or pause is saved at once),
         // so undoing a change not handed to the write thread yet needs no PIN.
@@ -155,14 +155,16 @@ fun SettingsScreen(
         val saved = (repository.getConfigWithoutRepair() ?: config).copy(isEnabled = config.isEnabled)
         val queued = queuedHolder[0]?.copy(isEnabled = config.isEnabled)
         val weakens = saved.isWeakenedBy(newConfig) || queued?.isWeakenedBy(newConfig) == true
-        if (weakens && repository.isPinUsable()) {
+        val pin = repository.readPin()
+        val noPin = pin is StoredPin.NotSet || pin is StoredPin.Lost
+        if (weakens && !noPin) {
             weakeningConfirm = config to newConfig
             return
         }
-        // The watchdog must never be enabled without a usable Armed PIN.
+        // The watchdog must never be enabled without an Armed PIN.
         // Coerce here so the local UI state also snaps back, mirroring the
         // central guard in SecurityStateRepository.saveConfig().
-        val effective = if (newConfig.isEnabled && !repository.isPinUsable()) {
+        val effective = if (newConfig.isEnabled && noPin) {
             newConfig.copy(isEnabled = false)
         } else {
             newConfig
@@ -174,8 +176,10 @@ fun SettingsScreen(
             delay(300)
             val pending = config
             queuedHolder[0] = pending
-            SecurityStateRepository.write { repository.saveConfig(pending) }
+            val saved = SecurityStateRepository.write { repository.saveConfig(pending) }
             dirtyHolder[0] = false
+            // A save the repository refused is not shown as made.
+            if (config == pending) config = saved
         }
     }
     // Starts persisting the current config now, on the write thread. Used by
@@ -186,8 +190,12 @@ fun SettingsScreen(
         saveJobHolder[0]?.cancel()
         val pending = config
         queuedHolder[0] = pending
-        SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
+        val saved = SecurityStateRepository.writeAsync { repository.saveConfig(pending) }
         dirtyHolder[0] = false
+        settingsScope.launch {
+            val effective = saved.await()
+            if (config == pending) config = effective
+        }
     }
     // Applies and persists at once a change whose Armed PIN was just verified.
     // The screen shows the saved result unless another change came in meanwhile.
@@ -242,35 +250,25 @@ fun SettingsScreen(
     }
 
     if (showResetDialog) {
-        AlertDialog(
-            onDismissRequest = { showResetDialog = false },
-            title = { Text("Reset to Default Settings?", fontWeight = FontWeight.Bold) },
-            text = { Text("This will restore all threshold limits, timers, and security posture choices to factory default values.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val reset = {
-                            saveVerifiedConfig(AppConfig())
-                            // Factory defaults disable the watchdog; cancel the periodic
-                            // audit alarm so it stops waking the device, and lift
-                            // Airgate's own blocks. The service itself keeps running
-                            // (detectors remain registered).
-                            SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
-                        }
-                        showResetDialog = false
-                        // Resetting pauses an armed watchdog, so it needs the PIN too.
-                        if (config.isEnabled) pauseConfirm = reset else reset()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Reset Defaults")
+        ClearAirDialog(
+            title = "Reset to Default Settings?",
+            body = "This will restore all threshold limits, timers, and security posture choices to factory default values.",
+            confirmLabel = "Reset Defaults",
+            onConfirm = {
+                val reset = {
+                    saveVerifiedConfig(AppConfig())
+                    // Factory defaults disable the watchdog; cancel the periodic
+                    // audit alarm so it stops waking the device, and lift
+                    // Airgate's own blocks. The service itself keeps running
+                    // (detectors remain registered).
+                    SecurityStateRepository.afterWrites { WatchdogDisarm.disarm(context) }
                 }
+                showResetDialog = false
+                // Resetting pauses an armed watchdog, so it needs the PIN too.
+                if (config.isEnabled) pauseConfirm = reset else reset()
             },
-            dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { showResetDialog = false },
+            danger = true
         )
     }
 
@@ -314,122 +312,68 @@ fun SettingsScreen(
     }
 
     if (showDryRunDisableDialog) {
-        AlertDialog(
-            onDismissRequest = { showDryRunDisableDialog = false },
-            title = { Text("Turn OFF Dry-Run Mode?", fontWeight = FontWeight.Bold) },
-            text = { Text("With dry-run OFF, the app will perform a REAL factory reset (or user removal) the moment the threat threshold is reached. A wipe is unrecoverable — there is no undo. Are you sure you want to go live?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        saveConfig(config.copy(dryRunMode = false))
-                        showDryRunDisableDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Yes, Go Live")
-                }
+        ClearAirDialog(
+            title = "Turn OFF Dry-Run Mode?",
+            body = "With dry-run OFF, the app will perform a REAL factory reset (or user removal) the moment the threat threshold is reached. A wipe is unrecoverable — there is no undo. Are you sure you want to go live?",
+            confirmLabel = "Yes, Go Live",
+            onConfirm = {
+                saveConfig(config.copy(dryRunMode = false))
+                showDryRunDisableDialog = false
             },
-            dismissButton = {
-                TextButton(onClick = { showDryRunDisableDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { showDryRunDisableDialog = false },
+            danger = true
         )
     }
 
     if (showPinRequiredDialog) {
-        AlertDialog(
-            onDismissRequest = { showPinRequiredDialog = false },
-            title = { Text("Armed PIN Required", fontWeight = FontWeight.Bold) },
-            text = { Text("The watchdog can only be enabled after you set an Armed PIN. Set one now, then come back to arm the device.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showPinRequiredDialog = false
-                        onNavigateToPinManagement()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Text("Set PIN")
-                }
+        ClearAirDialog(
+            title = "Armed PIN Required",
+            body = "The watchdog can only be enabled after you set an Armed PIN. Set one now, then come back to arm the device.",
+            confirmLabel = "Set PIN",
+            onConfirm = {
+                showPinRequiredDialog = false
+                onNavigateToPinManagement()
             },
-            dismissButton = {
-                TextButton(onClick = { showPinRequiredDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { showPinRequiredDialog = false }
         )
     }
 
     if (showNotificationsRequiredDialog) {
-        AlertDialog(
-            onDismissRequest = { showNotificationsRequiredDialog = false },
-            title = { Text("Notifications Required", fontWeight = FontWeight.Bold) },
-            text = { Text("The watchdog can only be enabled while notifications and full-screen alerts are allowed — the wipe countdown alarm depends on them. Grant them in the Required Permissions section above, then try again.") },
-            confirmButton = {
-                Button(
-                    onClick = { showNotificationsRequiredDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Text("OK")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNotificationsRequiredDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+        ClearAirDialog(
+            title = "Notifications Required",
+            body = "The watchdog can only be enabled while notifications and full-screen alerts are allowed — the wipe countdown alarm depends on them. Grant them in the Required Permissions section above, then try again.",
+            confirmLabel = "OK",
+            onConfirm = { showNotificationsRequiredDialog = false },
+            onDismiss = { showNotificationsRequiredDialog = false }
         )
     }
 
     if (showBluetoothRequiredDialog) {
-        AlertDialog(
-            onDismissRequest = { showBluetoothRequiredDialog = false },
-            title = { Text("Bluetooth Detection Required", fontWeight = FontWeight.Bold) },
-            text = { Text("The watchdog can only be enabled while Bluetooth detection is allowed — the monitor must be able to read Bluetooth state to catch a live radio. Grant it in the Required Permissions section above, then try again.") },
-            confirmButton = {
-                Button(
-                    onClick = { showBluetoothRequiredDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Text("OK")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBluetoothRequiredDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+        ClearAirDialog(
+            title = "Bluetooth Detection Required",
+            body = "The watchdog can only be enabled while Bluetooth detection is allowed — the monitor must be able to read Bluetooth state to catch a live radio. Grant it in the Required Permissions section above, then try again.",
+            confirmLabel = "OK",
+            onConfirm = { showBluetoothRequiredDialog = false },
+            onDismiss = { showBluetoothRequiredDialog = false }
         )
     }
 
     if (showExactAlarmRequiredDialog) {
-        AlertDialog(
-            onDismissRequest = { showExactAlarmRequiredDialog = false },
-            title = { Text("Exact Alarms Required", fontWeight = FontWeight.Bold) },
-            text = { Text("The precise wipe countdown depends on an exact alarm, so arming is refused until “Alarms & reminders” access is granted (Android 12+). You will be taken to the system setting to allow it, then you can arm the watchdog.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showExactAlarmRequiredDialog = false
-                        runCatching {
-                            context.startActivity(
-                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-                                    data = Uri.parse("package:${context.packageName}")
-                                }
-                            )
+        ClearAirDialog(
+            title = "Exact Alarms Required",
+            body = "The precise wipe countdown depends on an exact alarm, so arming is refused until “Alarms & reminders” access is granted (Android 12+). You will be taken to the system setting to allow it, then you can arm the watchdog.",
+            confirmLabel = "Allow Exact Alarms",
+            onConfirm = {
+                showExactAlarmRequiredDialog = false
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                            data = Uri.parse("package:${context.packageName}")
                         }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Text("Allow Exact Alarms")
+                    )
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showExactAlarmRequiredDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { showExactAlarmRequiredDialog = false }
         )
     }
 
@@ -472,11 +416,10 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
-
             RequiredPermissionsCard(
                 context = context,
                 dhizukuManager = dhizukuManager,
@@ -492,21 +435,13 @@ fun SettingsScreen(
                 onExactAlarmGrantedChange = { exactAlarmGranted = it }
             )
 
-            ElevatedCard(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.elevatedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+            Island(modifier = Modifier.fillMaxWidth()) {
+                SettingToggleRow(
+                    title = "Use System Colors (Off by Default)",
+                    hint = "Keep Airgate's Clear Air colors, or follow the device theme colors (Android 12+).",
+                    checked = useSystemColors,
+                    onCheckedChange = onUseSystemColorsChange
                 )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    SettingToggleRow(
-                        title = "Use System Colors (Off by Default)",
-                        hint = "Keep the app's #0055EA brand accent, or follow the device theme colors (Android 12+).",
-                        checked = useSystemColors,
-                        onCheckedChange = onUseSystemColorsChange
-                    )
-                }
             }
 
             MasterControlsCard(
@@ -562,19 +497,18 @@ fun SettingsScreen(
 
             PrimaryActionButton(
                 text = "Done",
-                onClick = onBack,
-                height = 54.dp,
-                cornerRadius = 16.dp
+                onClick = onBack
             )
 
             TextButton(
                 onClick = { showResetDialog = true },
-                modifier = Modifier.fillMaxWidth().height(44.dp)
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
             ) {
                 Text(
                     text = "Reset to factory defaults",
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.error
                 )
             }

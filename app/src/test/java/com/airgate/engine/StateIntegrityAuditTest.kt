@@ -28,6 +28,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -53,7 +54,6 @@ class StateIntegrityAuditTest {
         var failDecrypt = 0
         /** Pref keys whose encryption fails (the key is the associated data). */
         val failEncryptFor = mutableSetOf<String>()
-        var failDeadlineRecord = false
         private var anchored = false
         private var gen: Long? = null
         private var live = false
@@ -81,7 +81,6 @@ class StateIntegrityAuditTest {
         override fun recordLiveArmed(live: Boolean) { this.live = live }
         override fun wipeDeadline() = deadline
         override fun recordWipeDeadline(deadline: Long) {
-            if (failDeadlineRecord) boom()
             this.deadline = if (deadline > 0L) deadline else null
         }
         override fun clockFloor() = floor
@@ -126,7 +125,7 @@ class StateIntegrityAuditTest {
     }
 
     private var now = 5_000L
-    private val prefs = InMemorySharedPreferences()
+    private var prefs = InMemorySharedPreferences()
     private val crypto = Crypto()
     private val binder = Binder()
     private var keyPresent = true
@@ -167,6 +166,7 @@ class StateIntegrityAuditTest {
     /** A restart: the in-memory latch is gone and every object is new. */
     private fun restart(): SecurityStateRepository {
         ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs = prefs.afterRestart()
         return open()
     }
 
@@ -274,16 +274,17 @@ class StateIntegrityAuditTest {
 
     // --- A countdown a failed write could lose (AG-53-02) ---
 
+    /** As an earlier version stored it when the write of the deadline failed; now both are stored in one write. */
+    private fun leaveACountdownWithoutItsDeadline(repo: SecurityStateRepository) {
+        repo.setCountdownLive(true)
+        assertTrue(repo.setSecurityState(SecurityState.COUNTDOWN_WIPE))
+        assertEquals(0L, repo.getWipeDeadline())
+    }
+
     @Test
     fun aCountdownWhoseDeadlineWasNotStored_startsAgainAfterARestart() {
         provision(liveGrace)
-        val repo = open()
-        crypto.failDeadlineRecord = true
-        crypto.failEncryptFor += "wipe_deadline_protected"
-        engineFor(repo).processSelfDefenseBreach("start a countdown")
-        assertEquals(SecurityState.COUNTDOWN_WIPE, repo.getSecurityState())
-        crypto.failDeadlineRecord = false
-        crypto.failEncryptFor.clear()
+        leaveACountdownWithoutItsDeadline(open())
 
         now += 10_000L
         val after = restart()
@@ -300,11 +301,7 @@ class StateIntegrityAuditTest {
     fun aCountdownWithoutDeadlineAndNoGraceWindow_getsTheDefaultWindowNotAWipe() {
         provision(liveGrace)
         val repo = open()
-        crypto.failDeadlineRecord = true
-        crypto.failEncryptFor += "wipe_deadline_protected"
-        engineFor(repo).processSelfDefenseBreach("start a countdown")
-        crypto.failDeadlineRecord = false
-        crypto.failEncryptFor.clear()
+        leaveACountdownWithoutItsDeadline(repo)
         repo.saveConfig(liveNoGrace)
         assertEquals(0, repo.getConfig().graceWindowSeconds)
 

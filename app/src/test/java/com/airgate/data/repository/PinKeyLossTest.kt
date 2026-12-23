@@ -105,7 +105,9 @@ class PinKeyLossTest {
         val old = ByteArray(32) { 1 }
         repository.savePin(old, ByteArray(16), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         val changed = ByteArray(32) { 2 }
-        repository.savePin(changed, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        repository.savePin(
+            changed, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM, currentPinVerified = true
+        )
 
         assertFalse(
             repository.replacePinIfUnchanged(old, ByteArray(32) { 3 }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
@@ -118,7 +120,7 @@ class PinKeyLossTest {
         var created = 0
         val manager = PinManager(keyedMac = { it }, ensureKey = { created++ })
         val salt = ByteArray(16)
-        val hash = manager.hashNewPin("246810", salt)
+        val hash = manager.hashNewPin("246810", salt) { true }
         assertEquals(1, created)
 
         manager.verifyPin("246810", salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)

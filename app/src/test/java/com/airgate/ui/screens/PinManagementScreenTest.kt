@@ -30,9 +30,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
-import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import com.airgate.ui.components.PIN_NOT_COUNTED_MESSAGE
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -68,6 +70,7 @@ class PinManagementScreenTest {
             PinManager.DEFAULT_ALGORITHM
         )
         assertTrue(repository.isPinUsable())
+        repository.consumeStateTamperFlag()
 
         composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
 
@@ -76,7 +79,7 @@ class PinManagementScreenTest {
         composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
         verifyCurrentPin()
 
-        composeRule.waitUntil(timeoutMillis = 15_000) {
+        composeRule.waitUntil(timeoutMillis = PIN_CHANGE_WAIT_MS) {
             composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
@@ -91,6 +94,34 @@ class PinManagementScreenTest {
             "the old PIN must stop working after the change",
             pinManager.verifyPin(OLD_PIN, pinData.salt, pinData.hash, pinData.iterations, pinData.algorithm)
         )
+        assertFalse("a change made with the old PIN is no tamper", repository.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun changePin_damagedPinKeyTheOldPinDoesNotUse_isReplaced() {
+        val repository = freshRepository()
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(
+            pinManager.hashPin(OLD_PIN, salt),
+            salt,
+            PinManager.DEFAULT_ITERATIONS,
+            PinManager.DEFAULT_ALGORITHM
+        )
+        PinManager.ensurePinKey { true }
+        FakeAndroidKeyStore.damage("AirgatePinKey")
+        composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
+
+        composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
+        composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
+        composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        verifyCurrentPin()
+
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(repository.isPinUsable())
     }
 
     @Test
@@ -107,9 +138,9 @@ class PinManagementScreenTest {
         )
         val oldPinData = healthy.getPinData()
 
-        // A repository over the same prefs whose writes always fail: the change
+        // A repository over the same prefs that cannot write the PIN: the change
         // must be refused, and the persisted credential must stay the old one.
-        val failingRepository = SecurityStateRepository(prefs, FailingPrefsCrypto())
+        val failingRepository = SecurityStateRepository(prefs, FailingReadsCrypto().apply { failEncryptFor += "pin_record" })
         composeRule.setContent { PinManagementScreen(repository = failingRepository, onBack = {}) }
 
         composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
@@ -117,7 +148,7 @@ class PinManagementScreenTest {
         composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
         verifyCurrentPin()
 
-        composeRule.waitUntil(timeoutMillis = 15_000) {
+        composeRule.waitUntil(timeoutMillis = PIN_CHANGE_WAIT_MS) {
             composeRule.onAllNodesWithText("Could not save PIN", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
@@ -130,6 +161,28 @@ class PinManagementScreenTest {
             "the old PIN must still verify after a refused change",
             pinManager.verifyPin(OLD_PIN, pinData.salt, pinData.hash, pinData.iterations, pinData.algorithm)
         )
+    }
+
+    @Test
+    fun changePin_wrongPinsThatCannotBeCounted_keepTheOldPin() {
+        val crypto = FailingReadsCrypto()
+        val repository = SecurityStateRepository(prefsForTest(), crypto)
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(pinManager.hashPin(OLD_PIN, salt), salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        val oldHash = repository.getPinData()!!.hash
+        crypto.failEncryptFor += "pin_failed_attempts_protected"
+        composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
+
+        composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
+        composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
+        composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        verifyCurrentPin()
+
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText(PIN_NOT_COUNTED_MESSAGE).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(repository.getPinData()!!.hash.contentEquals(oldHash))
     }
 
     @Test
@@ -197,19 +250,11 @@ class PinManagementScreenTest {
     private fun freshRepository(): SecurityStateRepository =
         SecurityStateRepository(prefsForTest(), JvmPrefsCrypto())
 
-    /**
-     * A [PrefsCrypto] that reads but cannot encrypt, standing in for a keystore
-     * that is present but cannot write — every protected save is refused.
-     */
-    private class FailingPrefsCrypto(
-        private val working: PrefsCrypto = JvmPrefsCrypto()
-    ) : PrefsCrypto by working {
-        override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> =
-            throw IllegalStateException("encrypt failed")
-    }
-
     private companion object {
         const val OLD_PIN = "246810"
         const val NEW_PIN = "135790"
+
+        /** A change from an old record runs four 600k-round derivations, several seconds each on a loaded machine. */
+        const val PIN_CHANGE_WAIT_MS = 60_000L
     }
 }

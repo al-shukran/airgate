@@ -24,6 +24,7 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
@@ -31,6 +32,7 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.testutil.ExactAlarmTestAccess
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -52,8 +54,9 @@ import org.junit.runner.RunWith
  * escalate the countdown mid-wait. The monotonic-clock deadline math and every
  * receiver guard branch are covered deterministically in the JVM suite.
  *
- * This test drives the real manifest-registered receiver, so it uses the app's
- * real persisted prefs. It clears them before and after so no app state leaks.
+ * The test that drives the real manifest-registered receiver uses the app's
+ * real persisted prefs and clears them before and after so no app state leaks.
+ * The others have their own preferences file.
  */
 @RunWith(AndroidJUnit4::class)
 class GraceWipeSchedulerInstrumentedTest {
@@ -95,16 +98,21 @@ class GraceWipeSchedulerInstrumentedTest {
         return prefs
     }
 
+    /** A file of the test's own, so the running watchdog cannot change its state. Used with one [PrivateKeystoreCrypto]. */
+    private fun ownPrefs(): android.content.SharedPreferences =
+        context.getSharedPreferences("grace_wipe_${System.nanoTime()}", Context.MODE_PRIVATE)
+
     /**
      * Arms the watchdog over [prefs] and enters the wipe countdown, returning
      * the repository and the armed config (so the caller can schedule the wipe).
      */
     private fun armedCountdown(
         prefs: android.content.SharedPreferences,
-        graceSeconds: Int
+        graceSeconds: Int,
+        crypto: PrefsCrypto? = null
     ): Pair<SecurityStateRepository, AppConfig> {
         ExactAlarmTestAccess.grant(context)
-        val repository = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+        val repository = SecurityStateRepository(prefs, crypto, notificationsAllowedProvider = { true })
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         val config = repository.saveConfig(
             AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = graceSeconds)
@@ -200,11 +208,12 @@ class GraceWipeSchedulerInstrumentedTest {
         // is real (goAsync() is valid) while a recording scheduler is injected to
         // make the re-arm observable: if the re-arm were removed, no schedule
         // would be recorded and the assertion below would fail.
-        val prefs = realPrefs()
+        val prefs = ownPrefs()
+        val crypto = PrivateKeystoreCrypto()
         val scheduler = GraceWipeScheduler(context)
         val recording = RecordingGraceWipeScheduler()
         try {
-            val (repository, _) = armedCountdown(prefs, graceSeconds = 2)
+            val (repository, _) = armedCountdown(prefs, graceSeconds = 2, crypto)
 
             val now = SystemClock.elapsedRealtime()
             val deadline = now + 60_000L
@@ -271,17 +280,18 @@ class GraceWipeSchedulerInstrumentedTest {
     fun reconcilePendingWipe_rearmsTheRemainingGraceAndTheWipeFires() {
         // A countdown survives a reboot because its deadline is persisted; on
         // restart the remaining grace is re-armed (not lost, not shrunk to zero).
-        val prefs = realPrefs()
+        val prefs = ownPrefs()
+        val crypto = PrivateKeystoreCrypto()
         val scheduler = GraceWipeScheduler(context)
         try {
-            val (repository, _) = armedCountdown(prefs, graceSeconds = 2)
+            val (repository, _) = armedCountdown(prefs, graceSeconds = 2, crypto)
             // Persist a deadline 2s out, as executeWipeState does, without
             // scheduling (a reboot would have cleared any alarm).
             repository.setWipeDeadline(repository.getMonotonicNow() + 2_000L)
 
             // Simulate a reboot with a fresh repository over the same prefs whose
             // elapsed clock starts at zero.
-            val rebooted = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true }) { 0L }
+            val rebooted = SecurityStateRepository(prefs, crypto, notificationsAllowedProvider = { true }) { 0L }
             val remaining = rebooted.getWipeRemainingMs()
             assertTrue("the remaining grace must survive the reboot, was $remaining", remaining in 1..2_000)
 
@@ -322,9 +332,10 @@ class GraceWipeSchedulerInstrumentedTest {
     fun reconcilePendingWipe_executesImmediatelyWhenTheDeadlineElapsedWhileDown() {
         // If the grace elapsed while the app was off, restart reconciles by
         // executing the wipe — the deadline is honored, not silently dropped.
-        val prefs = realPrefs()
+        val prefs = ownPrefs()
+        val crypto = PrivateKeystoreCrypto()
         try {
-            val (repository, _) = armedCountdown(prefs, graceSeconds = 2)
+            val (repository, _) = armedCountdown(prefs, graceSeconds = 2, crypto)
             repository.setWipeDeadline(repository.getMonotonicNow() - 1_000L)
             assertTrue(repository.getWipeRemainingMs() == 0L)
 
@@ -346,10 +357,11 @@ class GraceWipeSchedulerInstrumentedTest {
         // not re-arm the alarm or push the absolute deadline out. On device this
         // is observable through the injected scheduler (no new schedule call) and
         // the persisted deadline (unchanged).
-        val prefs = realPrefs()
+        val prefs = ownPrefs()
+        val crypto = PrivateKeystoreCrypto()
         try {
             ExactAlarmTestAccess.grant(context)
-            val repository = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+            val repository = SecurityStateRepository(prefs, crypto, notificationsAllowedProvider = { true })
             repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
             repository.saveConfig(
                 AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 60)
@@ -396,7 +408,7 @@ class GraceWipeSchedulerInstrumentedTest {
         val scheduler = RecordingGraceWipeScheduler()
         try {
             ExactAlarmTestAccess.grant(context)
-            val repository = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+            val repository = SecurityStateRepository(prefs, PrivateKeystoreCrypto(), notificationsAllowedProvider = { true })
             repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
             repository.saveConfig(
                 AppConfig(isEnabled = true, dryRunMode = true, graceWindowSeconds = 1)

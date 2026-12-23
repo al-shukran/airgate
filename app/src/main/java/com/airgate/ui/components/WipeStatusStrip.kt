@@ -34,9 +34,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
 
 @Composable
@@ -48,7 +48,7 @@ fun WipeStatusStrip(dryRun: Boolean) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -60,10 +60,9 @@ fun WipeStatusStrip(dryRun: Boolean) {
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = if (dryRun) "DRY-RUN SIMULATION MODE" else "LIVE WIPE MODE",
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                letterSpacing = 1.1.sp,
-                color = WipePalette.detailText
+                style = ClearAirType.label,
+                color = WipePalette.detailText,
+                textAlign = TextAlign.Center
             )
         }
     }

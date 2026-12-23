@@ -17,6 +17,7 @@
 package com.airgate.data.repository
 
 import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.PrefsCrypto
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -93,6 +94,19 @@ class ProtectedPrefsStoreTest {
     // (Robolectric tests can install a fake AndroidKeyStore provider process-wide),
     // so the unavailable branch is pinned by injecting the failure explicitly.
     private fun storeWithFallback(): ProtectedPrefsStore = ProtectedPrefsStore(prefs, cryptoFactory = { null })
+
+    // --- Values held outside the file ---
+
+    @Test
+    fun withoutAKeystore_theOutsideValuesAreUnreadNotMissing() {
+        val unavailable = storeWithFallback()
+
+        assertNull(ProtectedPrefsStore.readNow { unavailable.isLiveArmed() })
+        assertNull(ProtectedPrefsStore.readNow { unavailable.wasWritten("k") })
+        assertThrows(CryptoUnavailableException::class.java) { unavailable.wasWrittenOrThrow("k") }
+        assertTrue(unavailable.wipeDeadline().isFailure)
+        assertTrue(unavailable.clockFloor().isFailure)
+    }
 
     // --- protect/unprotect round-trip ---
 
@@ -419,7 +433,7 @@ class ProtectedPrefsStoreTest {
         // The keystore being briefly unavailable at the first write must not be
         // cached: the very next access re-attempts construction and succeeds.
         var calls = 0
-        val factory = { if (calls++ == 0) null else JvmPrefsCrypto() }
+        val factory = { _: KeyCreation -> if (calls++ == 0) null else JvmPrefsCrypto() }
         val flaky = ProtectedPrefsStore(prefs, null, factory)
 
         flaky.protectedPutString("k", "SECRET")
@@ -438,7 +452,7 @@ class ProtectedPrefsStoreTest {
         // A successful construction is cached for the process: later reads and
         // writes must not reconstruct (each reconstruction is keystore binder work).
         var calls = 0
-        val factory = { calls++; JvmPrefsCrypto() }
+        val factory = { _: KeyCreation -> calls++; JvmPrefsCrypto() }
         val store = ProtectedPrefsStore(prefs, null, factory)
 
         store.protectedPutString("k", "VALUE")
@@ -454,7 +468,7 @@ class ProtectedPrefsStoreTest {
         // access re-attempts (and keeps refusing) rather than permanently
         // freezing protected writes.
         var calls = 0
-        val factory = { calls++; null }
+        val factory = { _: KeyCreation -> calls++; null }
         val store = ProtectedPrefsStore(prefs, null, factory)
 
         store.protectedPutString("k", "VALUE")

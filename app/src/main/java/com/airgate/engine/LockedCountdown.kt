@@ -16,11 +16,13 @@
 
 import android.content.Context
 import android.os.UserManager
+import android.util.Log
 import com.airgate.data.repository.LockedBootCountdown
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.WipeResult
 import com.airgate.policy.WipeController
+import com.airgate.service.LockedCountdownService
 
 /**
  * Runs a wipe countdown after a restart while the phone is still locked
@@ -30,6 +32,8 @@ import com.airgate.policy.WipeController
  *
  *  - Time left: the exact alarm is set again for that time only. If it cannot
  *    be set, the first unlock reconciles the countdown and fails closed there.
+ *    [LockedCountdownService] then saves the countdown's clock until the
+ *    watchdog takes over, so another restart loses only a few seconds of it.
  *  - Deadline passed, real countdown: the wipe runs. A refused wipe (the Device
  *    Owner may not answer before the first unlock) is tried again every
  *    [RETRY_MS] while the phone stays locked, and the first unlock runs it again.
@@ -38,6 +42,8 @@ import com.airgate.policy.WipeController
  */
 internal object LockedCountdown {
     const val RETRY_MS = 30_000L
+
+    private const val TAG = "LockedCountdown"
 
     /** Name of the background thread that runs the locked countdown. */
     const val THREAD_NAME = "locked-countdown"
@@ -50,12 +56,21 @@ internal object LockedCountdown {
         { config -> DhizukuManager(context).use { WipeController(context, it).executeWipe(config) } }
     }
 
+    /** Builds the countdown record the locked path reads; replaced by tests. */
+    internal var countdownFactory: (Context) -> LockedBootCountdown = { LockedBootCountdown(it) }
+
     fun isUserUnlocked(context: Context): Boolean =
         context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
 
     fun run(context: Context) {
         val appContext = context.applicationContext
-        run(LockedBootCountdown(appContext), GraceWipeScheduler(appContext), wipeFactory(appContext))
+        val countdown = countdownFactory(appContext)
+        run(countdown, GraceWipeScheduler(appContext), wipeFactory(appContext))
+        // After the alarm is set: a service that cannot start never stops the countdown.
+        if ((countdown.pending()?.remainingMs ?: 0L) > 0L) {
+            runCatching { LockedCountdownService.start(appContext) }
+                .onFailure { Log.w(TAG, "The countdown clock is not saved before the first unlock", it) }
+        }
     }
 
     fun run(countdown: LockedBootCountdown, scheduler: GraceWipeScheduler, wipe: (AppConfig) -> WipeResult) {

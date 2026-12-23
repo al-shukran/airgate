@@ -16,19 +16,8 @@
 
 package com.airgate.ui.components
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,19 +26,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinLockoutPolicy
+import com.airgate.data.repository.PinTry
 import com.airgate.data.repository.SecurityStateRepository
-import kotlinx.coroutines.Dispatchers
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Reusable PIN verification gate for security-sensitive actions (alarm disarm,
@@ -70,7 +53,7 @@ fun PinVerifyDialog(
     var pinText by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf("") }
     var now by remember { mutableLongStateOf(repository.getMonotonicNow()) }
-    var lockoutUntil by remember { mutableLongStateOf(repository.getPinLockoutUntil()) }
+    var lockoutUntil by remember { mutableLongStateOf(repository.readPinLockoutUntil() ?: 0L) }
     var isVerifying by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -89,105 +72,89 @@ fun PinVerifyDialog(
 
     // While a PIN is being checked the dialog cannot be cancelled: the change
     // would still apply after a Cancel.
-    AlertDialog(
-        onDismissRequest = { if (!isVerifying) onDismiss() },
-        title = { Text(title, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    text = description,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                if (isLocked) {
-                    Text(
-                        text = "Too many failed attempts. PIN locked for $remainingSeconds s.",
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = pinText,
-                        onValueChange = { input ->
-                            pinText = input.filter { it.isDigit() }
-                            errorMessage = ""
-                        },
-                        label = { Text("Armed PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        isError = errorMessage.isNotEmpty(),
-                        supportingText = if (errorMessage.isNotEmpty()) {
-                            { Text(errorMessage, color = MaterialTheme.colorScheme.error) }
-                        } else null,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+    ClearAirDialog(
+        title = title,
+        body = description,
+        confirmLabel = confirmLabel,
+        onConfirm = {
+            if (isLocked || isVerifying) return@ClearAirDialog
+            // A lockout that could not be read when the dialog opened; one
+            // that still cannot is refused by the gate below.
+            repository.readPinLockoutUntil()?.let { until ->
+                lockoutUntil = until
+                now = repository.getMonotonicNow()
+                if (until > now) return@ClearAirDialog
+            }
+            // Fail closed: a missing or unreadable PIN must never authorize.
+            val pinToVerify = pinText
+            val pinManager = PinManager()
+            when (val decision = resolvePinGate(repository)) {
+                is PinGateDecision.NoPinConfigured -> {
+                    errorMessage = "No Armed PIN configured. Set one in Settings before using this action."
+                }
+                is PinGateDecision.PinUnreadable -> {
+                    errorMessage = "PIN data is unreadable. Action blocked."
+                }
+                is PinGateDecision.CheckFailed -> {
+                    errorMessage = "The PIN could not be checked. Try again."
+                }
+                is PinGateDecision.Verify -> {
+                    // PBKDF2 (600k rounds) takes about a second; verify off the UI
+                    // thread, on the one that writes: the try is counted first.
+                    isVerifying = true
+                    scope.launch {
+                        val result = SecurityStateRepository.write {
+                            repository.tryPin {
+                                pinManager.checkPin(
+                                    pinToVerify,
+                                    decision.salt,
+                                    decision.expectedHash,
+                                    decision.iterations,
+                                    decision.algorithm
+                                )
+                            }.also { if (it is PinTry.Correct) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
+                        }
+                        when (result) {
+                            is PinTry.Correct -> onVerified()
+                            is PinTry.Wrong -> {
+                                result.lockedUntil?.let { lockoutUntil = it }
+                                errorMessage = "Incorrect PIN. Attempt ${result.attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
+                            }
+                            is PinTry.Locked -> lockoutUntil = result.until
+                            is PinTry.NotCounted -> errorMessage = PIN_NOT_COUNTED_MESSAGE
+                            // The keystore could not check the PIN: not a wrong attempt.
+                            is PinTry.NotChecked -> errorMessage = "The PIN could not be checked. Try again."
+                        }
+                        isVerifying = false
+                    }
                 }
             }
         },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (isLocked || isVerifying) return@Button
-                    // Fail closed: a missing or unreadable PIN must never authorize.
-                    val pinToVerify = pinText
-                    val pinManager = PinManager()
-                    when (val decision = resolvePinGate(repository)) {
-                        is PinGateDecision.NoPinConfigured -> {
-                            errorMessage = "No Armed PIN configured. Set one in Settings before using this action."
-                        }
-                        is PinGateDecision.PinUnreadable -> {
-                            errorMessage = "PIN data is unreadable. Action blocked."
-                        }
-                        is PinGateDecision.Verify -> {
-                            // PBKDF2 (600k rounds) takes about a second; verify off the UI thread.
-                            isVerifying = true
-                            scope.launch {
-                                val ok = withContext(Dispatchers.Default) {
-                                    pinManager.checkPin(
-                                        pinToVerify,
-                                        decision.salt,
-                                        decision.expectedHash,
-                                        decision.iterations,
-                                        decision.algorithm
-                                    ).also { if (it == true) upgradePinRecord(repository, pinManager, pinToVerify, decision) }
-                                }
-                                when (ok) {
-                                    true -> {
-                                        SecurityStateRepository.write { repository.clearPinFailures() }
-                                        onVerified()
-                                    }
-                                    false -> {
-                                        val (attempts, deadline) = SecurityStateRepository.write { repository.recordPinFailure() }
-                                        if (deadline != null) lockoutUntil = deadline
-                                        errorMessage = "Incorrect PIN. Attempt ${attempts.coerceAtMost(PinLockoutPolicy.MAX_ATTEMPTS)} of ${PinLockoutPolicy.MAX_ATTEMPTS}."
-                                    }
-                                    // The keystore could not check the PIN: not a wrong attempt.
-                                    null -> errorMessage = "The PIN could not be checked. Try again."
-                                }
-                                isVerifying = false
-                            }
-                        }
-                    }
-                },
-                enabled = !isLocked && !isVerifying,
-                modifier = Modifier.height(46.dp),
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+        onDismiss = onDismiss,
+        // Read when called: back can arrive before the dialog redraws as checking.
+        onDismissRequest = { if (!isVerifying) onDismiss() },
+        confirmEnabled = !isLocked && !isVerifying,
+        dismissEnabled = !isVerifying
+    ) {
+        if (isLocked) {
+            ScrolledIntoView(key = Unit) {
+                Text(
+                    text = "Too many failed attempts. PIN locked for $remainingSeconds s.",
+                    style = ClearAirType.small,
+                    color = MaterialTheme.colorScheme.error
                 )
-            ) {
-                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isVerifying) {
-                Text("Cancel")
-            }
+        } else {
+            PinField(
+                value = pinText,
+                onValueChange = { input ->
+                    pinText = input.filter { it.isDigit() }
+                    errorMessage = ""
+                },
+                label = "Armed PIN",
+                isError = errorMessage.isNotEmpty(),
+                errorLine = errorMessage.ifEmpty { null }
+            )
         }
-    )
+    }
 }

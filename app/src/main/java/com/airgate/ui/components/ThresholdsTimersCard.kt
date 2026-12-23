@@ -19,7 +19,6 @@ package com.airgate.ui.components
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
 import com.airgate.domain.model.AppConfig
 
 /**
@@ -30,7 +29,7 @@ fun ThresholdsTimersCard(
     config: AppConfig,
     onConfigChange: (AppConfig) -> Unit
 ) {
-    SettingsCard(title = "THRESHOLDS & TIMERS", verticalSpacing = 20.dp) {
+    SettingsCard(title = "THRESHOLDS & TIMERS") {
         // Threat Limit Slider (1 to 10)
         SliderSettingRow(
             title = "Threat Limit (wipeThreshold)",
@@ -43,7 +42,7 @@ fun ThresholdsTimersCard(
             testTag = "threat_limit_slider"
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Alarms Per Breach Slider (2 to 10)
         SliderSettingRow(
@@ -56,7 +55,7 @@ fun ThresholdsTimersCard(
             onValueChange = { onConfigChange(config.copy(notificationsPerBreach = it.toInt())) }
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Continuous Slider for Notification Tail Gap (12h to 7d)
         SliderSettingRow(
@@ -69,7 +68,7 @@ fun ThresholdsTimersCard(
             onValueChange = { onConfigChange(config.copy(notificationTailMinutes = it.toInt())) }
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Continuous Slider for Pre-Wipe Grace Window (0s to 3600s)
         SliderSettingRow(
@@ -83,7 +82,7 @@ fun ThresholdsTimersCard(
             testTag = "grace_window_slider"
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Continuous Slider for Safety Net Check Cadence (1m to 60m)
         SliderSettingRow(
@@ -97,7 +96,7 @@ fun ThresholdsTimersCard(
             testTag = "safety_net_slider"
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Stepper for Clock Skew Floor (1m to 60m)
         SliderSettingRow(

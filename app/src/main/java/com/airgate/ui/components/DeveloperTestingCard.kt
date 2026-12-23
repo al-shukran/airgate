@@ -17,24 +17,22 @@
 package com.airgate.ui.components
 
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.testing.DryRunHarness
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +41,7 @@ import kotlinx.coroutines.withContext
  * Developer & Offline Testing card: the dry-run switch (gated behind a confirmation
  * dialog when turning it OFF) and the one-tap simulation harness triggers.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DeveloperTestingCard(
     config: AppConfig,
@@ -51,7 +50,7 @@ fun DeveloperTestingCard(
     repository: SecurityStateRepository,
     onRequestDryRunDisable: () -> Unit
 ) {
-    SettingsCard(title = "DEVELOPER & OFFLINE TESTING", containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+    SettingsCard(title = "DEVELOPER & OFFLINE TESTING", style = IslandStyle.Quiet) {
         SettingToggleRow(
             title = "Dry-Run Simulation Mode",
             hint = "Changes nothing about normal operation: policy enforcement (airplane mode, ADB block, restrictions) runs for real in every mode. When ON, only the destructive factory reset / user removal is simulated — the wipe screen appears instead of the real wipe. When OFF, the real wipe executes.",
@@ -70,18 +69,12 @@ fun DeveloperTestingCard(
         )
 
         if (config.dryRunMode) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(
                 text = "Simulation Harness Triggers",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.primary
+                style = ClearAirType.label,
+                color = MaterialTheme.colorScheme.onSurface
             )
-            // The default OutlinedButton border uses `outline`, which is nearly
-            // identical to the surfaceVariant card in the light theme (and can be
-            // faint with dynamic color). Force a primary-toned border so the
-            // harness buttons are clearly outlined in both light and dark mode.
-            val harnessBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
             // Simulated breaches run the full enforcement path (~20 Dhizuku binder
             // transactions for hardening); that must never execute on the main
             // thread, so each trigger runs on a background dispatcher.
@@ -92,39 +85,44 @@ fun DeveloperTestingCard(
                     android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            simulate({ DryRunHarness(context, repository).simulateWifiBreach() }, "Simulated Wi-Fi breach (+1 point)")
-                        },
-                        modifier = Modifier.weight(1f),
-                        border = harnessBorder
-                    ) {
-                        Text("Wi-Fi (+1)", fontSize = 12.sp)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            simulate({ DryRunHarness(context, repository).simulateBluetoothBreach() }, "Simulated Bluetooth breach (+1 point)")
-                        },
-                        modifier = Modifier.weight(1f),
-                        border = harnessBorder
-                    ) {
-                        Text("Bluetooth (+1)", fontSize = 12.sp)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            simulate({ DryRunHarness(context, repository).simulateUsbHostAttach() }, "Simulated USB attach (+1 point)")
-                        },
-                        modifier = Modifier.weight(1f),
-                        border = harnessBorder
-                    ) {
-                        Text("USB (+1)", fontSize = 12.sp)
-                    }
-                }
+            // The two share a line while the longest word of either fits half of it.
+            val minButtonWidth = longestWordWidth(
+                MaterialTheme.typography.labelLarge.merge(ClearAirType.button),
+                "Wi-Fi (+1)",
+                "Bluetooth (+1)"
+            ) + SmallCapsuleSidePadding * 2
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                PrimaryActionButton(
+                    text = "Wi-Fi (+1)",
+                    onClick = {
+                        simulate({ DryRunHarness(context, repository).simulateWifiBreach() }, "Simulated Wi-Fi breach (+1 point)")
+                    },
+                    modifier = Modifier.weight(1f).widthIn(min = minButtonWidth),
+                    style = CapsuleStyle.Line,
+                    small = true
+                )
+                PrimaryActionButton(
+                    text = "Bluetooth (+1)",
+                    onClick = {
+                        simulate({ DryRunHarness(context, repository).simulateBluetoothBreach() }, "Simulated Bluetooth breach (+1 point)")
+                    },
+                    modifier = Modifier.weight(1f).widthIn(min = minButtonWidth),
+                    style = CapsuleStyle.Line,
+                    small = true
+                )
             }
+            PrimaryActionButton(
+                text = "USB (+1)",
+                onClick = {
+                    simulate({ DryRunHarness(context, repository).simulateUsbHostAttach() }, "Simulated USB attach (+1 point)")
+                },
+                style = CapsuleStyle.Line,
+                small = true
+            )
         }
     }
 }

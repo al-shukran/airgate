@@ -24,6 +24,8 @@ import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
+import com.airgate.testutil.afterRestart
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,7 +36,7 @@ import org.junit.Test
 class SecurityStateRepositoryTest {
     // InMemorySharedPreferences helper for pure JVM test without Android runtime framework
     private class InMemorySharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? {
             // Mirror real SharedPreferencesImpl: reading a non-string value as a
@@ -776,9 +778,8 @@ class SecurityStateRepositoryTest {
     fun `a refused security-state write leaves the prior persisted state untouched while memory advances`() {
         // When the keystore is broken, a write is refused rather than persisted
         // in plaintext. The in-memory view advances for the current process, but
-        // the refused write never reaches disk: a fresh repository over the same
-        // prefs (e.g. after a restart) sees the prior persisted value, never the
-        // in-memory one.
+        // the refused write never reaches disk: after a restart the prior persisted
+        // value is read, never the in-memory one.
         val healthy = SecurityStateRepository(prefs, JvmPrefsCrypto())
         healthy.setSecurityState(SecurityState.ALARM_ACTIVE)
 
@@ -792,9 +793,9 @@ class SecurityStateRepositoryTest {
         assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
         assertEquals("the in-memory view advances for the current process", SecurityState.WIPING, broken.getSecurityState())
 
-        val reloaded = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val reloaded = SecurityStateRepository(prefs.afterRestart(), JvmPrefsCrypto())
         assertEquals(
-            "a fresh repository must read the persisted value, not the refused one",
+            "a restarted process must read the persisted value, not the refused one",
             SecurityState.ALARM_ACTIVE,
             reloaded.getSecurityState()
         )

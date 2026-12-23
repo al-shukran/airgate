@@ -19,11 +19,44 @@ package com.airgate.data.crypto
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
+import java.security.KeyStoreException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * The aliases in this keystore, for a caller that knows the app has a key. The
+ * platform answers a lookup that failed like one that found nothing (`aliases`
+ * lists none, `containsAlias` is false), so an empty list means that the keystore
+ * could not be read, and throws: a marker is never read as missing then.
+ */
+internal fun KeyStore.listedAliases(): List<String> =
+    aliases().toList().filter { it != PROBE_ALIAS }.ifEmpty { throw KeyStoreException("the keystore could not be read") }
+
+/** The spare key of [aliasesOnceProven]. It is no key of the app: [listedAliases] leaves it out. */
+private const val PROBE_ALIAS = "AirgateKeystoreProbe"
+
+/**
+ * The aliases in this keystore, once it proved that it works: a spare key was
+ * created, listed, read, used and deleted. Throws when any of these fails. Asked
+ * before a key of the app is deleted or created over: a keystore that lists its
+ * keys may still fail every read (Android 8 and 9 list them from files), which
+ * makes healthy keys look damaged, and one that lists none may have failed the
+ * lookup. A spare key left by a killed process is created over.
+ */
+internal fun KeyStore.aliasesOnceProven(generate: (String) -> Unit, use: (SecretKey) -> Unit): List<String> {
+    val aliases = try {
+        generate(PROBE_ALIAS)
+        use(getKey(PROBE_ALIAS, null) as SecretKey)
+        aliases().toList()
+    } finally {
+        deleteEntry(PROBE_ALIAS)
+    }
+    if (PROBE_ALIAS !in aliases) throw KeyStoreException("the keystore could not be read")
+    return aliases - PROBE_ALIAS
+}
 
 /**
  * AndroidKeyStore-backed [PrefsCrypto]: AES-GCM for confidentiality and an
@@ -32,14 +65,14 @@ import javax.crypto.spec.GCMParameterSpec
  * package or a backup.
  *
  * Key aliases are injectable so on-device tests can exercise key loss and
- * regeneration without touching the production keys. A key that exists but
- * cannot be recovered (corrupted / permanently invalidated) is deleted and
- * regenerated so protected values keep working; values encrypted under the lost
- * key can no longer be verified and fail closed at the store layer.
+ * regeneration without touching the production keys. [creation] says what happens
+ * to a key that is missing or cannot be read; when it may not be created now, the
+ * constructor throws and changes nothing.
  */
 class KeystoreManager(
     private val masterKeyAlias: String = KEY_ALIAS,
-    private val hmacKeyAlias: String = HMAC_KEY_ALIAS
+    private val hmacKeyAlias: String = HMAC_KEY_ALIAS,
+    private val creation: KeyCreation = KeyCreation.MISSING
 ) : PrefsCrypto {
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -62,27 +95,25 @@ class KeystoreManager(
     // the keystore daemon per call, which is unavoidable and thread-safe.
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    private val masterKey: SecretKey = recoverKey(masterKeyAlias, ::generateMasterKey)
-    private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey)
+    private val masterKey: SecretKey = recoverKey(masterKeyAlias, ::generateMasterKey) {
+        Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, it) }.doFinal(ByteArray(1))
+    }
+    private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey) {
+        Mac.getInstance("HmacSHA256").apply { init(it) }.doFinal(ByteArray(1))
+    }
 
-    /**
-     * Fetches-or-recovers the key for [alias] via a pure, JVM-testable
-     * [KeystoreKeyRecovery]: an absent key is generated, and an existing key
-     * whose material cannot be recovered (corrupted) is deleted and regenerated.
-     * Regeneration is the recovery path — values encrypted under the lost key
-     * can no longer be verified and fail closed at the store layer, so the owner
-     * re-provisions. Only `UnrecoverableKeyException` triggers regeneration: it
-     * is the documented "key cannot be recovered" signal, and deleting a healthy
-     * key on a transient keystore blip would force an unnecessary full
-     * re-provision.
-     */
-    private fun recoverKey(alias: String, generate: (String) -> Unit): SecretKey {
+    /** The key of [alias], created only as [creation] allows ([KeystoreKeyRecovery]). */
+    private fun recoverKey(alias: String, generate: (String) -> Unit, use: (SecretKey) -> Unit): SecretKey {
         return KeystoreKeyRecovery(
-            containsAlias = { keyStore.containsAlias(it) },
-            readSecretKey = { (keyStore.getEntry(it, null) as KeyStore.SecretKeyEntry).secretKey },
+            // Asked before the key is read: one that reads after the proof is kept.
+            isListed = {
+                it in if (creation == KeyCreation.REPLACE) keyStore.aliasesOnceProven(generate, use) else keyStore.aliases().toList()
+            },
+            // Not getEntry: it hides a failed lookup and a damaged key.
+            readSecretKey = { keyStore.getKey(it, null) as SecretKey? },
             deleteAlias = { keyStore.deleteEntry(it) },
             generateKey = generate
-        ).ensureKey(alias)
+        ).ensureKey(alias, creation)
     }
 
     private fun generateMasterKey(alias: String) {
@@ -137,10 +168,10 @@ class KeystoreManager(
     }
 
     /** The marker is a keystore alias: an app-data file edit cannot delete it. */
-    override fun isStateAnchored(): Boolean = keyStore.containsAlias(STATE_ANCHOR_ALIAS)
+    override fun isStateAnchored(): Boolean = STATE_ANCHOR_ALIAS in keyStore.listedAliases()
 
     override fun anchorState() {
-        if (!keyStore.containsAlias(STATE_ANCHOR_ALIAS)) generateMasterKey(STATE_ANCHOR_ALIAS)
+        if (!isStateAnchored()) generateMasterKey(STATE_ANCHOR_ALIAS)
     }
 
     // Stores using other keys (tests) keep their own marker.
@@ -148,10 +179,10 @@ class KeystoreManager(
         if (hmacKeyAlias == HMAC_KEY_ALIAS) LIVE_ARMED_ALIAS else "$LIVE_ARMED_ALIAS.$hmacKeyAlias"
 
     /** The marker is a keystore alias: an app-data file edit cannot delete it. */
-    override fun isLiveArmed(): Boolean = keyStore.containsAlias(liveArmedAlias)
+    override fun isLiveArmed(): Boolean = liveArmedAlias in keyStore.listedAliases()
 
     override fun recordLiveArmed(live: Boolean) {
-        val present = keyStore.containsAlias(liveArmedAlias)
+        val present = isLiveArmed()
         if (live && !present) generateMasterKey(liveArmedAlias)
         if (!live && present) keyStore.deleteEntry(liveArmedAlias)
     }
@@ -165,13 +196,16 @@ class KeystoreManager(
         .maxOfOrNull { it.removePrefix(wipeDeadlinePrefix).toLong() }
 
     override fun recordWipeDeadline(deadline: Long) {
-        wipeDeadlineAliases().forEach { keyStore.deleteEntry(it) }
-        if (deadline > 0L) generateMasterKey(wipeDeadlinePrefix + deadline)
+        val existing = wipeDeadlineAliases()
+        val alias = wipeDeadlinePrefix + deadline
+        // The new record exists before the old one goes; the highest one counts meanwhile.
+        if (deadline > 0L && alias !in existing) generateMasterKey(alias)
+        (existing - alias).forEach { keyStore.deleteEntry(it) }
     }
 
     private fun wipeDeadlineAliases(): List<String> =
         // A numeric rest only: the default prefix also starts the other stores' names.
-        keyStore.aliases().toList().filter {
+        keyStore.listedAliases().filter {
             it.startsWith(wipeDeadlinePrefix) && it.removePrefix(wipeDeadlinePrefix).toLongOrNull() != null
         }
 
@@ -206,7 +240,7 @@ class KeystoreManager(
     }
 
     private fun numberedAliases(prefix: String): List<Pair<String, Long>> =
-        keyStore.aliases().toList().mapNotNull { alias ->
+        keyStore.listedAliases().mapNotNull { alias ->
             alias.removePrefix(prefix).takeIf { alias.startsWith(prefix) }
                 ?.toLongOrNull()?.let { alias to it }
         }

@@ -17,37 +17,33 @@
 package com.airgate.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,16 +52,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.airgate.R
 import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.ViolationType
 import com.airgate.ui.components.SectionLabel
 import com.airgate.ui.components.ViolationGuideInfo
 import com.airgate.ui.components.ViolationGuideItem
 import com.airgate.ui.components.ViolationGuideLegendCard
+import com.airgate.ui.theme.ClearAirType
 
 /** Static catalogue of every detection, its trigger, and its alarm/point behavior. */
 internal val guideItems: List<ViolationGuideInfo> = listOf(
@@ -177,21 +177,13 @@ internal val guideItems: List<ViolationGuideInfo> = listOf(
     )
 )
 
-private val scoringGroupIcon: (ScoringGroup) -> ImageVector = { group ->
+private val scoringGroupIcon: (ScoringGroup) -> Int = { group ->
     when (group) {
-        ScoringGroup.WIRELESS -> Icons.Filled.Wifi
-        ScoringGroup.USB -> Icons.Filled.Usb
-        ScoringGroup.SYSTEM_TAMPER -> Icons.Filled.Shield
+        ScoringGroup.WIRELESS -> R.drawable.ic_wifi
+        ScoringGroup.USB -> R.drawable.ic_usb
+        ScoringGroup.SYSTEM_TAMPER -> R.drawable.ic_shield
     }
 }
-
-@Composable
-private fun scoringGroupColor(group: ScoringGroup): androidx.compose.ui.graphics.Color =
-    when (group) {
-        ScoringGroup.WIRELESS -> MaterialTheme.colorScheme.primary
-        ScoringGroup.USB -> MaterialTheme.colorScheme.tertiary
-        ScoringGroup.SYSTEM_TAMPER -> MaterialTheme.colorScheme.error
-    }
 
 /**
  * Plain-language reference of every violation: what triggers it, whether it shows the
@@ -215,153 +207,81 @@ fun ViolationGuideContent() {
             (!isSearching || matches(it, normalized))
     }
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(top = 4.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Spacer(modifier = Modifier.height(4.dp))
+        // Search, filters and legend; the 48 dp touch boxes of the chips and the toggle carry part of the gaps.
+        Column {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SearchField(query = query, onQueryChange = { query = it })
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = {
-                Text(
-                    "Search violations\u2026",
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                )
-            },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
-                        Icon(imageVector = Icons.Filled.Clear, contentDescription = "Clear search")
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BehaviorChip("Alarm screen", filterAlarmScreen) { filterAlarmScreen = !filterAlarmScreen }
+                    BehaviorChip("Log only", filterLogOnly) { filterLogOnly = !filterLogOnly }
+                    BehaviorChip("Adds point", filterAddsPoint) { filterAddsPoint = !filterAddsPoint }
+                    BehaviorChip("No point", filterNoPoint) { filterNoPoint = !filterNoPoint }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-            )
-        )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = filterAlarmScreen,
-                onClick = { filterAlarmScreen = !filterAlarmScreen },
-                label = { Text("Alarm screen", fontSize = 13.sp) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                )
-            )
-            FilterChip(
-                selected = filterLogOnly,
-                onClick = { filterLogOnly = !filterLogOnly },
-                label = { Text("Log only", fontSize = 13.sp) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                )
-            )
-            FilterChip(
-                selected = filterAddsPoint,
-                onClick = { filterAddsPoint = !filterAddsPoint },
-                label = { Text("Adds point", fontSize = 13.sp) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                )
-            )
-            FilterChip(
-                selected = filterNoPoint,
-                onClick = { filterNoPoint = !filterNoPoint },
-                label = { Text("No point", fontSize = 13.sp) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                )
-            )
-        }
+                if (isFiltering) {
+                    SectionLabel(
+                        text = if (filteredItems.isEmpty()) "NO MATCHES" else "${filteredItems.size} MATCH${if (filteredItems.size == 1) "" else "ES"}",
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
+            }
 
-        if (isFiltering) {
-            SectionLabel(
-                text = if (filteredItems.isEmpty()) "NO MATCHES" else "${filteredItems.size} MATCH${if (filteredItems.size == 1) "" else "ES"}"
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { guideExpanded = !guideExpanded },
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SectionLabel(
-                text = "HOW TO READ THIS GUIDE",
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-            )
-            Icon(
-                imageVector = if (guideExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                contentDescription = if (guideExpanded) "Collapse guide" else "Expand guide",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        AnimatedVisibility(visible = guideExpanded) {
-            ViolationGuideLegendCard()
+                    .fillMaxWidth()
+                    .clickable { guideExpanded = !guideExpanded }
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionLabel(
+                    text = "HOW TO READ THIS GUIDE",
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = ImageVector.vectorResource(if (guideExpanded) R.drawable.ic_up else R.drawable.ic_down),
+                    contentDescription = if (guideExpanded) "Collapse guide" else "Expand guide",
+                    tint = scheme.onSurface
+                )
+            }
+            AnimatedVisibility(visible = guideExpanded) {
+                ViolationGuideLegendCard(modifier = Modifier.padding(top = 8.dp))
+            }
         }
 
         ScoringGroup.entries.forEach { group ->
             val items = filteredItems.filter { it.violationType.scoringGroup == group }
             if (items.isEmpty()) return@forEach
 
-            val groupColor = scoringGroupColor(group)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = scoringGroupIcon(group),
+                    imageVector = ImageVector.vectorResource(scoringGroupIcon(group)),
                     contentDescription = null,
-                    tint = groupColor,
-                    modifier = Modifier.size(16.dp)
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(24.dp)
                 )
-                Text(
-                    text = group.displayName,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                    color = groupColor
-                )
-                Text(
-                    text = "${items.size}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                SectionLabel(text = group.displayName, modifier = Modifier.weight(1f))
+                Text(text = "${items.size}", style = ClearAirType.meta, color = scheme.onSurfaceVariant)
             }
-            HorizontalDivider(
-                color = groupColor.copy(alpha = 0.15f),
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 items.forEach { item ->
                     ViolationGuideItem(info = item)
                 }
@@ -377,21 +297,20 @@ fun ViolationGuideContent() {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Search,
+                    imageVector = ImageVector.vectorResource(R.drawable.ic_search),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.size(36.dp)
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(28.dp)
                 )
                 Text(
                     text = "No violations match",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = ClearAirType.rowTitle,
+                    color = scheme.onSurface
                 )
                 Text(
                     text = "Try a different search or clear the filters.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = ClearAirType.small,
+                    color = scheme.onSurfaceVariant
                 )
             }
         }
@@ -405,9 +324,9 @@ fun ViolationGuideContent() {
                 verticalAlignment = Alignment.Top
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Shield,
+                    imageVector = ImageVector.vectorResource(R.drawable.ic_shield),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    tint = scheme.onSurfaceVariant,
                     modifier = Modifier
                         .size(13.dp)
                         .padding(top = 1.dp)
@@ -417,13 +336,101 @@ fun ViolationGuideContent() {
                         "In Dry-Run mode the factory reset is simulated; with Dry-Run off the real reset executes.",
                     fontSize = 11.5.sp,
                     lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    color = scheme.onSurfaceVariant
                 )
             }
         }
-
-        Spacer(modifier = Modifier.height(8.dp))
     }
+}
+
+/** The search field, 52 dp at least: Material's own text field stops at 56, so this decorates one. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(16.dp)
+
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        textStyle = ClearAirType.body.copy(color = scheme.onSurface),
+        cursorBrush = SolidColor(scheme.primary),
+        singleLine = true,
+        interactionSource = interactionSource,
+        decorationBox = { innerTextField ->
+            OutlinedTextFieldDefaults.DecorationBox(
+                value = query,
+                innerTextField = innerTextField,
+                enabled = true,
+                singleLine = true,
+                visualTransformation = VisualTransformation.None,
+                interactionSource = interactionSource,
+                placeholder = {
+                    Text(
+                        "Search violations\u2026",
+                        style = ClearAirType.body,
+                        color = scheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_search),
+                        contentDescription = null,
+                        tint = scheme.onSurface
+                    )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(
+                                imageVector = ImageVector.vectorResource(R.drawable.ic_x),
+                                contentDescription = "Clear search",
+                                tint = scheme.onSurface
+                            )
+                        }
+                    }
+                },
+                contentPadding = OutlinedTextFieldDefaults.contentPadding(top = 14.dp, bottom = 14.dp),
+                container = {
+                    Box(
+                        Modifier
+                            .background(scheme.surfaceVariant, shape)
+                            .border(
+                                if (focused) 2.dp else 1.5.dp,
+                                if (focused) scheme.onSurface else scheme.outline,
+                                shape
+                            )
+                    )
+                }
+            )
+        }
+    )
+}
+
+@Composable
+private fun BehaviorChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, style = ClearAirType.label) },
+        modifier = Modifier.heightIn(min = 36.dp),
+        shape = CircleShape,
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = scheme.surface,
+            labelColor = scheme.onSurface,
+            selectedContainerColor = scheme.primary,
+            selectedLabelColor = scheme.onPrimary
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = scheme.outlineVariant
+        )
+    )
 }
 
 private fun matches(info: ViolationGuideInfo, query: String): Boolean {

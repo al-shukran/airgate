@@ -16,16 +16,19 @@
 
 package com.airgate.testutil
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * In-memory [android.content.SharedPreferences] for pure-JVM tests. Mirrors the
  * real implementation's typed-read behavior: reading a value with a different
  * type than it was stored throws [ClassCastException] rather than returning the
- * default.
+ * default. Like the real one it is safe to use from several threads: the stores
+ * write on their protected-writes thread while the test thread reads.
  */
 class InMemorySharedPreferences : android.content.SharedPreferences {
-    private val map = mutableMapOf<String, Any?>()
+    private val map = ConcurrentHashMap<String, Any?>()
 
-    override fun getAll(): MutableMap<String, *> = map
+    override fun getAll(): MutableMap<String, *> = synchronized(map) { HashMap(map) }
     override fun getString(key: String?, defValue: String?): String? {
         val v = map[key] ?: return defValue
         return v as? String ?: throw ClassCastException("$v cannot be cast to String")
@@ -58,8 +61,27 @@ class InMemorySharedPreferences : android.content.SharedPreferences {
         override fun clear(): android.content.SharedPreferences.Editor { clearFlag = true; return this }
         override fun commit(): Boolean { apply(); return true }
         override fun apply() {
-            if (clearFlag) map.clear()
-            tempMap.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+            synchronized(map) {
+                if (clearFlag) map.clear()
+                tempMap.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+            }
         }
     }
+}
+
+/** What a new process finds: the stored values only, in a new object, so nothing the old process kept in memory. */
+fun android.content.SharedPreferences.afterRestart(): InMemorySharedPreferences {
+    val copy = InMemorySharedPreferences()
+    val editor = copy.edit()
+    all.forEach { (key, value) ->
+        when (value) {
+            is String -> editor.putString(key, value)
+            is Long -> editor.putLong(key, value)
+            is Int -> editor.putInt(key, value)
+            is Boolean -> editor.putBoolean(key, value)
+            else -> error("no copy for $key")
+        }
+    }
+    editor.commit()
+    return copy
 }

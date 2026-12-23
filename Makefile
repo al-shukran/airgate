@@ -23,6 +23,9 @@ TESTS ?=
 
 export JAVA_HOME
 
+# One target at a time, also under `make -j`: the captures share one emulator.
+.NOTPARALLEL:
+
 .PHONY: help build release verify-release unit android-test android-test-focused unit-focused lint install install-android-phone update launch verify clean logcat screens screens-dark mockups mockups-only emulator emulator-start emulator-stop
 
 help:
@@ -139,7 +142,8 @@ clean:
 # writes a marker file). The test is run in the background (`&`) so each
 # wait_and_shot below polls for its marker while the test is still parked on the
 # screen, then screencaps the emulator straight to the host filesystem. Theme is
-# set via `cmd uimode night`.
+# set via `cmd uimode night`. Each run starts from cleared app data, so it does
+# not inherit the state the previous capture left behind.
 ANDROID_TEST_APK ?= app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
 # Wait up to 60s for the test to park on view $1, then screenshot it to $2.
@@ -163,8 +167,10 @@ screens: emulator build
 	@$(GRADLE) :app:assembleDebugAndroidTest
 	@$(ADB) -s "$(EMULATOR_DEVICE)" install -r "$(APK)" >/dev/null
 	@$(ADB) -s "$(EMULATOR_DEVICE)" install -r "$(ANDROID_TEST_APK)" >/dev/null
-	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "cmd uimode night no"
-	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "run-as $(APP_ID) sh -c 'rm -f /data/data/com.airgate/files/*.park'" >/dev/null 2>&1 || true
+	@# A cold emulator draws the light status bar incompletely until night mode
+	@# has been switched once.
+	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "cmd uimode night yes; sleep 2; cmd uimode night no; sleep 2"
+	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "pm clear $(APP_ID)" >/dev/null
 	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "am instrument -e class com.airgate.ui.ScreenshotCaptureTest com.airgate.test/androidx.test.runner.AndroidJUnitRunner" >/dev/null 2>&1 &
 	@$(call wait_and_shot, pin-lock, art/screens/guide/pin-lock-light.png)
 	@$(call wait_and_shot, dashboard, art/screens/screen-light.png)
@@ -185,7 +191,7 @@ screens-dark: emulator build
 	@$(ADB) -s "$(EMULATOR_DEVICE)" install -r "$(APK)" >/dev/null
 	@$(ADB) -s "$(EMULATOR_DEVICE)" install -r "$(ANDROID_TEST_APK)" >/dev/null
 	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "cmd uimode night yes"
-	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "run-as $(APP_ID) sh -c 'rm -f /data/data/com.airgate/files/*.park'" >/dev/null 2>&1 || true
+	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "pm clear $(APP_ID)" >/dev/null
 	@$(ADB) -s "$(EMULATOR_DEVICE)" shell "am instrument -e class com.airgate.ui.ScreenshotCaptureTest com.airgate.test/androidx.test.runner.AndroidJUnitRunner" >/dev/null 2>&1 &
 	@$(call wait_and_shot, pin-lock, art/screens/guide/pin-lock-dark.png)
 	@$(call wait_and_shot, dashboard, art/screens/screen-dark.png)

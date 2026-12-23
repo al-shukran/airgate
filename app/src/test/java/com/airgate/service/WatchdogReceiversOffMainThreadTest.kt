@@ -32,6 +32,7 @@ import com.airgate.detector.UsbDetector
 import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import com.airgate.testutil.destroyAndWait
 import com.airgate.testutil.drainProtectedWrites
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -81,7 +82,7 @@ class WatchdogReceiversOffMainThreadTest {
                 assertNotEquals("${it.broadcastReceiver} runs on the main thread", Looper.getMainLooper(), scheduler.looper)
             }
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 
@@ -139,7 +140,7 @@ class WatchdogReceiversOffMainThreadTest {
             val onMain = generated.filterValues { it == Looper.getMainLooper().thread }.keys
             assertTrue("keys generated on the main thread: $onMain", onMain.isEmpty())
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 }
