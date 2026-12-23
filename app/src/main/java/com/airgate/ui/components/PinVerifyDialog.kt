@@ -121,6 +121,8 @@ fun PinVerifyDialog(
             }
         },
         onDismiss = onDismiss,
+        // Read when called: back can arrive before the dialog redraws as checking.
+        onDismissRequest = { if (!isVerifying) onDismiss() },
         confirmEnabled = !isLocked && !isVerifying,
         dismissEnabled = !isVerifying
     ) {

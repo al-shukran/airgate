@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.airgate.R
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.policy.ShieldLayerStatus
+import com.airgate.ui.components.longestWordWidth
 import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.policy.ShieldStatusChecker
 import com.airgate.ui.components.HeroIconBadge
@@ -223,7 +224,10 @@ private fun VectorStatusRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.weight(1f).widthIn(min = longestWordWidth(ClearAirType.rowTitle, title)),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(text = title, style = ClearAirType.rowTitle, color = scheme.onSurface)
                 Text(text = explanation, style = ClearAirType.small, color = scheme.onSurfaceVariant)
             }

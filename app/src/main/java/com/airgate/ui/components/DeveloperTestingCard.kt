@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -84,7 +85,12 @@ fun DeveloperTestingCard(
                     android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-            // The two share a line while their words fit.
+            // The two share a line while the longest word of either fits half of it.
+            val minButtonWidth = longestWordWidth(
+                MaterialTheme.typography.labelLarge.merge(ClearAirType.button),
+                "Wi-Fi (+1)",
+                "Bluetooth (+1)"
+            ) + SmallCapsuleSidePadding * 2
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -95,7 +101,7 @@ fun DeveloperTestingCard(
                     onClick = {
                         simulate({ DryRunHarness(context, repository).simulateWifiBreach() }, "Simulated Wi-Fi breach (+1 point)")
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).widthIn(min = minButtonWidth),
                     style = CapsuleStyle.Line,
                     small = true
                 )
@@ -104,7 +110,7 @@ fun DeveloperTestingCard(
                     onClick = {
                         simulate({ DryRunHarness(context, repository).simulateBluetoothBreach() }, "Simulated Bluetooth breach (+1 point)")
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).widthIn(min = minButtonWidth),
                     style = CapsuleStyle.Line,
                     small = true
                 )
