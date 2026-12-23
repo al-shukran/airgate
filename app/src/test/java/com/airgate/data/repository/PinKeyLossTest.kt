@@ -14,8 +14,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */package com.airgate.data.repository
 
+import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.crypto.PrefsCrypto
+import com.airgate.testutil.FailingCommits
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.ui.components.PinGateDecision
 import com.airgate.ui.components.resolvePinGate
@@ -41,9 +45,12 @@ class PinKeyLossTest {
         repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
     }
 
-    private fun repository() = SecurityStateRepository(
-        InMemorySharedPreferences(),
-        JvmPrefsCrypto(),
+    private fun repository(
+        crypto: PrefsCrypto = JvmPrefsCrypto(),
+        prefs: SharedPreferences = InMemorySharedPreferences()
+    ) = SecurityStateRepository(
+        prefs,
+        crypto,
         elapsedRealtimeProvider = { 0L },
         pinKeyAvailable = {
             if (!keystoreAnswers) throw java.security.ProviderException("keystore unavailable")
@@ -63,6 +70,62 @@ class PinKeyLossTest {
         // a PIN set again before the next audit tick cannot hide the loss.
         assertEquals(null, repository.usablePinData())
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `one loss latches tamper once, also when the new PIN is saved at the third try`() {
+        val crypto = FailingReadsCrypto()
+        val prefs = FailingCommits()
+        val repository = repository(crypto, prefs)
+        repository.savePin(ByteArray(32), ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        keyPresent = false
+        assertEquals(StoredPin.Lost, repository.readPin())
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+
+        // The key made for the new PIN does not bring the old PIN back.
+        keyPresent = true
+        assertEquals(StoredPin.Lost, repository.readPin())
+        crypto.failEncryptFor += "pin_record"
+        assertFalse(repository.savePin(ByteArray(32) { 1 }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+        crypto.failEncryptFor.clear()
+        prefs.failCommits = true
+        assertFalse(repository.savePin(ByteArray(32) { 1 }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+        prefs.failCommits = false
+        assertTrue(repository.savePin(ByteArray(32) { 1 }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+        assertTrue(repository.isPinUsable())
+    }
+
+    @Test
+    fun `a loss first found while a new PIN is saved latches tamper`() {
+        val repository = repository()
+        repository.savePin(ByteArray(32), ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        keyPresent = false
+
+        assertTrue(repository.savePin(ByteArray(32) { 1 }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+
+        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `after a loss, a later loss and an unverified replacement latch tamper again`() {
+        val prefs = InMemorySharedPreferences()
+        val repository = SecurityStateRepository(prefs, JvmPrefsCrypto(), pinKeyAvailable = { true }, elapsedRealtimeProvider = { 0L })
+        fun save(fill: Byte) = assertTrue(
+            repository.savePin(ByteArray(32) { fill }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        )
+        save(1)
+        repeat(2) {
+            prefs.edit().remove("pin_record").commit()
+            assertEquals(StoredPin.Lost, repository.readPin())
+            assertTrue("each loss latches", ProtectedPrefsStore.consumeProcessTamperFlag())
+            save(2)
+            assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+        }
+
+        save(3)
+        assertTrue("a PIN that was not lost needs the old one", ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test

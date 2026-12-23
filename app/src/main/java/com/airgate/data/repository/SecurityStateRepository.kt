@@ -103,6 +103,12 @@ class SecurityStateRepository(
 
         private val queuedClockBaselines = java.util.WeakHashMap<SharedPreferences, String>()
 
+        /**
+         * The stored PIN record ([PinStore.storedRecord]) last read as lost, by
+         * preferences file, until a new PIN is saved. Guarded by itself.
+         */
+        private val lostPinRecords = java.util.WeakHashMap<SharedPreferences, List<String?>>()
+
         /** Runs [block] on the write thread and waits for it without blocking the calling thread. */
         suspend fun <T> write(block: () -> T): T = writeAsync(block).await()
 
@@ -238,21 +244,30 @@ class SecurityStateRepository(
      * The state of the stored PIN. A record is usable when it is readable and,
      * for a keystore-keyed one ([PinManager.KEYED_ALGORITHM]), its keystore key
      * still exists. A keyed record whose key is gone is lost, never a wrong PIN,
-     * so it cannot feed the lockout. A lost PIN latches tamper at this read, so
-     * a PIN set again before the next audit tick cannot hide the loss; a
+     * so it cannot feed the lockout. A lost PIN latches tamper at the first read
+     * that finds it, so a PIN set again before the next audit tick cannot hide
+     * the loss. Its record then stays lost, without latching again, until a new
+     * PIN is saved: the key made for that PIN does not bring the old one back. A
      * keystore that cannot answer is recorded as an operational failure instead
      * and reads as [StoredPin.CouldNotCheck].
      */
     fun readPin(): StoredPin {
+        val record = pinStore.storedRecord()
+        if (synchronized(lostPinRecords) { lostPinRecords[prefs] } == record) return StoredPin.Lost
         val pin = pinStore.readPin()
-        if (pin !is StoredPin.Usable || pin.data.algorithm != PinManager.KEYED_ALGORITHM) return pin
-        val keyPresent = try {
-            pinKeyAvailable()
-        } catch (e: Exception) {
-            ProtectedPrefsStore.markOperationalFailure()
-            return StoredPin.CouldNotCheck
+        val lost = when {
+            pin !is StoredPin.Usable -> pin is StoredPin.Lost
+            pin.data.algorithm != PinManager.KEYED_ALGORITHM -> false
+            else -> try {
+                !pinKeyAvailable()
+            } catch (e: Exception) {
+                ProtectedPrefsStore.markOperationalFailure()
+                return StoredPin.CouldNotCheck
+            }
         }
-        if (keyPresent) return pin
+        if (!lost) return pin
+        // Not when a new PIN was saved meanwhile: that save ended this loss.
+        synchronized(lostPinRecords) { if (pinStore.storedRecord() == record) lostPinRecords[prefs] = record }
         ProtectedPrefsStore.markTampered()
         return StoredPin.Lost
     }
@@ -261,8 +276,8 @@ class SecurityStateRepository(
      * Persists the complete PIN credential as one atomic, versioned record.
      *
      * Replacing a stored PIN that is not lost needs the old one: without
-     * [currentPinVerified] such a save latches tamper. A lost PIN latched it
-     * when it was read.
+     * [currentPinVerified] such a save latches tamper. A lost PIN latches
+     * it when it is first read ([readPin]), not again when it is replaced.
      *
      * @return true when the credential was durably persisted; false when the
      *   write was refused or failed, in which case the previous credential (if
@@ -276,8 +291,13 @@ class SecurityStateRepository(
         currentPinVerified: Boolean = false
     ): Boolean = synchronized(pinWriteLock) {
         val unverifiedReplace = !currentPinVerified && pinStore.isPinStored() &&
-            ProtectedPrefsStore.withoutTamperLatch { readPin() } !is StoredPin.Lost
+            ProtectedPrefsStore.withoutOutageCount { readPin() } !is StoredPin.Lost
         val saved = pinStore.savePin(pinHash, salt, iterations, algorithm)
+        synchronized(lostPinRecords) {
+            // A failed disk write still changes the record in memory: the PIN stays lost until one is saved.
+            if (saved) lostPinRecords.remove(prefs)
+            else if (prefs in lostPinRecords) lostPinRecords[prefs] = pinStore.storedRecord()
+        }
         if (saved && unverifiedReplace) ProtectedPrefsStore.markTampered()
         saved
     }

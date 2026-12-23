@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Setting a new Armed PIN after the old one was lost no longer starts the tamper response a second time: a wipe countdown cancelled with the new PIN stays cancelled.
 - A wipe countdown whose deadline could not be stored no longer stays stuck after a restart: it starts a full grace window again.
 - A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
 - Turning the Paranoid Mode preset off keeps Dry-Run, Device Protection Bypassed alarms and Include FRP Reset Data as they were (it reset them to their defaults, turning Dry-Run on).

@@ -195,6 +195,9 @@ internal class PinStore(
     fun isPinStored(): Boolean =
         prefs.contains(KEY_PIN_RECORD) || (prefs.contains(KEY_PIN_HASH) && prefs.contains(KEY_PIN_SALT))
 
+    /** The credential as it is in the file, neither verified nor decrypted: equal values are the same record. */
+    fun storedRecord(): List<String?> = listOf(KEY_PIN_RECORD, KEY_PIN_HASH, KEY_PIN_SALT).map(store::readRawPref)
+
     /**
      * The stored credential; the keystore key of a keyed record is not checked
      * here. A record that cannot be read latches tamper, a Keystore failure does not.
