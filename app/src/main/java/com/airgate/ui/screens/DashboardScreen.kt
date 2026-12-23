@@ -16,29 +16,29 @@
 
 package com.airgate.ui.screens
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -49,14 +49,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.airgate.R
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.SecurityState
@@ -68,15 +71,19 @@ import kotlinx.coroutines.withContext
 
 import com.airgate.policy.ShieldLayerStatus
 import com.airgate.policy.ShieldStatusChecker
+import com.airgate.ui.components.CapsuleStyle
+import com.airgate.ui.components.ClearAirSnackbarHost
 import com.airgate.ui.components.DashboardThreatScoreCard
 import com.airgate.ui.components.MasterActivationCard
 import com.airgate.ui.components.ModeLabel
 import com.airgate.ui.components.PendingAlarmBanner
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PausePinDialog
+import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.ShieldStatusCard
 import com.airgate.ui.components.awaitStoredConfig
 import com.airgate.ui.components.rememberStoredConfig
+import com.airgate.ui.theme.ClearAirType
 
 /**
  * [onClearStreakRequested] runs on the protected-write thread
@@ -175,44 +182,18 @@ fun DashboardScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "Airgate",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp
-                        )
-                        Text(
-                            text = "Air-Gapped Shield",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    ModeLabel(dryRun = config.dryRunMode)
-                    Spacer(modifier = Modifier.width(20.dp))
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                )
-            )
-        }
+        snackbarHost = { ClearAirSnackbarHost(snackbarHostState) },
+        topBar = { HomeTopBar(dryRun = config.dryRunMode) }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 20.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(modifier = Modifier.height(4.dp))
-
             // Persistent in-app alarm banner: presented until the owner
             // acknowledges with the Armed PIN. Never dismissable by navigation.
             val alarm = pendingAlarm
@@ -275,27 +256,12 @@ fun DashboardScreen(
             // Shield Status Overview Card
             ShieldStatusCard(shieldStatuses = shieldStatuses)
 
-            Button(
+            PrimaryActionButton(
+                text = if (streak > 0) "Clear Threat Streak ($streak pts)" else "Streak Cleared (0 pts)",
                 onClick = { showClearStreakPinDialog = true },
                 enabled = streak > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                )
-            ) {
-                Text(
-                    text = if (streak > 0) "Clear Threat Streak ($streak pts)" else "Streak Cleared (0 pts)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-            }
+                style = CapsuleStyle.Danger
+            )
 
             if (showClearStreakPinDialog) {
                 PinVerifyDialog(
@@ -367,8 +333,46 @@ fun DashboardScreen(
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+}
+
+/** Home's top bar: brand tile, name and mode pill. It grows when large text wraps. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeTopBar(dryRun: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(TopAppBarDefaults.windowInsets)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colorResource(R.color.ic_launcher_background)),
+            contentAlignment = Alignment.Center
+        ) {
+            // A launcher shows the middle 72 of the icon's 108 units.
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                modifier = Modifier.requiredSize(54.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = "Airgate", style = ClearAirType.rowTitle)
+            Text(
+                text = "Air-Gapped Shield",
+                style = ClearAirType.meta,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        ModeLabel(dryRun = dryRun)
     }
 }

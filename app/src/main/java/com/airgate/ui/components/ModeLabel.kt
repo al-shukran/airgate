@@ -17,52 +17,42 @@
 package com.airgate.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.ui.theme.ClearAirType
 
 /** Top-bar pill showing whether the app runs in DRY (test) or LIVE mode. */
 @Composable
 fun ModeLabel(dryRun: Boolean) {
-    val color = if (dryRun) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = color.copy(alpha = 0.14f)
-    ) {
+    val scheme = MaterialTheme.colorScheme
+    val (fill, content) = if (dryRun) {
+        scheme.secondaryContainer to scheme.onSecondaryContainer
+    } else {
+        scheme.errorContainer to scheme.onErrorContainer
+    }
+    Surface(shape = CircleShape, color = fill, contentColor = content) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .size(8.dp)
-                    .clip(CircleShape)
-                    .background(color)
+                    .background(content, CircleShape)
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = if (dryRun) "DRY" else "LIVE",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp,
-                color = color
-            )
+            Text(text = if (dryRun) "DRY" else "LIVE", style = ClearAirType.label)
         }
     }
 }

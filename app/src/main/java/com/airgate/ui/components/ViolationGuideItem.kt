@@ -23,19 +23,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.ViolationType
+import com.airgate.ui.theme.ClearAirType
 
 /** Static description of one violation used by the guide screen. */
 data class ViolationGuideInfo(
@@ -46,108 +40,43 @@ data class ViolationGuideInfo(
     val note: String? = null
 )
 
-/**
- * One row in the Violation Guide: the violation name and trigger, behavior badges,
- * and an optional note section. Log-only items use a subtler background.
- */
+/** One violation of the Guide: its name, behaviour pills, trigger and optional note. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ViolationGuideItem(info: ViolationGuideInfo) {
-    val cardBackground = if (info.alarmScreen) {
-        MaterialTheme.colorScheme.surface
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-    }
+    val scheme = MaterialTheme.colorScheme
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(10.dp),
-        color = cardBackground
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
+    Island(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // The pills move under the title when both do not fit on one line.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = info.violationType.description,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+                    style = ClearAirType.rowTitle,
+                    color = scheme.onSurface,
+                    modifier = Modifier.padding(end = 12.dp)
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    GuideBadge(
-                        label = if (info.alarmScreen) "Alarm" else "Log only",
-                        backgroundColor = if (info.alarmScreen) {
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.1f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        },
-                        textColor = if (info.alarmScreen) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill(
+                        text = if (info.alarmScreen) "Alarm" else "Log only",
+                        tone = if (info.alarmScreen) PillTone.Problem else PillTone.Neutral
                     )
-                    GuideBadge(
-                        label = if (info.addsPoint) "1 pt" else "No pt",
-                        backgroundColor = if (info.addsPoint) {
-                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.1f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        },
-                        textColor = if (info.addsPoint) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                    Pill(
+                        text = if (info.addsPoint) "1 pt" else "No pt",
+                        tone = if (info.addsPoint) PillTone.Warning else PillTone.Neutral
                     )
                 }
             }
 
-            Text(
-                text = info.trigger,
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(text = info.trigger, style = ClearAirType.small, color = scheme.onSurface)
 
             info.note?.let { note ->
-                Text(
-                    text = note,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                )
+                Text(text = note, style = ClearAirType.small, color = scheme.onSurfaceVariant)
             }
         }
-    }
-}
-
-/** Small pill used for the alarm / point badges. */
-@Composable
-fun GuideBadge(
-    label: String,
-    backgroundColor: Color,
-    textColor: Color
-) {
-    Surface(shape = RoundedCornerShape(20.dp), color = backgroundColor) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            fontWeight = FontWeight.Medium,
-            fontSize = 10.5.sp,
-            color = textColor
-        )
     }
 }

@@ -28,15 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
 import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -131,7 +128,7 @@ fun MasterControlsCard(
             }
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         SettingToggleRow(
             title = "Paranoid Mode Preset",
@@ -188,7 +185,7 @@ fun MasterControlsCard(
             }
         )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // Enforce, verify against the device, then commit or revert. Runs off the
         // main thread: each policy write is a Dhizuku binder transaction, and a
@@ -257,9 +254,8 @@ fun MasterControlsCard(
         if (blockStatus.isNotEmpty()) {
             Text(
                 text = blockStatus,
-                fontSize = 12.sp,
-                color = if (blockIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 16.sp
+                style = ClearAirType.small,
+                color = if (blockIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

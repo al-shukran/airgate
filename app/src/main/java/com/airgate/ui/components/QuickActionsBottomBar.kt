@@ -16,31 +16,28 @@
 
 package com.airgate.ui.components
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
+import com.airgate.R
 import com.airgate.Screen
 
 /**
- * Quick Actions rendered as a persistent bottom navigation bar: a hairline
- * separator, navigation-bar inset, and equal-width items. Items are
- * [QuickActionNavItem] so the ripple covers the whole cell, MUI-style, and
- * selection is a pure color swap.
+ * Quick Actions rendered as a persistent bottom tab bar on the paper background: a
+ * hairline separator, navigation-bar inset, and equal-width items. Items are
+ * [QuickActionNavItem] so the ripple covers the whole cell, MUI-style.
  */
 @Composable
 fun QuickActionsBottomBar(
@@ -48,52 +45,55 @@ fun QuickActionsBottomBar(
     onSelect: (Screen) -> Unit,
     enabled: Boolean = true
 ) {
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val outlineColor = MaterialTheme.colorScheme.outlineVariant
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(surfaceColor)
-            .navigationBarsPadding()
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
-                .background(outlineColor)
-        )
-        NavigationBar(
-            containerColor = surfaceColor,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 3.dp,
-            windowInsets = WindowInsets(0, 0, 0, 0),
-            modifier = Modifier.fillMaxWidth()
+                .navigationBarsPadding()
         ) {
-            quickActionTabs.forEach { tab ->
-                QuickActionNavItem(
-                    selected = currentScreen == tab.screen,
-                    enabled = enabled,
-                    onClick = { onSelect(tab.screen) },
-                    icon = tab.icon,
-                    label = tab.label,
-                    testTag = tab.testTag
-                )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+                    .selectableGroup()
+            ) {
+                quickActionTabs.forEach { tab ->
+                    QuickActionNavItem(
+                        selected = currentScreen.parentTab == tab.screen,
+                        enabled = enabled,
+                        onClick = { onSelect(tab.screen) },
+                        icon = ImageVector.vectorResource(tab.icon),
+                        label = tab.label,
+                        testTag = tab.testTag
+                    )
+                }
             }
         }
     }
 }
 
+/** The tab a screen belongs to: the PIN gate and Change PIN have none of their own. */
+private val Screen.parentTab: Screen
+    get() = when (this) {
+        Screen.AUTH_PIN -> Screen.DASHBOARD
+        Screen.PIN_MANAGEMENT -> Screen.SETTINGS
+        else -> this
+    }
+
 private data class QuickActionTab(
     val screen: Screen,
     val label: String,
-    val icon: ImageVector,
+    @DrawableRes val icon: Int,
     val testTag: String
 )
 
 private val quickActionTabs = listOf(
-    QuickActionTab(Screen.DASHBOARD, "Home", Icons.Filled.Home, "tabDashboard"),
-    QuickActionTab(Screen.BREACH_DETAILS, "Activity", Icons.Filled.Shield, "tabActivity"),
-    QuickActionTab(Screen.SETTINGS, "Settings", Icons.Filled.Settings, "tabSettings"),
-    QuickActionTab(Screen.VIOLATION_GUIDE, "Guide", Icons.Filled.Warning, "tabGuide")
+    QuickActionTab(Screen.DASHBOARD, "Home", R.drawable.ic_home, "tabDashboard"),
+    QuickActionTab(Screen.BREACH_DETAILS, "Activity", R.drawable.ic_shield, "tabActivity"),
+    QuickActionTab(Screen.SETTINGS, "Settings", R.drawable.ic_gear, "tabSettings"),
+    QuickActionTab(Screen.VIOLATION_GUIDE, "Guide", R.drawable.ic_warn, "tabGuide")
 )
