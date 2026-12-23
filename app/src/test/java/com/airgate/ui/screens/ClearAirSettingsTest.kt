@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -56,6 +58,7 @@ import com.airgate.ui.components.ThresholdsTimersCard
 import com.airgate.ui.theme.AirgateTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -189,15 +192,45 @@ class ClearAirSettingsTest {
         listOf("Wi-Fi (+1)", "Bluetooth (+1)", "USB (+1)").forEach(::assertWholeWords)
     }
 
+    @Test
+    @Config(qualifiers = "w360dp-h740dp-xhdpi")
+    fun resetButtonShowsItsWholeLabelAt200Percent() {
+        showSettings(fontScale = 2f)
+        composeRule.onNodeWithText("Reset to factory defaults").performScrollTo()
+
+        val layout = layoutOf("Reset to factory defaults")
+        assertTrue("the label must wrap for this test", layout.lineCount > 1)
+        assertFalse("the label is cut off", layout.hasVisualOverflow)
+    }
+
     /** The shared bar of Settings, Security Activity, Guide and Change PIN grows with its title. */
     @Test
     @Config(qualifiers = "w320dp-h640dp-xhdpi")
     fun backBarTitleIsNotClippedAt200Percent() {
-        show(fontScale = 2f) { BackNavigationTopAppBar(title = "Security Activity", onBack = {}) }
+        showBarAbove("Security Activity", fontScale = 2f)
 
         assertTrue("the title must wrap for this test", layoutOf("Security Activity").lineCount > 1)
-        val node = composeRule.onNodeWithText("Security Activity", useUnmergedTree = true).fetchSemanticsNode()
+        val title = composeRule.onNodeWithText("Security Activity", useUnmergedTree = true)
+        val node = title.fetchSemanticsNode()
         assertEquals("the title is clipped", node.size.toSize(), node.boundsInRoot.size)
+        val bounds = title.getUnclippedBoundsInRoot()
+        val content = composeRule.onNodeWithText("Content").getUnclippedBoundsInRoot()
+        assertTrue("the title touches the top of the bar", bounds.top >= 8.dp)
+        assertTrue("the title touches the content below the bar", content.top - bounds.bottom >= 8.dp)
+    }
+
+    @Test
+    fun backBarWithAOneLineTitleKeepsItsHeight() {
+        showBarAbove("Guide")
+
+        assertEquals(64.dp, composeRule.onNodeWithText("Content").getUnclippedBoundsInRoot().top)
+    }
+
+    private fun showBarAbove(title: String, fontScale: Float = 1f) = show(fontScale) {
+        Column {
+            BackNavigationTopAppBar(title = title, onBack = {})
+            Text("Content")
+        }
     }
 
     private fun arm() {

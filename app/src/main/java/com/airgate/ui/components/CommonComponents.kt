@@ -250,7 +250,8 @@ fun BackNavigationTopAppBar(
 ) {
     TopAppBar(
         modifier = modifier,
-        title = { Text(title) },
+        // Room around a title that wraps. A one-line title keeps the 64 dp bar.
+        title = { Text(title, modifier = Modifier.padding(vertical = 8.dp)) },
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(
