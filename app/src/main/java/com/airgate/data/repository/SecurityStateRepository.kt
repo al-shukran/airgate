@@ -191,7 +191,16 @@ class SecurityStateRepository(
         enforcementStateStore.migrateLegacyWipeDeadline()
     }
 
-    fun consumeStateTamperFlag(): Boolean = store.consumeTamperFlag()
+    /**
+     * True when stored state was found tampered with, or for a PIN set without the
+     * old one or before an audit tick answered the loss of the old one. The first
+     * is cleared here, the second by [answerPinSet]. Both are taken under the lock
+     * of [savePin], so one save is never seen in part and answered twice.
+     */
+    fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
+        val pinUnanswered = pinStore.isUnanswered()
+        store.consumeTamperFlag() || pinUnanswered
+    }
 
     /**
      * Called once per audit tick: true when the Keystore failed in each of the
@@ -307,14 +316,8 @@ class SecurityStateRepository(
         }
     }
 
-    /**
-     * True for a PIN set without the old one, or before an audit tick answered the
-     * loss of the old one, until an audit tick answers it ([answerUnansweredPin]).
-     */
-    fun isPinUnanswered(): Boolean = pinStore.isUnanswered()
-
-    /** Called by the audit tick that started the tamper response for a PIN that [isPinUnanswered]. */
-    fun answerUnansweredPin() = synchronized(pinWriteLock) { pinStore.answerUnanswered() }
+    /** Called by the audit tick once it started the tamper response, which also answers how the PIN was set. */
+    fun answerPinSet() = synchronized(pinWriteLock) { pinStore.answerUnanswered() }
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
@@ -322,7 +325,7 @@ class SecurityStateRepository(
      * Replacing a stored PIN that is not lost needs the old one: without
      * [currentPinVerified] such a save latches tamper. A lost PIN latched it
      * when it was read. The latch ends with the process, so a PIN saved before an
-     * audit tick answered either one is also marked in the store ([isPinUnanswered]).
+     * audit tick answered either one is also marked in the store until [answerPinSet].
      *
      * @return true when the credential was durably persisted; false when the
      *   write was refused or failed, in which case the previous credential (if

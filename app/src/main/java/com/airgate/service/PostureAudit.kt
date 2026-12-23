@@ -177,13 +177,11 @@ class PostureAudit(
     }
 
     private fun processPendingStateTamper(): Boolean {
-        // The latch ends with the process; the mark of a PIN does not.
-        val pinUnanswered = repository.isPinUnanswered()
-        if (!repository.consumeStateTamperFlag() && !pinUnanswered) return false
+        if (!repository.consumeStateTamperFlag()) return false
         threatEngine.processStateTamperBreach(
             reason = "Protected state failed to decrypt (tamper)"
         )
-        if (pinUnanswered) repository.answerUnansweredPin()
+        repository.answerPinSet()
         return true
     }
 
@@ -211,6 +209,7 @@ class PostureAudit(
         threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"
         )
+        repository.answerPinSet()
         return true
     }
 }

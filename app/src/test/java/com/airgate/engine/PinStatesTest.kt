@@ -47,6 +47,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
 
 /**
  * What the Armed PIN reads as, and how often the tamper response starts, for each
@@ -199,6 +200,29 @@ class PinStatesTest {
         assertResponses(1)
     }
 
+    @Test
+    fun `an audit check during the save of a PIN answers the save once`() {
+        armed()
+        var check: Thread? = null
+        val stored = prefs
+        prefs = object : SharedPreferences by stored {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = stored.edit()
+                return object : SharedPreferences.Editor by editor {
+                    // The record is stored, and savePin has not returned yet.
+                    override fun commit() = editor.commit().also {
+                        if (check == null) check = thread { auditChecks() }.also { it.join(1_000) }
+                    }
+                }
+            }
+        }
+        app = open()
+        setNewPin()
+        check!!.join()
+        assertResponses(1)
+        assertResponsesAfterDisarm(1)
+    }
+
     // --- The PIN key is missing, then back ---
 
     @Test
@@ -348,6 +372,24 @@ class PinStatesTest {
         auditChecks()
         assertLost()
         setNewPin()
+        assertResponsesAfterDisarm(1)
+    }
+
+    @Test
+    fun `a PIN set while an audit check reads the loss is answered once`() {
+        armed()
+        var set = false
+        watchdog = SecurityStateRepository(
+            prefs,
+            pinKeyAvailable = {
+                PinManager.pinKeyExists().also { exists -> if (!exists && !set) { set = true; setNewPin() } }
+            },
+            elapsedRealtimeProvider = { elapsed }
+        )
+        keyGone()
+        auditChecks()
+        assertTrue("set during the check", set)
+        assertResponses(1)
         assertResponsesAfterDisarm(1)
     }
 
