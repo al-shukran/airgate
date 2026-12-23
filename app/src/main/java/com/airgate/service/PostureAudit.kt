@@ -63,7 +63,7 @@ class PostureAudit(
         retryRejectedWipe()
         threatEngine.reconcileUnreadCountdown()
         checkAlarmAccess()
-        // Last, so a Keystore failure this tick's own reads met counts for this tick.
+        // Last, so a Keystore failure met anywhere in this tick counts for this tick.
         val keystoreOutage = processKeystoreOutage()
         return stateTampered || pinTampered || keystoreOutage
     }

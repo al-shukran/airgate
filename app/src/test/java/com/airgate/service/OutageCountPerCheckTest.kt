@@ -1,0 +1,196 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.service
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.SecurityState
+import com.airgate.engine.AlarmNotifier
+import com.airgate.engine.GraceWipeScheduler
+import com.airgate.engine.ThreatEngine
+import com.airgate.testutil.FailingReadsCrypto
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
+import kotlin.concurrent.thread
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * A Keystore failure counts for the audit check whose own work met it, the clock
+ * checkpoint included, and for no other one. Three failed checks in a row start
+ * the tamper response at the third. Every test runs whole audit ticks on an armed,
+ * live watchdog without a breach, once with no grace window and once with one.
+ */
+@RunWith(AndroidJUnit4::class)
+class OutageCountPerCheckTest {
+
+    private class Binder : DhizukuBinderWrapper {
+        var wipes = 0
+        override fun isPermissionGranted() = true
+        override fun bindUserService(componentName: ComponentName, connection: Any) = true
+        override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
+        override fun addUserRestriction(admin: ComponentName, key: String) = true
+        override fun clearUserRestriction(admin: ComponentName, key: String) = true
+        override fun wipeDevice(flags: Int): Boolean { wipes++; return true }
+    }
+
+    private class Notifier(context: Context) : AlarmNotifier(context) {
+        override fun launch(event: BreachEvent) {}
+        override fun launchCountdown() {}
+        override fun launchWipeFailure() {}
+    }
+
+    private class Sched : GraceWipeScheduler(ContextWrapper(null), { 0L }) {
+        override fun canScheduleExactAlarms() = true
+        override fun schedule(config: AppConfig) = WipeScheduleResult.EXACT_SCHEDULED
+        override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED
+        override fun cancel() {}
+    }
+
+    /** One armed, live install; [check] runs one audit tick as the watchdog does. */
+    private inner class Watchdog(graceSeconds: Int) {
+        val crypto = FailingReadsCrypto()
+        private val context = ApplicationProvider.getApplicationContext<Context>()
+        private val prefs = InMemorySharedPreferences()
+        private val binder = Binder()
+        private var elapsed = 5_000L
+        private val config = AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds)
+        val repo: SecurityStateRepository
+        private val audit: PostureAudit
+
+        init {
+            open().apply {
+                assertTrue(savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM))
+                assertEquals(config, saveConfig(config, armedPinVerified = true))
+                setSecurityState(SecurityState.ARMED_COMPLIANT)
+            }
+            drainProtectedWrites()
+            repo = open()
+            val dhizuku = DhizukuManager(context, binder)
+            val engine = ThreatEngine(context, repo, dhizuku, alarmNotifier = Notifier(context), graceWipeScheduler = Sched())
+            audit = PostureAudit(context, repo, dhizuku, engine, expectedSignatureHash = "x")
+        }
+
+        /** Another repository of the process, as a screen or a receiver has; nothing is cached in it. */
+        fun open() = SecurityStateRepository(prefs, crypto, pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed })
+
+        fun check(poll: () -> Unit = {}) {
+            elapsed += 10_000L
+            AuditLoop.tick(
+                ensureNetworkRegistration = {},
+                checkWifiRadioState = {},
+                checkRadioState = {},
+                checkSettingsState = { repo.getConfig(); poll() },
+                checkTamperOnly = { audit.checkTamperOnly() },
+                checkpointClock = { repo.checkpointClock() }
+            )
+            drainProtectedWrites()
+        }
+
+        fun responded() = binder.wipes > 0 || repo.getSecurityState() == SecurityState.COUNTDOWN_WIPE
+    }
+
+    @Before
+    @After
+    fun clearProcessState() {
+        drainProtectedWrites()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+    }
+
+    /** The first of [CHECKS] audit checks that starts the response, per grace window; [fail] fails at [failing]. */
+    private fun responseAt(
+        vararg failing: Int,
+        fail: FailingReadsCrypto.(Boolean) -> Unit = { failAll(it) },
+        between: Watchdog.() -> Unit = {}
+    ): List<Int?> = listOf(0, 60).map { grace ->
+        clearProcessState()
+        val watchdog = Watchdog(grace)
+        (1..CHECKS).firstOrNull { check ->
+            watchdog.crypto.fail(check in failing)
+            if (check in failing) assertNotNull("the settings are cached", watchdog.repo.readConfig())
+            watchdog.check()
+            watchdog.crypto.fail(false)
+            watchdog.responded().also { if (!it) watchdog.between() }
+        }
+    }
+
+    private fun assertResponseAt(check: Int?, actual: List<Int?>) = assertEquals("grace 0, grace 60", listOf(check, check), actual)
+
+    @Test
+    fun twoFailedChecksInARow_startNothing() = assertResponseAt(null, responseAt(3, 4))
+
+    @Test
+    fun twoFailedChecksWithAWorkingOneBetween_startNothing() = assertResponseAt(null, responseAt(3, 5))
+
+    @Test
+    fun twoFailedChecksTwice_startNothing() = assertResponseAt(null, responseAt(3, 4, 6, 7))
+
+    @Test
+    fun threeFailedChecksInARow_startTheResponseAtTheThird() = assertResponseAt(5, responseAt(3, 4, 5))
+
+    @Test
+    fun aLastingFailureOfTheKeysOnly_startsTheResponseAtTheThirdCheck() =
+        assertResponseAt(5, responseAt(3, 4, 5, fail = { if (it) failMacFor += "" else failMacFor.clear() }))
+
+    @Test
+    fun aLastingFailureOnlyTheClockCheckpointMeets_startsTheResponseAtTheThirdCheck() {
+        assertResponseAt(5, responseAt(3, 4, 5, fail = { failWipeDeadline = it }))
+        assertResponseAt(null, responseAt(3, 4, fail = { failWipeDeadline = it }))
+    }
+
+    /** [read] of a new repository while the Keystore fails. */
+    private fun Watchdog.failedRead() {
+        crypto.failAll()
+        assertNull(open().readConfig())
+        crypto.failAll(false)
+    }
+
+    @Test
+    fun aFailedReadBetweenChecks_doesNotCount() {
+        assertResponseAt(null, responseAt(between = { failedRead() }))
+        assertResponseAt(null, responseAt(3, 4, between = { failedRead() }))
+        assertResponseAt(null, responseAt(3, 4, between = { thread { failedRead() }.join() }))
+    }
+
+    @Test
+    fun aFailedReadOnAnotherThreadDuringACheck_doesNotCount() {
+        val watchdog = Watchdog(graceSeconds = 0)
+        repeat(CHECKS) { watchdog.check(poll = { thread { watchdog.failedRead() }.join() }) }
+        assertEquals(false, watchdog.responded())
+    }
+
+    private companion object {
+        const val CHECKS = 9
+    }
+}
