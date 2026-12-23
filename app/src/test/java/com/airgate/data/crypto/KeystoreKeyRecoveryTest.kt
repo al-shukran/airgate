@@ -42,11 +42,17 @@ class KeystoreKeyRecoveryTest {
     /** The lookup fails: no alias is listed, and no key is found. */
     private var lookupFails = false
 
+    /** Runs when the keystore is asked for its aliases. */
+    private var onLookup: () -> Unit = {}
+
     /** The generated key is unreadable too. */
     private var generatedKeyFails = false
 
     private val recovery = KeystoreKeyRecovery(
-        isListed = { !lookupFails && it in keys },
+        isListed = {
+            onLookup()
+            !lookupFails && it in keys
+        },
         readSecretKey = {
             readError?.let { e -> throw e }
             keys[it].takeIf { !lookupFails }
@@ -127,6 +133,31 @@ class KeystoreKeyRecoveryTest {
         readError = UnrecoverableKeyException("could not be read")
 
         assertThrownAndKept(*KeyCreation.entries.toTypedArray())
+    }
+
+    @Test
+    fun keystoreThatDoesNotProveItself_keepsTheKey() {
+        keys["k"] = key("stored")
+        readError = UnrecoverableKeyException("could not be read")
+        onLookup = { throw IllegalStateException("the spare key could not be created") }
+
+        assertThrownAndKept(KeyCreation.REPLACE)
+        keys.clear()
+        readError = null
+        assertThrownAndKept(KeyCreation.REPLACE)
+    }
+
+    @Test
+    fun keyThatReadsAgainAfterTheProof_isNotReplaced() {
+        val stored = key("stored")
+        keys["k"] = stored
+        readError = UnrecoverableKeyException("could not be read")
+        onLookup = { readError = null }
+
+        assertSame(stored, recovery.ensureKey("k", KeyCreation.REPLACE))
+
+        assertTrue(generated.isEmpty())
+        assertTrue(deleted.isEmpty())
     }
 
     @Test

@@ -62,6 +62,7 @@ class LostPinDisarmTest {
     private var prefs: SharedPreferences = InMemorySharedPreferences()
     private var wipes = 0
     private var countdowns = 0
+    private var elapsed = 5_000L
 
     /** The Device Owner refuses every wipe, so it is tried again while the PIN is lost. */
     private var refuseWipes = false
@@ -94,7 +95,7 @@ class LostPinDisarmTest {
         repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
     }
 
-    private fun open() = SecurityStateRepository(prefs, elapsedRealtimeProvider = { 5_000L })
+    private fun open() = SecurityStateRepository(prefs, elapsedRealtimeProvider = { elapsed })
 
     private fun engine(repository: SecurityStateRepository) =
         ThreatEngine(context, repository, DhizukuManager(context, binder), alarmNotifier = notifier, graceWipeScheduler = scheduler)
@@ -182,6 +183,27 @@ class LostPinDisarmTest {
 
     @Test
     fun `a damaged PIN record, no grace`() = disarmEndsTheResponse(0, lose = damageRecord)
+
+    @Test
+    fun `all keys lost, a new PIN disarms`() {
+        armed(60)
+        FakeAndroidKeyStore.Registry.keys.clear()
+        val watchdog = open()
+        repeat(3) { auditCheck(watchdog) }
+        assertEquals("simulated: the marker of live settings is lost too", 0, wipes)
+
+        val screen = open()
+        assertEquals(StoredPin.Lost, screen.readPin())
+        setPin(screen, "246810")
+        // The PIN lockout was kept under the lost keys: the first try starts its first step, 30 seconds.
+        fun tryPin() = decideAuthPinSubmit(screen, PinManager()::checkPin, "246810")
+        assertEquals(AuthPinSubmitDecision.Locked(elapsed + 30_000), tryPin())
+        elapsed += 31_000
+        assertEquals(AuthPinSubmitDecision.Unlock, tryPin())
+        assertTrue(engine(screen).cancelPendingWipe())
+        assertEquals(SecurityState.ARMED_COMPLIANT, open().getSecurityState())
+        assertTrue(open().isPinUsable())
+    }
 
     @Test
     fun `a PIN set before the first audit check does not hide the loss`() {

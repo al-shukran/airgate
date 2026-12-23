@@ -250,7 +250,7 @@ internal class ProtectedPrefsStore(
      * Creates the keys again that are gone or damaged, so protected values can be
      * stored again; the values kept under them then fail verification. Only for a
      * Keystore failure that lasted ([consumeOperationalFailureStreak]). A Keystore
-     * that does not answer keeps its keys.
+     * that cannot create, read and use a spare key keeps its keys.
      */
     fun replaceLostKeys() {
         if (injectedCrypto != null) return

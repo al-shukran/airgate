@@ -36,7 +36,9 @@ enum class KeyCreation {
  *
  * The platform answers a lookup that failed like one that found nothing, or with
  * the [UnrecoverableKeyException] a damaged key gives. One failure therefore says
- * nothing about the key: it is thrown, and no key is created or deleted. Values
+ * nothing about the key: it is thrown, and no key is created or deleted. For
+ * [KeyCreation.REPLACE], [isListed] throws unless the keystore just proved that it
+ * works ([aliasesOnceProven]), and the key is read again after that. Values
  * protected with a replaced key can no longer be verified and fail closed at the
  * store layer.
  *
@@ -53,7 +55,7 @@ internal class KeystoreKeyRecovery(
         try {
             readSecretKey(alias)?.let { return it }
         } catch (e: UnrecoverableKeyException) {
-            // Listed: the keystore answers, so the key itself is damaged.
+            // Listed by a keystore that works, so the key itself is damaged.
             if (creation != KeyCreation.REPLACE || !listed) throw e
             deleteAlias(alias)
             return create(alias)

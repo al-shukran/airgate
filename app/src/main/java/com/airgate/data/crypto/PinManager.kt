@@ -26,6 +26,7 @@ import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -69,7 +70,9 @@ class PinManager(
          * calls this. Throws when the keystore cannot answer, and changes no key
          * then. A missing or damaged key is created only once [releaseKey] says
          * that no stored PIN can read as made with it: a PIN checked under
-         * another key is always wrong. Synchronized: two first uses must not each
+         * another key is always wrong. So a key replaced here is one that no
+         * stored PIN needs, and the keystore is not asked to prove itself first as
+         * in [deleteDamagedPinKey]. Synchronized: two first uses must not each
          * create a key and leave a record hashed under the replaced one.
          */
         @Synchronized
@@ -81,8 +84,12 @@ class PinManager(
                 e
             }
             if (!releaseKey()) throw damage ?: KeyStoreException("the stored PIN still depends on the missing PIN key")
+            generatePinKey(PIN_KEY_ALIAS)
+        }
+
+        private fun generatePinKey(alias: String) {
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {
-                init(KeyGenParameterSpec.Builder(PIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
                 generateKey()
             }
         }
@@ -105,14 +112,17 @@ class PinManager(
         /**
          * Deletes a damaged PIN key, so the PIN that used it reads as lost and can
          * be set again. Only for a keystore failure that lasted: one failed read
-         * says nothing about the key.
+         * says nothing about the key. Throws, and deletes nothing, unless the
+         * keystore proves first that it works ([aliasesOnceProven]).
          */
         @Synchronized
         fun deleteDamagedPinKey() {
+            val keyStore = keyStore()
+            if (PIN_KEY_ALIAS !in keyStore.aliasesOnceProven(::generatePinKey) { mac(it, ByteArray(1)) }) return
             try {
-                pinKeyExists()
+                keyStore.getKey(PIN_KEY_ALIAS, null)
             } catch (e: UnrecoverableKeyException) {
-                keyStore().deleteEntry(PIN_KEY_ALIAS)
+                keyStore.deleteEntry(PIN_KEY_ALIAS)
             }
         }
 
@@ -122,11 +132,12 @@ class PinManager(
          * missing: a check never creates a replacement key.
          */
         fun keystorePinMac(data: ByteArray): ByteArray {
-            val key = (keyStore().getEntry(PIN_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
-            return Mac.getInstance("HmacSHA256").run {
-                init(key)
-                doFinal(data)
-            }
+            return mac((keyStore().getEntry(PIN_KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey, data)
+        }
+
+        private fun mac(key: SecretKey, data: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
+            init(key)
+            doFinal(data)
         }
 
         /** True when a record with these parameters should be re-hashed with the current ones. */

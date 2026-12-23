@@ -17,6 +17,7 @@
 package com.airgate.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PinManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.FailingCommits
@@ -37,6 +38,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import javax.crypto.SecretKey
 
 /**
  * A key that stored values depend on is never created, replaced or deleted
@@ -77,10 +79,12 @@ class KeystoreKeyReplacementTest {
         assertTrue(repository.savePin(hash, salt, PinManager.DEFAULT_ITERATIONS, algorithm))
     }
 
-    private fun setPin(repository: SecurityStateRepository) {
+    /** Without [save], up to the save. */
+    private fun setPin(repository: SecurityStateRepository, save: Boolean = false) {
         val salt = ByteArray(16)
         val hash = PinManager().hashNewPin(PIN, salt, repository::releasePinKey)
         assertTrue(PinManager().verifyPin(PIN, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+        if (save) assertTrue(repository.savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
     }
 
     @Test
@@ -166,14 +170,64 @@ class KeystoreKeyReplacementTest {
     }
 
     @Test
-    fun `all keys lost at once are not told from a Keystore that does not answer`() {
-        SecurityStateRepository(prefs).saveConfig(CONFIG)
+    fun `a Keystore that lists its keys but cannot use them keeps every key`() {
+        val open = SecurityStateRepository(prefs)
+        open.saveConfig(CONFIG)
+        setPin(open, save = true)
+        val before = HashMap(keys)
+        FakeAndroidKeyStore.failKeyUse()
+        for (repository in listOf(open, SecurityStateRepository(prefs))) {
+            repeat(7) { check ->
+                assertEquals(StoredPin.CouldNotCheck, repository.readPin())
+                assertEquals("the response starts at every third check", check % 3 == 2, repository.consumeKeystoreOutage())
+                assertEquals(before, HashMap(keys))
+            }
+            repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+        }
+        FakeAndroidKeyStore.failKeyUse(false)
+
+        for (repository in listOf(open, SecurityStateRepository(prefs))) {
+            assertEquals(CONFIG, repository.readConfig())
+            val pin = repository.usablePinData()!!
+            assertTrue(PinManager().verifyPin(PIN, pin.salt, pin.hash, pin.iterations, pin.algorithm))
+        }
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    private fun allKeysLostAreCreatedAgain(left: Map<String, SecretKey>) {
+        val before = SecurityStateRepository(prefs)
+        before.saveConfig(CONFIG)
+        setPin(before, save = true)
         keys.clear()
+        keys.putAll(left)
         val repository = SecurityStateRepository(prefs)
-        repeat(2) { assertFalse(failedCheck(repository)) }
+        repeat(2) {
+            assertFalse(failedCheck(repository))
+            assertEquals("no key is created before the failure lasted", left, HashMap(keys))
+        }
         assertTrue(failedCheck(repository))
 
-        assertTrue("no key is created", keys.isEmpty())
+        assertTrue(keys.containsKey(MASTER_KEY) && keys.containsKey(MAC_KEY))
+        assertFalse("the spare key is deleted", keys.containsKey(SPARE_KEY))
+        assertEquals(StoredPin.Lost, repository.readPin())
+        setPin(repository, save = true)
+        assertTrue(repository.isPinUsable())
+        repository.saveConfig(CONFIG, armedPinVerified = true)
+        assertEquals("values can be stored again", CONFIG, storedConfig())
+    }
+
+    @Test
+    fun `all keys lost at once are created again when the tamper response starts`() = allKeysLostAreCreatedAgain(emptyMap())
+
+    @Test
+    fun `a spare key a killed process left is no key of the app`() {
+        val spare = keys.getValue(MASTER_KEY)
+        val keystore = KeystoreManager()
+        allKeysLostAreCreatedAgain(mapOf(SPARE_KEY to spare))
+
+        keys.clear()
+        keys[SPARE_KEY] = spare
+        assertThrows("the lookup counts as failed", Exception::class.java) { keystore.isLiveArmed() }
     }
 
     @Test
@@ -291,6 +345,7 @@ class KeystoreKeyReplacementTest {
         const val MASTER_KEY = "AirgateMasterKey"
         const val MAC_KEY = "AirgateHmacKey"
         const val PIN_KEY = "AirgatePinKey"
+        const val SPARE_KEY = "AirgateKeystoreProbe"
         const val PIN = "246810"
         val CONFIG = AppConfig(wipeThreshold = 2)
     }
