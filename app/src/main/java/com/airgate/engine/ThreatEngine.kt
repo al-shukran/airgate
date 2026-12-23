@@ -132,19 +132,20 @@ class ThreatEngine(
             repository.recordVtBreach(event.violationType)
         }
 
+        // Decided here, on the one path both the poll and the broadcast take.
+        val exemptAfterUpdate = event.tier == ResponseTier.ALARM_STREAK &&
+            repository.isExemptAfterUpdate(event.violationType)
+
         // The alert budget is spent only when an alert could actually launch: a
         // log-only event (or a wipe) must never use up the per-type allowance.
+        // The alarm of an exempt radio has no limit: it sounds at every start.
         val canLaunchAlert = {
-            repository.shouldTriggerAlarmAlert(
+            exemptAfterUpdate || repository.shouldTriggerAlarmAlert(
                 event.violationType,
                 config.notificationsPerBreach,
                 config.notificationTailMinutes
             )
         }
-
-        // Decided here, on the one path both the poll and the broadcast take.
-        val exemptAfterUpdate = event.tier == ResponseTier.ALARM_STREAK &&
-            repository.isExemptAfterUpdate(event.violationType)
 
         when (if (exemptAfterUpdate) ResponseTier.ALARM else event.tier) {
             ResponseTier.LOG_ONLY -> {
@@ -152,9 +153,7 @@ class ThreatEngine(
             }
             ResponseTier.ALARM -> {
                 reactiveHardener.harden()
-                val raised = raiseBreachAlarm(event, canLaunchAlert)
-                // Only after the alarm: until then a restart must find the exemption open.
-                if (exemptAfterUpdate && raised) repository.endUpdateExemption(event.violationType)
+                raiseBreachAlarm(event, canLaunchAlert)
             }
             ResponseTier.ALARM_STREAK -> {
                 reactiveHardener.harden()
@@ -663,17 +662,13 @@ class ThreatEngine(
         }
     }
 
-    /**
-     * A breach after an executed wipe keeps the wipe's alarm record and opens no
-     * alarm. Returns whether the alarm was raised.
-     */
-    private fun raiseBreachAlarm(event: BreachEvent, canLaunchAlert: () -> Boolean): Boolean {
-        if (repository.getSecurityState() == SecurityState.WIPING) return false
+    /** A breach after an executed wipe keeps the wipe's alarm record and opens no alarm. */
+    private fun raiseBreachAlarm(event: BreachEvent, canLaunchAlert: () -> Boolean) {
+        if (repository.getSecurityState() == SecurityState.WIPING) return
         raisePendingAlarm(event.violationType.scoringGroup.displayName, event.violationType.description)
         if (canLaunchAlert()) {
             alarmNotifier.launch(event)
         }
-        return true
     }
 
     /**

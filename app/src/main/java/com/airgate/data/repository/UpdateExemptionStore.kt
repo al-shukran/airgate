@@ -19,10 +19,10 @@ package com.airgate.data.repository
 import com.airgate.domain.model.ViolationType
 
 /**
- * Which of the signals added in an update still have their one exemption from
- * scoring. On an install updated from an earlier version, a hotspot or NFC
- * already on at the first armed start raises the alarm without a threat point,
- * so the update itself never starts a wipe.
+ * Which of the signals added in an update are still exempt from scoring. On an
+ * install updated from an earlier version, a hotspot or NFC already on at the
+ * first armed start raises the alarm at every start, without a threat point,
+ * until that radio was seen off once: the update itself never starts a wipe.
  *
  * One protected record per signal ends its exemption. A signal is exempt
  * unless the record is known to exist: a record that could not be written, or

@@ -120,8 +120,8 @@ class WatchdogService : Service(), SignalListener {
         networkDetector = NetworkDetector(applicationContext, this, isArmed = isArmed)
         radioStateDetector = RadioStateDetector(
             applicationContext, this,
-            // On the enforcement worker, so it stays behind an alarm already queued.
-            onSettledOff = { type -> enqueueEnforcement { repository.endUpdateExemption(type) } },
+            // On the enforcement worker, so it stays in order with the breaches queued there.
+            onSeenOff = { type -> enqueueEnforcement { repository.endUpdateExemption(type) } },
             isArmed = isArmed
         )
         usbDetector = UsbDetector(applicationContext, this, isArmed)

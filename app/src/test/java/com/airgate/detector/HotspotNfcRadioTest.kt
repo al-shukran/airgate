@@ -132,6 +132,7 @@ class HotspotNfcRadioTest {
         assertEquals(listOf(HOTSPOT), signals())
 
         wifi.apState = AP_DISABLED
+        hotspotBroadcast(AP_DISABLED)
         detector.checkRadioState()
         hotspotBroadcast(AP_ENABLED)
         assertEquals(listOf(HOTSPOT, HOTSPOT), signals())
@@ -173,7 +174,7 @@ class HotspotNfcRadioTest {
         wifi.apState = AP_ENABLED
         detector.checkRadioState()
         wifi.apState = AP_FAILED
-        detector.checkRadioState()
+        repeat(RadioStateDetector.OFF_POLLS_TO_SETTLE) { detector.checkRadioState() }
         wifi.apState = AP_ENABLED
         detector.checkRadioState()
 
@@ -222,9 +223,28 @@ class HotspotNfcRadioTest {
         assertEquals(listOf(NFC), signals())
 
         nfc.setEnabled(false)
+        nfcBroadcast(NfcAdapter.STATE_OFF)
         detector.checkRadioState()
         nfcBroadcast(NfcAdapter.STATE_ON)
         assertEquals(listOf(NFC, NFC), signals())
+    }
+
+    @Test
+    fun `off reads end the episode only once they settle`() {
+        wifi.apState = AP_ENABLED
+        nfc.setEnabled(true)
+        detector.checkRadioState()
+        for (offReads in listOf(RadioStateDetector.OFF_POLLS_TO_SETTLE - 1, RadioStateDetector.OFF_POLLS_TO_SETTLE)) {
+            assertEquals(listOf(HOTSPOT, NFC), signals())
+            wifi.apState = AP_DISABLED
+            nfc.setEnabled(false)
+            repeat(offReads) { detector.checkRadioState() }
+            wifi.apState = AP_ENABLED
+            nfc.setEnabled(true)
+            detector.checkRadioState()
+        }
+
+        assertEquals(listOf(HOTSPOT, NFC, HOTSPOT, NFC), signals())
     }
 
     @Test

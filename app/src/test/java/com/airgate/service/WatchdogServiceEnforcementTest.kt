@@ -210,12 +210,13 @@ class WatchdogServiceEnforcementTest {
 
         val controller = Robolectric.buildService(WatchdogService::class.java).create().startCommand(0, 1)
         try {
-            waitUntil(10_000) { !repo.isExemptAfterUpdate(ViolationType.NFC_ENABLED) }
+            waitUntil(10_000) { repo.getVtCount(ViolationType.NFC_ENABLED) > 0 }
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
 
         assertEquals(1, repo.getVtCount(ViolationType.NFC_ENABLED))
+        assertTrue("the alarm ended the exemption", repo.isExemptAfterUpdate(ViolationType.NFC_ENABLED))
         // Only this group: the test device's SIM state can score in another one.
         assertTrue("the Wireless point was spent", repo.claimScoringGroupPoint(ViolationType.NFC_ENABLED))
     }

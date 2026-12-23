@@ -419,7 +419,8 @@ class RadioStateDetectorInstrumentedTest {
             BluetoothAdapter.ACTION_DISCOVERY_STARTED,
             BluetoothDevice.ACTION_BOND_STATE_CHANGED,
             "android.net.wifi.WIFI_AP_STATE_CHANGED",
-            NfcAdapter.ACTION_ADAPTER_STATE_CHANGED
+            NfcAdapter.ACTION_ADAPTER_STATE_CHANGED,
+            Intent.ACTION_SHUTDOWN
         )
 
         val DISCOVERY_ACTIONS: List<String> = listOf(

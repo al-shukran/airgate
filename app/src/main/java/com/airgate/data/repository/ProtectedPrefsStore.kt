@@ -661,9 +661,12 @@ internal class ProtectedPrefsStore(
         }.keys
     }
 
-    /** True when no protected value was ever stored: none in the file, no manifest and no marker outside it. */
+    /**
+     * True when no protected value was ever stored: none in the file, no manifest
+     * and no marker outside it. False while that marker cannot be read.
+     */
     fun isUnused(): Boolean =
-        readStoredString(KEY_MANIFEST) == null && presentProtectedKeys().isEmpty() && !isAnchored()
+        readStoredString(KEY_MANIFEST) == null && presentProtectedKeys().isEmpty() && readNow { isAnchored() } == false
 
     private fun encodeManifest(keys: Set<String>): String = keys.sorted().joinToString(MANIFEST_SEPARATOR)
 
