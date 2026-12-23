@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A stored value read at the moment it is written for the first time, or again after it was cleared, is returned as written and no longer counts as removed. A value that was removed or changed outside the app still starts the tamper response.
+- An Armed PIN set while the lost one is being read no longer counts as a second loss.
 - A wipe countdown whose deadline could not be stored no longer stays stuck after a restart: it starts a full grace window again.
 - A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
 - Turning the Paranoid Mode preset off keeps Dry-Run, Device Protection Bypassed alarms and Include FRP Reset Data as they were (it reset them to their defaults, turning Dry-Run on).

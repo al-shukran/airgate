@@ -210,14 +210,21 @@ internal class PinStore(
     fun readPin(): StoredPin = try {
         if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
             StoredPin.NotSet
+        } else if (hasRecord()) {
+            // Read once: a new PIN stored after this read is not the one judged here.
+            val record = store.readProtectedValue(KEY_PIN_RECORD)
+            usableOrLost(record?.let(::parseRecord), answered = record == LOST_ANSWERED)
         } else {
-            readPinData()?.let { StoredPin.Usable(it) } ?: run {
-                if (!isLossAnswered()) ProtectedPrefsStore.markTampered()
-                StoredPin.Lost
-            }
+            usableOrLost(readLegacyPinData(), answered = false)
         }
     } catch (e: CryptoUnavailableException) {
         StoredPin.CouldNotCheck
+    }
+
+    private fun usableOrLost(data: PinData?, answered: Boolean): StoredPin {
+        if (data != null) return StoredPin.Usable(data)
+        if (!answered) ProtectedPrefsStore.markTampered()
+        return StoredPin.Lost
     }
 
     /**
@@ -258,15 +265,19 @@ internal class PinStore(
     }
 
     /** Throws [CryptoUnavailableException] when the Keystore failed. */
-    private fun readPinData(): PinData? {
-        if (prefs.contains(KEY_PIN_RECORD) || store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
-            // The record is the source of truth once written. A present-but-
-            // unreadable or deleted record is tamper/corruption and fails closed:
-            // it never falls through to a legacy credential, so a downgrade
-            // cannot mask a corrupted or deleted record.
-            val record = store.readProtectedValue(KEY_PIN_RECORD) ?: return null
-            return parseRecord(record)
-        }
+    private fun readPinData(): PinData? =
+        if (hasRecord()) store.readProtectedValue(KEY_PIN_RECORD)?.let(::parseRecord) else readLegacyPinData()
+
+    /**
+     * True once a record was written: it is the source of truth then. A
+     * present-but-unreadable or deleted record is tamper/corruption and fails
+     * closed: it never falls through to a legacy credential, so a downgrade
+     * cannot mask a corrupted or deleted record.
+     */
+    private fun hasRecord(): Boolean = prefs.contains(KEY_PIN_RECORD) || store.wasWrittenOrThrow(KEY_PIN_RECORD)
+
+    /** Throws [CryptoUnavailableException] when the Keystore failed. */
+    private fun readLegacyPinData(): PinData? {
         val hashB64 = store.unprotectOrThrow(KEY_PIN_HASH, prefs.getString(KEY_PIN_HASH, null) ?: return null)
         val saltB64 = store.unprotectOrThrow(KEY_PIN_SALT, prefs.getString(KEY_PIN_SALT, null) ?: return null)
         if (hashB64.isNullOrEmpty() || saltB64.isNullOrEmpty()) return null
