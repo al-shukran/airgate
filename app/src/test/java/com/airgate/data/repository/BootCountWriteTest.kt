@@ -91,7 +91,7 @@ class BootCountWriteTest {
 
     @Test
     fun `a boot count written within one boot does not end the locked-boot countdown early`() {
-        lockedCountdown().record(600_000L, live = true, includeFrp = false)
+        lockedCountdown().record(1L, 600_000L, live = true, includeFrp = false)
         elapsed += 1_000L
         boot += 1
 
@@ -101,7 +101,7 @@ class BootCountWriteTest {
     @Test
     fun `the locked-boot countdown counts a reboot its boot id shows, though the new boot is up longer`() {
         elapsed = 10_000L
-        lockedCountdown().record(600_000L, live = true, includeFrp = false)
+        lockedCountdown().record(1L, 600_000L, live = true, includeFrp = false)
         bootId = "boot-b"
         elapsed = 30_000L
 

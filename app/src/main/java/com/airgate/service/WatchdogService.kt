@@ -16,22 +16,16 @@
 
 package com.airgate.service
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
-import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.airgate.BuildConfig
-import com.airgate.MainActivity
+import com.airgate.data.repository.LockedBootCountdown
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.detector.NetworkDetector
 import com.airgate.detector.RadioStateDetector
@@ -48,9 +42,11 @@ import java.util.concurrent.Executors
 class WatchdogService : Service(), SignalListener {
 
     companion object {
-        private const val NOTIF_CHANNEL_ID = "airgate_watchdog_channel"
-        private const val NOTIF_ID = 1001
-        private const val POLL_INTERVAL_MS = 10_000L
+        private const val POLL_INTERVAL_MS = LockedBootCountdown.CHECKPOINT_MS
+
+        /** True once the audit loop, which saves the countdown clock, runs in this process. */
+        @Volatile
+        internal var isRunning = false
 
         fun startService(context: Context) {
             // minSdk is 26 (O), so startForegroundService is always supported.
@@ -126,8 +122,7 @@ class WatchdogService : Service(), SignalListener {
         usbDetector = UsbDetector(applicationContext, this, isArmed)
         systemSettingsDetector = SystemSettingsDetector(applicationContext, this, repository)
 
-        createNotificationChannel()
-        startForegroundServiceWithNotif()
+        startForegroundWithWatchdogNotification()
 
         // Register detectors for system broadcasts. These are system broadcasts
         // (airplane mode, USB attach, time/SIM changes), so RECEIVER_EXPORTED lets
@@ -168,6 +163,7 @@ class WatchdogService : Service(), SignalListener {
         enqueueEnforcement { threatEngine.reconcilePendingWipe() }
 
         startAuditLoop()
+        isRunning = true
         return START_STICKY
     }
 
@@ -182,6 +178,7 @@ class WatchdogService : Service(), SignalListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
         // Safety-net alarm is intentionally NOT cancelled here: it must
         // survive service lifecycle events so the periodic posture audit
         // continues firing even if the service is destroyed and restarted.
@@ -221,45 +218,6 @@ class WatchdogService : Service(), SignalListener {
             breachExecutor.execute(task)
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             // The watchdog is stopping; a breach landing in the teardown window is dropped.
-        }
-    }
-
-    private fun createNotificationChannel() {
-        // minSdk is 26 (O), so notification channels are always supported.
-        val channel = NotificationChannel(
-            NOTIF_CHANNEL_ID,
-            "Airgate Watchdog Service",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Monitors device security posture and airgap state"
-        }
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(channel)
-    }
-
-    private fun startForegroundServiceWithNotif() {
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
-            .setContentTitle("Airgate")
-            .setContentText("Open Airgate to see the protection status")
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .build()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIF_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIF_ID, notification)
         }
     }
 }

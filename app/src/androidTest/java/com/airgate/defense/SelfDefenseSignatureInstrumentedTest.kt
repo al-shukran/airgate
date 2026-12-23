@@ -29,6 +29,7 @@ import com.airgate.engine.ThreatEngine
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.ExactAlarmTestAccess
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -71,7 +72,7 @@ class SelfDefenseSignatureInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        return SecurityStateRepository(prefs)
+        return SecurityStateRepository(prefs, PrivateKeystoreCrypto())
     }
 
     private fun realInstalledHash(repository: SecurityStateRepository): String {

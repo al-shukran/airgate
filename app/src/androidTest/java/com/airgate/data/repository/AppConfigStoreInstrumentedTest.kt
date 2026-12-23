@@ -24,6 +24,7 @@ import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.data.crypto.PinManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,11 +59,12 @@ class AppConfigStoreInstrumentedTest {
     @Test
     fun healthySave_isReadableByAnotherInstance_andNoTamperFlag() {
         val prefs = newPrefs()
-        val repository = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+        val crypto = PrivateKeystoreCrypto()
+        val repository = SecurityStateRepository(prefs, crypto, notificationsAllowedProvider = { true })
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         repository.saveConfig(AppConfig(wipeThreshold = 21))
 
-        val reloaded = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+        val reloaded = SecurityStateRepository(prefs, crypto, notificationsAllowedProvider = { true })
 
         assertEquals(21, reloaded.getConfig().wipeThreshold)
         assertFalse("a healthy save must not latch the tamper flag", reloaded.consumeStateTamperFlag())
@@ -71,17 +73,18 @@ class AppConfigStoreInstrumentedTest {
     @Test
     fun failedSave_doesNotCacheRequestedConfig() {
         val prefs = newPrefs()
-        val repository = SecurityStateRepository(prefs, null, notificationsAllowedProvider = { true })
+        val crypto = PrivateKeystoreCrypto()
+        val repository = SecurityStateRepository(prefs, crypto, notificationsAllowedProvider = { true })
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         repository.saveConfig(AppConfig(wipeThreshold = 13))
         assertEquals(13, repository.getConfig().wipeThreshold)
 
         // A second repository whose writes always fail but whose reads delegate
-        // to the real keystore (same aliases), so a cache miss falls through to
+        // to the real keystore (same keys), so a cache miss falls through to
         // the persisted value.
         val failingRepository = SecurityStateRepository(
             prefs,
-            EncryptThrowingButReadableCrypto(),
+            EncryptThrowingButReadableCrypto(crypto),
             notificationsAllowedProvider = { true }
         )
 
@@ -178,8 +181,7 @@ class AppConfigStoreInstrumentedTest {
      * A [PrefsCrypto] whose reads delegate to the real keystore-backed manager
      * (so existing blobs decrypt) but whose encrypt always throws.
      */
-    private class EncryptThrowingButReadableCrypto : PrefsCrypto {
-        private val delegate = KeystoreManager()
+    private class EncryptThrowingButReadableCrypto(private val delegate: PrefsCrypto) : PrefsCrypto {
         override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> =
             throw IllegalStateException("encrypt failed")
         override fun decrypt(ciphertext: ByteArray, iv: ByteArray, aad: ByteArray): ByteArray =

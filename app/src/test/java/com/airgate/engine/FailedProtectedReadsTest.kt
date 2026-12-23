@@ -397,7 +397,7 @@ class FailedProtectedReadsTest {
         provision()
         startCountdown(openLocked())
         val before = lockedPrefs.all.filterKeys { "deadline" in it }
-        assertEquals("the countdown is recorded", 1, before.size)
+        assertEquals("the countdown is recorded", 2, before.size)
 
         crypto.failMacFor += "security_state"
         openLocked().syncLockedBootCountdown()

@@ -80,9 +80,6 @@ class SecurityStateRepository(
         private val pinWriteLock = Any()
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
-        /** Longest stretch of monotonic time a reboot can lose while no countdown is pending. */
-        private const val CLOCK_CHECKPOINT_MS = 60_000L
-
         /**
          * The one thread that runs protected writes started on the main thread.
          * A protected write raises the generation held in the Android Keystore
@@ -315,17 +312,18 @@ class SecurityStateRepository(
     fun getMonotonicNow(): Long = clock.now()
 
     /**
-     * Persists the monotonic clock anchor so a reboot loses little time: on every
-     * call while a wipe countdown is pending, otherwise at most once a minute.
-     * The watchdog calls it on every audit tick, which bounds how much of a
-     * countdown or scoring window a power cycle can hide.
+     * Persists the monotonic clock anchor so a reboot loses little time. The
+     * watchdog calls it on every audit tick, which bounds how much of a
+     * countdown, a PIN lockout, or a scoring or alert window a power cycle can
+     * hide.
      */
     fun checkpointClock() {
-        if (getWipeDeadline() > 0L) {
+        // A deadline that cannot be read now may be a countdown's.
+        if (readWipeDeadline() != 0L) {
             clock.persistNow()
             lockedBootCountdown?.checkpoint()
         } else {
-            clock.checkpoint(CLOCK_CHECKPOINT_MS)
+            clock.checkpoint()
         }
     }
 
@@ -362,12 +360,19 @@ class SecurityStateRepository(
 
     fun getSecurityState(): SecurityState = enforcementStateStore.getSecurityState()
 
+    /**
+     * Drops the device-protected countdown record; false when it is still in the
+     * file. Only a disarm acts on the result: a wipe or an alarm goes on, and the
+     * next change of the state or the deadline clears the record again.
+     */
+    fun clearLockedBootCountdown(): Boolean = lockedBootCountdown?.clear() ?: true
+
     /** Stores [state]; true when it is stored. */
     fun setSecurityState(state: SecurityState): Boolean {
         // Leaving the countdown drops the device-protected record before the
         // state is stored: a restart between the two writes then leaves no
-        // record that could run a wipe after a disarm. A failed write keeps the
-        // stored countdown, and the sync below records it again.
+        // record that could run a wipe after a disarm. A disarm that was not
+        // stored records it again (ThreatEngine.cancelPendingWipe).
         if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
         val stored = enforcementStateStore.setSecurityState(state)
         syncLockedBootCountdown()
@@ -399,25 +404,50 @@ class SecurityStateRepository(
      * remaining time and mode, anything else clears the record. Called on every
      * change of the state or the deadline and at every watchdog start, so the
      * record never outlives a disarm, an executed wipe or a reset. While the
-     * state cannot be read the record stays as it is.
+     * state, the deadline or the mode cannot be read the record stays as it is.
+     * [atMostMs] is the time left known from a record of this countdown dropped
+     * just before. Under the wipe lock, so what is read here still holds when the
+     * record is written: no record follows a disarm.
      */
-    fun syncLockedBootCountdown() {
+    fun syncLockedBootCountdown(atMostMs: Long = Long.MAX_VALUE) {
         val countdown = lockedBootCountdown ?: return
-        val running = readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } ?: return
-        val deadline = if (running) readWipeDeadline() ?: return else 0L
-        if (deadline <= 0L) {
-            countdown.clear()
-            return
+        synchronized(wipeTransitionLock) {
+            val running = readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } ?: return
+            val deadline = if (running) readWipeDeadline() ?: return else 0L
+            if (deadline <= 0L) {
+                countdown.clear()
+                return
+            }
+            val live = readNow { getCountdownLive() == true } ?: return
+            val config = readConfig() ?: return
+            countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), live, config.includeFRPData)
         }
-        val live = readNow { getCountdownLive() == true } ?: return
-        val config = readConfig() ?: return
-        countdown.record(getWipeRemainingMs(deadline), live = live, includeFrp = config.includeFRPData)
     }
 
-    /** Milliseconds remaining until a scheduled wipe fires, or 0 when none is pending. */
+    /** The device-protected record of the countdown [wipeDeadline], or null when it has none. */
+    fun lockedBootCountdownOf(wipeDeadline: Long): LockedBootCountdown.Pending? =
+        lockedBootCountdown?.takeIf { it.remainingOf(wipeDeadline) != null }?.pending()
+
+    /**
+     * After a disarm that was not stored: puts back the record [dropped] for it,
+     * with [remainingMs] left. That needs no protected value, so the time of a
+     * locked boot is kept when the Keystore fails from the disarm on.
+     */
+    fun restoreLockedBootCountdown(wipeDeadline: Long, remainingMs: Long, dropped: LockedBootCountdown.Pending?) {
+        if (dropped != null) lockedBootCountdown?.record(wipeDeadline, remainingMs, dropped.live, dropped.includeFrp)
+        syncLockedBootCountdown(atMostMs = remainingMs)
+    }
+
+    /**
+     * Milliseconds remaining until a scheduled wipe fires, or 0 when none is
+     * pending. The clock here never saw a boot that ended before the first
+     * unlock, but the device-protected record did: for the same countdown the
+     * smaller time left counts.
+     */
     fun getWipeRemainingMs(deadline: Long = getWipeDeadline()): Long {
         if (deadline <= 0L) return 0L
-        return (deadline - clock.now()).coerceAtLeast(0L)
+        val remaining = (deadline - clock.now()).coerceAtLeast(0L)
+        return minOf(remaining, lockedBootCountdown?.remainingOf(deadline) ?: remaining)
     }
 
     fun getStreak(): Int = enforcementStateStore.getStreak()

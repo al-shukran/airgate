@@ -28,6 +28,7 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.engine.ThreatEngine
 import com.airgate.testutil.ExactAlarmTestAccess
 import com.airgate.testutil.FreshStateAnchorRule
+import com.airgate.testutil.PrivateKeystoreCrypto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Rule
@@ -62,7 +63,7 @@ class WipeInstrumentedTest {
             Context.MODE_PRIVATE
         )
         prefs.edit().clear().commit()
-        val repository = SecurityStateRepository(prefs)
+        val repository = SecurityStateRepository(prefs, PrivateKeystoreCrypto())
         repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
         return repository
     }
