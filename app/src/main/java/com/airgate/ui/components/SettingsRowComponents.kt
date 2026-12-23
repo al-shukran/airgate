@@ -26,6 +26,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -136,6 +138,25 @@ fun ClearAirSwitch(
     }
 }
 
+/** A row title with its pill, which moves under the title when they do not fit on one line. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TitleAndPill(title: String, pill: @Composable () -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            style = ClearAirType.rowTitle,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).align(Alignment.CenterVertically)
+        )
+        Box(modifier = Modifier.align(Alignment.CenterVertically)) { pill() }
+    }
+}
+
 /** Title + current-value pill + hint + slider row used by every threshold card. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,19 +172,7 @@ fun SliderSettingRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = ClearAirType.rowTitle,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f).padding(end = 12.dp)
-            )
-            Pill(text = valueText, tone = PillTone.Neutral, style = ClearAirType.value)
-        }
+        TitleAndPill(title) { Pill(text = valueText, tone = PillTone.Neutral, style = ClearAirType.value) }
         Text(text = hint, style = ClearAirType.small, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(
             value = value,
