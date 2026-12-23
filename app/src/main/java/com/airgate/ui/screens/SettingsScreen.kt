@@ -502,7 +502,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     SettingToggleRow(
                         title = "Use System Colors (Off by Default)",
-                        hint = "Keep the app's #0055EA brand accent, or follow the device theme colors (Android 12+).",
+                        hint = "Keep Airgate's Clear Air colors, or follow the device theme colors (Android 12+).",
                         checked = useSystemColors,
                         onCheckedChange = onUseSystemColorsChange
                     )
