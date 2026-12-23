@@ -93,7 +93,7 @@ private fun WipeActionRow(text: String) {
             text = text,
             modifier = Modifier.weight(1f),
             style = ClearAirType.small,
-            color = WipePalette.terminalText
+            color = WipePalette.headline
         )
     }
 }

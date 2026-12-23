@@ -113,14 +113,25 @@ class ClearAirWipeTest {
     fun liveStatus_isTheLightBadgeWithDeepRedText() {
         composeRule.setContent { AirgateTheme { WipeScreen(live = true) } }
 
-        val node = composeRule.onNodeWithText("LIVE WIPE — THIS DEVICE WILL BE FACTORY-RESET", useUnmergedTree = true)
-        node.performScrollTo()
-        val image = node.captureToImage().toPixelMap()
-        val pixels = (0 until image.width).flatMap { x -> (0 until image.height).map { y -> image[x, y] } }
+        val pixels = drawnPixels("LIVE WIPE — THIS DEVICE WILL BE FACTORY-RESET")
         val fill = pixels.groupingBy { it }.eachCount().maxBy { it.value }.key
 
         assertEquals(WipePalette.badgeSurface, fill)
         assertEquals(WipePalette.badgeText, pixels.minBy { it.luminance() })
+    }
+
+    @Test
+    fun actionRows_areDrawnInWhite() {
+        composeRule.setContent { AirgateTheme { WipeScreen(live = true) } }
+
+        listOf(
+            "Full storage partition format & zero-fill overwrite",
+            "Dhizuku device admin policy enforcement",
+            "Factory Reset Protection (FRP) data clear",
+            "User Profile & Master encryption keys purged"
+        ).forEach { row ->
+            assertEquals(row, WipePalette.headline, drawnPixels(row).maxBy { it.luminance() })
+        }
     }
 
     @Test
@@ -154,6 +165,13 @@ class ClearAirWipeTest {
         composeRule.onNodeWithText(text, useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         return layouts.single()
+    }
+
+    private fun drawnPixels(text: String): List<Color> {
+        val node = composeRule.onNodeWithText(text, useUnmergedTree = true)
+        node.performScrollTo()
+        val image = node.captureToImage().toPixelMap()
+        return (0 until image.width).flatMap { x -> (0 until image.height).map { y -> image[x, y] } }
     }
 
     /** 55 dp above the centre: on the resting pulse ring, outside the 92 dp beacon. */
