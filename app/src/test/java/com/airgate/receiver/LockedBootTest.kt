@@ -28,6 +28,7 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.GraceWipeScheduler
 import com.airgate.engine.LockedCountdown
+import com.airgate.service.LockedCountdownService
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -119,7 +120,12 @@ class LockedBootTest {
         val remaining = graceWipeAlarm().triggerAtTime - SystemClock.elapsedRealtime()
         assertTrue("re-armed for the time left, was $remaining ms", remaining in 89_000L..90_000L)
         assertTrue("no wipe while time is left", wipes.isEmpty())
-        assertNull("the watchdog starts only at the first unlock", shadowOf(context).nextStartedService)
+        assertEquals(
+            "only the countdown's clock is saved; the watchdog starts at the first unlock",
+            LockedCountdownService::class.java.name,
+            shadowOf(context).nextStartedService?.component?.className
+        )
+        assertNull(shadowOf(context).nextStartedService)
     }
 
     @Test
