@@ -29,6 +29,16 @@ class DhizukuServerIdentityTest {
         DhizukuServerIdentity.ADMIN_CLASS_NAME
     )
 
+    /** A backend whose connection starts without a Dhizuku server. */
+    private val started = object : DhizukuBinderWrapper {
+        override fun isPermissionGranted() = true
+        override fun bindUserService(componentName: ComponentName, connection: Any) = true
+        override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
+        override fun addUserRestriction(admin: ComponentName, key: String) = true
+        override fun clearUserRestriction(admin: ComponentName, key: String) = true
+        override fun wipeDevice(flags: Int) = true
+    }
+
     @Test
     fun `expected owner requires the trusted package and admin component`() {
         assertTrue(DhizukuServerIdentity.isExpectedOwner(DhizukuServerIdentity.PACKAGE_NAME, validComponent))
@@ -132,14 +142,6 @@ class DhizukuServerIdentityTest {
             override fun getPackageName(): String = "com.airgate"
         }
         // A connection that starts, so that only the identity check can refuse the owner.
-        val started = object : DhizukuBinderWrapper {
-            override fun isPermissionGranted() = true
-            override fun bindUserService(componentName: ComponentName, connection: Any) = true
-            override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
-            override fun addUserRestriction(admin: ComponentName, key: String) = true
-            override fun clearUserRestriction(admin: ComponentName, key: String) = true
-            override fun wipeDevice(flags: Int) = true
-        }
         fun bridge(trusted: Boolean) = DhizukuDpmBridge(
             context = context,
             connection = DhizukuConnection(context, started),
@@ -166,7 +168,8 @@ class DhizukuServerIdentityTest {
         }
         val bridge = DhizukuDpmBridge(
             context = context,
-            connection = DhizukuConnection(context, null),
+            // A connection that starts, so that only the failed lookup can leave the owner unknown.
+            connection = DhizukuConnection(context, started),
             wrapper = null,
             ownerResolver = object : DhizukuOwnerResolver {
                 override fun ownerPackageName(): String = throw IllegalStateException("not initialized")
