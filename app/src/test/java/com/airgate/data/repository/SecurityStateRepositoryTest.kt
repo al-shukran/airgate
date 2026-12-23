@@ -25,6 +25,7 @@ import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.afterRestart
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -35,7 +36,7 @@ import org.junit.Test
 class SecurityStateRepositoryTest {
     // InMemorySharedPreferences helper for pure JVM test without Android runtime framework
     private class InMemorySharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? {
             // Mirror real SharedPreferencesImpl: reading a non-string value as a

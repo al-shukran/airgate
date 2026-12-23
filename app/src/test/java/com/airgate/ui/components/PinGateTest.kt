@@ -19,6 +19,7 @@ package com.airgate.ui.components
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,7 +28,7 @@ import org.junit.Test
 class PinGateTest {
 
     private class InMemorySharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? {
             // Mirror real SharedPreferencesImpl: reading a non-string value as a
