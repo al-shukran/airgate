@@ -19,10 +19,13 @@ package com.airgate.data.repository
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.domain.model.AppConfig
+import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import com.airgate.ui.components.PinGateDecision
+import com.airgate.ui.components.resolvePinGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -65,8 +68,10 @@ class KeystoreKeyReplacementTest {
         return repository.consumeKeystoreOutage()
     }
 
+    private fun createPinKey() = PinManager.ensurePinKey { true }
+
     private fun storePin(repository: SecurityStateRepository, algorithm: String) {
-        PinManager.ensurePinKey()
+        createPinKey()
         val salt = ByteArray(16)
         val hash = PinManager().hashPin(PIN, salt, PinManager.DEFAULT_ITERATIONS, algorithm)
         assertTrue(repository.savePin(hash, salt, PinManager.DEFAULT_ITERATIONS, algorithm))
@@ -74,14 +79,14 @@ class KeystoreKeyReplacementTest {
 
     private fun setPin(repository: SecurityStateRepository) {
         val salt = ByteArray(16)
-        val hash = PinManager().hashNewPin(PIN, salt, repository::isPinKeyUnused)
+        val hash = PinManager().hashNewPin(PIN, salt, repository::releasePinKey)
         assertTrue(PinManager().verifyPin(PIN, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
     }
 
     @Test
     fun `a failed lookup creates no key over the stored ones`() {
         SecurityStateRepository(prefs).saveConfig(CONFIG)
-        PinManager.ensurePinKey()
+        createPinKey()
         val before = appKeys()
         for (silent in listOf(false, true)) {
             FakeAndroidKeyStore.failLookups(silent = silent)
@@ -131,12 +136,11 @@ class KeystoreKeyReplacementTest {
         }
     }
 
-    @Test
-    fun `a Keystore that does not answer keeps every key`() {
+    private fun unansweredLookupsKeepEveryKey(silent: Boolean) {
         SecurityStateRepository(prefs).saveConfig(CONFIG)
-        PinManager.ensurePinKey()
+        createPinKey()
         val before = appKeys()
-        FakeAndroidKeyStore.failLookups()
+        FakeAndroidKeyStore.failLookups(silent = silent)
         val repository = SecurityStateRepository(prefs)
         repeat(2) { assertFalse(failedCheck(repository)) }
         assertTrue(failedCheck(repository))
@@ -144,6 +148,32 @@ class KeystoreKeyReplacementTest {
 
         assertEquals(before, appKeys())
         assertEquals(CONFIG, repository.readConfig())
+    }
+
+    @Test
+    fun `a Keystore that does not answer keeps every key`() = unansweredLookupsKeepEveryKey(silent = false)
+
+    @Test
+    fun `a Keystore that does not answer and gives no error keeps every key`() = unansweredLookupsKeepEveryKey(silent = true)
+
+    @Test
+    fun `the first run creates the keys in an empty Keystore`() {
+        keys.clear()
+        SecurityStateRepository(prefs).saveConfig(CONFIG)
+
+        assertEquals(CONFIG, storedConfig())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `all keys lost at once are not told from a Keystore that does not answer`() {
+        SecurityStateRepository(prefs).saveConfig(CONFIG)
+        keys.clear()
+        val repository = SecurityStateRepository(prefs)
+        repeat(2) { assertFalse(failedCheck(repository)) }
+        assertTrue(failedCheck(repository))
+
+        assertTrue("no key is created", keys.isEmpty())
     }
 
     @Test
@@ -188,7 +218,7 @@ class KeystoreKeyReplacementTest {
     @Test
     fun `a damaged PIN key no stored PIN uses is replaced when a PIN is set`() {
         val repository = SecurityStateRepository(prefs)
-        PinManager.ensurePinKey()
+        createPinKey()
         FakeAndroidKeyStore.damage(PIN_KEY)
         setPin(repository)
 
@@ -213,6 +243,48 @@ class KeystoreKeyReplacementTest {
 
         assertEquals("the PIN can be set again", StoredPin.Lost, repository.readPin())
         setPin(repository)
+    }
+
+    /** A PIN set over a lost one, up to the save: the save is refused, or the process ends before it. */
+    private fun aNewPinNotSavedLeavesALostPin(lose: (SecurityStateRepository) -> Unit) {
+        val repository = SecurityStateRepository(prefs)
+        storePin(repository, PinManager.KEYED_ALGORITHM)
+        lose(repository)
+        assertEquals(StoredPin.Lost, repository.readPin())
+
+        setPin(repository)
+
+        for (reader in listOf(repository, SecurityStateRepository(prefs))) {
+            assertEquals(StoredPin.Lost, reader.readPin())
+            assertEquals(PinGateDecision.PinUnreadable, resolvePinGate(reader))
+        }
+    }
+
+    @Test
+    fun `a new PIN that is not saved leaves a lost PIN, not a wrong one, after a missing key`() =
+        aNewPinNotSavedLeavesALostPin { keys.remove(PIN_KEY) }
+
+    @Test
+    fun `a new PIN that is not saved leaves a lost PIN, not a wrong one, after a damaged key`() =
+        aNewPinNotSavedLeavesALostPin { repository ->
+            FakeAndroidKeyStore.damage(PIN_KEY)
+            repeat(3) {
+                repository.readPin()
+                repository.consumeKeystoreOutage()
+            }
+        }
+
+    @Test
+    fun `no PIN key is created while the lost PIN cannot be given up`() {
+        val disk = FailingCommits()
+        val repository = SecurityStateRepository(disk)
+        storePin(repository, PinManager.KEYED_ALGORITHM)
+        keys.remove(PIN_KEY)
+        disk.failCommits = true
+
+        assertThrows(Exception::class.java) { setPin(repository) }
+
+        assertNull(keys[PIN_KEY])
     }
 
     private companion object {

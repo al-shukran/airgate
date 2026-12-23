@@ -92,7 +92,7 @@ class AuthPinScreenTest {
     @Test
     fun setupMode_damagedPinKeyNoPinUses_isReplaced() {
         val repository = freshRepository()
-        PinManager.ensurePinKey()
+        PinManager.ensurePinKey { true }
         FakeAndroidKeyStore.damage("AirgatePinKey")
         val authenticated = mutableStateOf(false)
         launchScreen(repository) { authenticated.value = true }
@@ -481,7 +481,7 @@ class AuthPinScreenTest {
         pin: String,
         algorithm: String = PinManager.DEFAULT_ALGORITHM
     ) {
-        PinManager.ensurePinKey()
+        PinManager.ensurePinKey { true }
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
         val hash = pinManager.hashPin(pin, salt, PinManager.DEFAULT_ITERATIONS, algorithm)

@@ -78,7 +78,9 @@ class KeystoreManager(
     /** The key of [alias], created only as [creation] allows ([KeystoreKeyRecovery]). */
     private fun recoverKey(alias: String, generate: (String) -> Unit): SecretKey {
         return KeystoreKeyRecovery(
-            isListed = { it in keyStore.aliases().toList() },
+            // A key is created over only when the keystore answered: an empty list is a
+            // failed lookup once a key exists (Android 8 to 11 give no other sign).
+            isListed = { it in if (creation == KeyCreation.REPLACE) keyStore.listedAliases() else keyStore.aliases().toList() },
             // Not getEntry: it hides a failed lookup and a damaged key.
             readSecretKey = { keyStore.getKey(it, null) as SecretKey? },
             deleteAlias = { keyStore.deleteEntry(it) },

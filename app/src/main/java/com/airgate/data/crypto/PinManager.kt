@@ -47,7 +47,7 @@ class PinManager(
     private val iterations: Int = DEFAULT_ITERATIONS,
     private val keyLengthBits: Int = DEFAULT_KEY_LENGTH_BITS,
     private val keyedMac: (ByteArray) -> ByteArray = ::keystorePinMac,
-    private val ensureKey: (keyUnused: () -> Boolean) -> Unit = ::ensurePinKey
+    private val ensureKey: (releaseKey: () -> Boolean) -> Unit = ::ensurePinKey
 ) {
     companion object {
         /** Plain PBKDF2, as stored by earlier versions. */
@@ -67,17 +67,20 @@ class PinManager(
         /**
          * Creates the keystore PIN key unless it exists. Only a PIN being set
          * calls this. Throws when the keystore cannot answer, and changes no key
-         * then. A damaged key is replaced only when [keyUnused] says that no
-         * stored PIN depends on it. Synchronized: two first uses must not each
+         * then. A missing or damaged key is created only once [releaseKey] says
+         * that no stored PIN can read as made with it: a PIN checked under
+         * another key is always wrong. Synchronized: two first uses must not each
          * create a key and leave a record hashed under the replaced one.
          */
         @Synchronized
-        fun ensurePinKey(keyUnused: () -> Boolean = { false }) {
-            try {
+        fun ensurePinKey(releaseKey: () -> Boolean) {
+            val damage = try {
                 if (pinKeyExists()) return
+                null
             } catch (e: UnrecoverableKeyException) {
-                if (!keyUnused()) throw e
+                e
             }
+            if (!releaseKey()) throw damage ?: KeyStoreException("the stored PIN still depends on the missing PIN key")
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {
                 init(KeyGenParameterSpec.Builder(PIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
                 generateKey()
@@ -165,10 +168,10 @@ class PinManager(
 
     /**
      * Hashes a PIN being set now with the current parameters ([KEYED_ALGORITHM],
-     * [CURRENT_ITERATIONS]). [keyUnused]: see [ensurePinKey].
+     * [CURRENT_ITERATIONS]). [releaseKey]: see [ensurePinKey].
      */
-    fun hashNewPin(pin: String, salt: ByteArray, keyUnused: () -> Boolean = { false }): ByteArray {
-        ensureKey(keyUnused)
+    fun hashNewPin(pin: String, salt: ByteArray, releaseKey: () -> Boolean): ByteArray {
+        ensureKey(releaseKey)
         return hashPin(pin, salt, CURRENT_ITERATIONS, KEYED_ALGORITHM)
     }
 

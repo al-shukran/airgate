@@ -199,6 +199,8 @@ class PostureAudit(
      */
     private fun checkPinCredentialTamper(): Boolean {
         if (repository.readPin() !is StoredPin.Lost) return false
+        // First, so a read on another thread latches nothing after the flag is consumed.
+        repository.answerPinLoss()
         repository.consumeStateTamperFlag()
         threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"

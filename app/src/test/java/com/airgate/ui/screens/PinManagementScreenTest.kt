@@ -108,7 +108,7 @@ class PinManagementScreenTest {
             PinManager.DEFAULT_ITERATIONS,
             PinManager.DEFAULT_ALGORITHM
         )
-        PinManager.ensurePinKey()
+        PinManager.ensurePinKey { true }
         FakeAndroidKeyStore.damage("AirgatePinKey")
         composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
 

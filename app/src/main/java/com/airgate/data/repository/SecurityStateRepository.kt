@@ -202,6 +202,7 @@ class SecurityStateRepository(
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
         store.replaceLostKeys()
         runCatching { PinManager.deleteDamagedPinKey() }
+        answerPinLoss()
         return true
     }
 
@@ -246,9 +247,9 @@ class SecurityStateRepository(
      * for a keystore-keyed one ([PinManager.KEYED_ALGORITHM]), its keystore key
      * still exists. A keyed record whose key is gone is lost, never a wrong PIN,
      * so it cannot feed the lockout. A lost PIN latches tamper at this read, so
-     * a PIN set again before the next audit tick cannot hide the loss; a
-     * keystore that cannot answer is recorded as an operational failure instead
-     * and reads as [StoredPin.CouldNotCheck].
+     * a PIN set again before the next audit tick cannot hide the loss, until an
+     * audit tick has answered it ([answerPinLoss]); a keystore that cannot answer
+     * is recorded as an operational failure instead and reads as [StoredPin.CouldNotCheck].
      */
     fun readPin(): StoredPin {
         val pin = pinStore.readPin()
@@ -265,13 +266,31 @@ class SecurityStateRepository(
     }
 
     /**
-     * True when the stored PIN was read and does not depend on the keystore PIN
-     * key: none is set, it was set by an earlier version, or its record is lost.
+     * Called before a PIN key is created ([PinManager.ensurePinKey]): true when
+     * no stored PIN can read as made with the new key. None is set, it was set by
+     * an earlier version, or it is lost and that is stored now in place of its
+     * record. So a new PIN whose save fails or is cut off leaves a lost PIN.
      */
-    fun isPinKeyUnused(): Boolean = when (val pin = pinStore.readPin()) {
-        is StoredPin.NotSet, is StoredPin.Lost -> true
-        is StoredPin.Usable -> pin.data.algorithm != PinManager.KEYED_ALGORITHM
-        is StoredPin.CouldNotCheck -> false
+    fun releasePinKey(): Boolean = synchronized(pinWriteLock) {
+        when (val pin = readPin()) {
+            is StoredPin.NotSet -> true
+            is StoredPin.Usable -> pin.data.algorithm != PinManager.KEYED_ALGORITHM
+            is StoredPin.Lost -> pinStore.giveUpPin(answered = false)
+            is StoredPin.CouldNotCheck -> false
+        }
+    }
+
+    /**
+     * Called by the audit tick that starts the tamper response for a lost PIN.
+     * While the PIN stays lost every tick starts it again, but the reads in
+     * between latch no tamper: a disarm with the PIN set next is not followed by
+     * another response to the same loss.
+     */
+    fun answerPinLoss() {
+        synchronized(pinWriteLock) {
+            // Read again under the lock: a PIN set meanwhile is kept.
+            if (ProtectedPrefsStore.withoutTamperLatch { readPin() } is StoredPin.Lost) pinStore.giveUpPin(answered = true)
+        }
     }
 
     /**

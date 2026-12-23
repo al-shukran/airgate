@@ -241,7 +241,7 @@ class PinVerifyDialogTest {
         val repository = freshRepository()
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
-        repository.savePin(pinManager.hashNewPin(PIN, salt), salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        repository.savePin(pinManager.hashNewPin(PIN, salt) { true }, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
         // The PIN key is still present but the keystore cannot use it.
         java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             .setKeyEntry("AirgatePinKey", UnusableKey, null, null)
@@ -267,7 +267,7 @@ class PinVerifyDialogTest {
         )
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
-        repository.savePin(pinManager.hashNewPin(PIN, salt), salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        repository.savePin(pinManager.hashNewPin(PIN, salt) { true }, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
         keyFails = true
         val verified = mutableStateOf(false)
         launchDialog(repository) { verified.value = true }

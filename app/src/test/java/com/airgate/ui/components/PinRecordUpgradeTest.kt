@@ -102,7 +102,7 @@ class PinRecordUpgradeTest {
         val pinManager = PinManager()
         val salt = pinManager.generateSalt()
         repository.savePin(
-            pinManager.hashNewPin("135790", salt), salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM,
+            pinManager.hashNewPin("135790", salt) { true }, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM,
             currentPinVerified = true
         )
         val replaced = repository.getPinData()
