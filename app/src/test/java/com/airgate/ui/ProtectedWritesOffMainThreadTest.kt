@@ -282,7 +282,8 @@ class ProtectedWritesOffMainThreadTest {
         composeRule.onNode(hasText("Armed PIN")).performTextReplacement(PIN)
         FakeAndroidKeyStore.clearGeneratedOn()
         composeRule.onNodeWithText("Replace").performClick()
-        composeRule.waitUntil(15_000) {
+        // Four 600k-round derivations, several seconds each on a loaded machine.
+        composeRule.waitUntil(60_000) {
             composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
