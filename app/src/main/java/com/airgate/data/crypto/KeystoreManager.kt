@@ -196,8 +196,11 @@ class KeystoreManager(
         .maxOfOrNull { it.removePrefix(wipeDeadlinePrefix).toLong() }
 
     override fun recordWipeDeadline(deadline: Long) {
-        wipeDeadlineAliases().forEach { keyStore.deleteEntry(it) }
-        if (deadline > 0L) generateMasterKey(wipeDeadlinePrefix + deadline)
+        val existing = wipeDeadlineAliases()
+        val alias = wipeDeadlinePrefix + deadline
+        // The new record exists before the old one goes; the highest one counts meanwhile.
+        if (deadline > 0L && alias !in existing) generateMasterKey(alias)
+        (existing - alias).forEach { keyStore.deleteEntry(it) }
     }
 
     private fun wipeDeadlineAliases(): List<String> =

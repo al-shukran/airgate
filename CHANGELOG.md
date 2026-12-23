@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A PIN try is counted before the PIN is checked. While the count cannot be saved, no PIN is checked and the screen says so. A refused try never starts the response to a failing Keystore.
 - A wipe countdown that cannot be stored still ends in its wipe or in a disarm with the Armed PIN while the app runs, and is stored once storage works again. A threat point is stored together with its daily limit, so a point that could not be stored can be counted again the same day. A disarm that cannot clear the old deadline is refused, so that deadline cannot shorten a later grace window.
 - A write that full storage refused is no longer read as an older copy of the settings file after a restart, so it starts no tamper response.
-- A wipe countdown that could not be stored in the settings file starts again, with a full grace window, when the app or the phone restarts before storage works again. Its deadline is kept in the Keystore for that, unless the storage is too full for the Keystore as well.
+- A wipe countdown that could not be stored in the settings file runs on with the same deadline when the app or the phone restarts before storage works again, and a disarm with the Armed PIN ends it for good. Its deadline is kept in the Keystore for that, unless the storage is too full for the Keystore as well. An older copy of the settings file put back during a countdown still starts the tamper response, and no longer moves the deadline.
+- A wipe countdown and its deadline are stored, and ended, in one write, so a write that is refused never leaves one without the other.
 - Revoking notification, full-screen alarm or Bluetooth access after arming raises an alarm (no threat point).
 
 ### Fixed

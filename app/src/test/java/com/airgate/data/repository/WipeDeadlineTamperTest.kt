@@ -20,6 +20,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,7 +29,8 @@ import org.junit.Test
 
 /**
  * A running countdown's deadline survives edits, deletion and older copies of
- * the preferences file, which all latch the tamper flag.
+ * the preferences file, which all latch the tamper flag: an edited or deleted value
+ * when it is read, an older one when the file is opened.
  */
 class WipeDeadlineTamperTest {
 
@@ -47,6 +49,8 @@ class WipeDeadlineTamperTest {
         val repository = repository()
         val deadline = repository.getMonotonicNow() + 60_000L
         repository.setWipeDeadline(deadline)
+        // The file is changed between two processes: no write of this one is still under way.
+        drainProtectedWrites()
         ProtectedPrefsStore.consumeProcessTamperFlag()
         return deadline
     }
@@ -97,7 +101,7 @@ class WipeDeadlineTamperTest {
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
         val restarted = disk.afterRestart()
         assertEquals(90_000L, EnforcementStateStore(restarted, ProtectedPrefsStore(restarted, crypto)).getWipeDeadline())
-        assertTrue("a deadline the file does not hold is answered", ProtectedPrefsStore.consumeProcessTamperFlag())
+        assertFalse("a file that does not hold it is no tampering", ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test
