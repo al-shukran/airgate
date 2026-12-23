@@ -98,7 +98,7 @@ Settings is a long screen of cards, each owning one concern. Walk through them t
 
 ### Required permissions
 
-The phone cannot function without these, so the card turns red until every grant is made:
+The phone cannot function without these, so until every grant is made the card shows a red border, a red section label and a red warning line:
 
 - **Dhizuku Access** — enables policy enforcement and the wipe via the Device Owner. Tap "Authorize Dhizuku" and confirm in the Dhizuku app.
 - **Display over other apps** — the alarm must be able to show over the lock screen. Tap "Allow Overlay".

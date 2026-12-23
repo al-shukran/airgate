@@ -26,6 +26,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -43,6 +46,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -59,10 +63,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -136,6 +144,41 @@ fun ClearAirSwitch(
     }
 }
 
+/**
+ * The width of the widest word of [texts] in [style]: a narrower line cuts that word.
+ * A FlowRow needs it as a minimum width, or it keeps items side by side and cuts words.
+ */
+@Composable
+internal fun longestWordWidth(style: TextStyle, vararg texts: String): Dp {
+    val measurer = rememberTextMeasurer()
+    val merged = LocalTextStyle.current.merge(style)
+    val width = texts.flatMap { it.split(' ') }.maxOf { measurer.measure(it, merged, softWrap = false).size.width }
+    return with(LocalDensity.current) { width.toDp() }
+}
+
+/** A row title with its pill, which moves under the title when they do not fit on one line. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TitleAndPill(title: String, pill: @Composable () -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            style = ClearAirType.rowTitle,
+            color = MaterialTheme.colorScheme.onSurface,
+            // Too narrow for the longest word beside the pill: the pill moves down.
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(min = longestWordWidth(ClearAirType.rowTitle, title))
+                .align(Alignment.CenterVertically)
+        )
+        Box(modifier = Modifier.align(Alignment.CenterVertically)) { pill() }
+    }
+}
+
 /** Title + current-value pill + hint + slider row used by every threshold card. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,19 +194,7 @@ fun SliderSettingRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = ClearAirType.rowTitle,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f).padding(end = 12.dp)
-            )
-            Pill(text = valueText, tone = PillTone.Neutral, style = ClearAirType.value)
-        }
+        TitleAndPill(title) { Pill(text = valueText, tone = PillTone.Neutral, style = ClearAirType.value) }
         Text(text = hint, style = ClearAirType.small, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Slider(
             value = value,

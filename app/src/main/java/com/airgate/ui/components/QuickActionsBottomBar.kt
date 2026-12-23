@@ -63,7 +63,7 @@ fun QuickActionsBottomBar(
             ) {
                 quickActionTabs.forEach { tab ->
                     QuickActionNavItem(
-                        selected = currentScreen == tab.screen,
+                        selected = currentScreen.parentTab == tab.screen,
                         enabled = enabled,
                         onClick = { onSelect(tab.screen) },
                         icon = ImageVector.vectorResource(tab.icon),
@@ -75,6 +75,14 @@ fun QuickActionsBottomBar(
         }
     }
 }
+
+/** The tab a screen belongs to: the PIN gate and Change PIN have none of their own. */
+private val Screen.parentTab: Screen
+    get() = when (this) {
+        Screen.AUTH_PIN -> Screen.DASHBOARD
+        Screen.PIN_MANAGEMENT -> Screen.SETTINGS
+        else -> this
+    }
 
 private data class QuickActionTab(
     val screen: Screen,

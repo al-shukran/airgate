@@ -16,17 +16,10 @@
 
 package com.airgate.ui.components
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.ui.theme.ClearAirType
 
 /**
  * PIN Security & Authentication card: explains the PIN hashing and routes to the
@@ -37,18 +30,15 @@ fun PinSecurityCard(onNavigateToPinManagement: () -> Unit) {
     SettingsCard(title = "PIN SECURITY & AUTHENTICATION") {
         Text(
             text = "Your 6+ digit Armed PIN is keyed by this phone's keystore and hashed using PBKDF2-HMAC-SHA256 (600,000 rounds), so a copy of the stored hash cannot be guessed away from this phone. It protects app entry, alarm disarm, streak clearing, and setting edits.",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            lineHeight = 16.sp
+            style = ClearAirType.small,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Button(
+        PrimaryActionButton(
+            text = "Manage / Reset Armed PIN",
             onClick = onNavigateToPinManagement,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer)
-        ) {
-            Text("Manage / Reset Armed PIN", fontWeight = FontWeight.SemiBold)
-        }
+            style = CapsuleStyle.Quiet,
+            small = true
+        )
     }
 }
