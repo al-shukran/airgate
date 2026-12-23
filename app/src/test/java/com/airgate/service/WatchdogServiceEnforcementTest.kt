@@ -18,6 +18,9 @@ package com.airgate.service
 
 import android.app.Notification
 import android.content.Context
+import android.content.pm.PackageManager
+import android.nfc.NfcAdapter
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
@@ -184,6 +187,38 @@ class WatchdogServiceEnforcementTest {
         } finally {
             controller.destroyAndWait()
         }
+    }
+
+    @Test
+    fun updatedInstall_withNfcOn_isAlarmedWithoutAPointAtTheFirstStart() {
+        shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_NFC, true)
+        Settings.Global.putInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 1)
+        val info = shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName)
+        info.firstInstallTime = 1_000L
+        info.lastUpdateTime = 2_000L
+        shadowOf(NfcAdapter.getDefaultAdapter(context)).setEnabled(true)
+        context.getSharedPreferences("airgate_secure_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        val repo = SecurityStateRepository(
+            context.getSharedPreferences("airgate_secure_prefs", Context.MODE_PRIVATE), updatedInstallProvider = { true }
+        )
+        repo.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        // The test build is unsigned: at the default self-tamper tier the signature
+        // check at the start would run a dry-run wipe, which ends all alarms.
+        val config = AppConfig(isEnabled = true, dryRunMode = true, selfTamperTier = ResponseTier.ALARM)
+        assertEquals(config, repo.saveConfig(config))
+
+        val controller = Robolectric.buildService(WatchdogService::class.java).create().startCommand(0, 1)
+        try {
+            waitUntil(10_000) { repo.getVtCount(ViolationType.NFC_ENABLED) > 0 }
+        } finally {
+            controller.destroyAndWait()
+        }
+
+        assertEquals(1, repo.getVtCount(ViolationType.NFC_ENABLED))
+        assertTrue("the alarm ended the exemption", repo.isExemptAfterUpdate(ViolationType.NFC_ENABLED))
+        // Only this group: the test device's SIM state can score in another one.
+        assertTrue("the Wireless point was spent", repo.claimScoringGroupPoint(ViolationType.NFC_ENABLED))
     }
 
     private fun waitUntil(timeoutMillis: Long, condition: () -> Boolean) {

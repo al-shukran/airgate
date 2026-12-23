@@ -118,7 +118,12 @@ class WatchdogService : Service(), SignalListener {
         // by config.isEnabled in ThreatEngine / PostureAudit / SafetyNetScheduler.
         val isArmed = { repository.getConfig().isEnabled }
         networkDetector = NetworkDetector(applicationContext, this, isArmed = isArmed)
-        radioStateDetector = RadioStateDetector(applicationContext, this, isArmed)
+        radioStateDetector = RadioStateDetector(
+            applicationContext, this,
+            // On the enforcement worker, so it stays in order with the breaches queued there.
+            onSeenOff = { type -> enqueueEnforcement { repository.endUpdateExemption(type) } },
+            isArmed = isArmed
+        )
         usbDetector = UsbDetector(applicationContext, this, isArmed)
         systemSettingsDetector = SystemSettingsDetector(applicationContext, this, repository)
 

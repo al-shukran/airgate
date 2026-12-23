@@ -30,7 +30,7 @@ class ShieldStatusCheckerInstrumentedTest {
             tetheringLocked = true,
             cellularLocked = true
         )
-        val wireless = ShieldStatusChecker.resolveWirelessBlockade(true, false, restrictions)
+        val wireless = ShieldStatusChecker.resolveWirelessBlockade(true, false, false, false, restrictions)
         val usb = ShieldStatusChecker.resolveUsbAdbGuard(
             ShieldUsbRestrictions(true, true)
         )
@@ -46,6 +46,8 @@ class ShieldStatusCheckerInstrumentedTest {
         val result = ShieldStatusChecker.resolveWirelessBlockade(
             airplaneOn = true,
             bluetoothOn = null,
+            hotspotOn = false,
+            nfcOn = false,
             restrictions = ShieldWirelessRestrictions(true, true, true, true, true, true)
         )
 
@@ -108,7 +110,7 @@ class ShieldStatusCheckerInstrumentedTest {
         }
 
         val restrictions = ShieldStatusChecker.readWirelessRestrictions(bundle, 32)
-        val result = ShieldStatusChecker.resolveWirelessBlockade(true, false, restrictions)
+        val result = ShieldStatusChecker.resolveWirelessBlockade(true, false, false, false, restrictions)
 
         assertEquals("Unknown", result.status)
         assertFalse(result.isOk)
@@ -128,7 +130,7 @@ class ShieldStatusCheckerInstrumentedTest {
         }
 
         val restrictions = ShieldStatusChecker.readWirelessRestrictions(bundle, 33)
-        val result = ShieldStatusChecker.resolveWirelessBlockade(true, false, restrictions)
+        val result = ShieldStatusChecker.resolveWirelessBlockade(true, false, false, false, restrictions)
 
         assertEquals("Blocked", result.status)
         assertTrue(result.isOk)

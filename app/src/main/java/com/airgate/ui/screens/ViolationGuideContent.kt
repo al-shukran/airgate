@@ -96,6 +96,20 @@ internal val guideItems: List<ViolationGuideInfo> = listOf(
         note = "Passive proximity events (device found / bond changed) are logged only."
     ),
     ViolationGuideInfo(
+        violationType = ViolationType.WIFI_HOTSPOT_ENABLED,
+        trigger = "the Wi-Fi hotspot is on \u2014 including if it was already on when monitoring started",
+        alarmScreen = true,
+        addsPoint = true,
+        note = "One already on at the first armed start after an update raises the alarm at every start, without a point, until it was seen off once."
+    ),
+    ViolationGuideInfo(
+        violationType = ViolationType.NFC_ENABLED,
+        trigger = "NFC is on \u2014 including if it was already on when monitoring started",
+        alarmScreen = true,
+        addsPoint = true,
+        note = "One already on at the first armed start after an update raises the alarm at every start, without a point, until it was seen off once."
+    ),
+    ViolationGuideInfo(
         violationType = ViolationType.TETHERING_RNDIS,
         trigger = "USB tethering (RNDIS) is enabled",
         alarmScreen = true,

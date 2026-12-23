@@ -22,6 +22,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.nfc.NfcAdapter
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -334,6 +335,14 @@ class RadioStateDetectorInstrumentedTest {
                     assertEquals(ResponseTier.ALARM_STREAK, breach.tier)
                     assertEquals("RADIO_POLL", breach.rawMetadata["source"])
                 }
+                ViolationType.WIFI_HOTSPOT_ENABLED -> {
+                    assertEquals(ResponseTier.ALARM_STREAK, breach.tier)
+                    assertEquals("RADIO_POLL", breach.rawMetadata["source"])
+                }
+                ViolationType.NFC_ENABLED -> {
+                    assertEquals(ResponseTier.ALARM_STREAK, breach.tier)
+                    assertEquals("RADIO_POLL", breach.rawMetadata["source"])
+                }
                 else -> throw AssertionError("unexpected poll breach ${breach.violationType}")
             }
         }
@@ -345,6 +354,14 @@ class RadioStateDetectorInstrumentedTest {
             "airplane must be reported at most once per poll",
             listener.breaches.count { it.violationType == ViolationType.AIRPLANE_MODE_OFF } <= 3
         )
+    }
+
+    @Test
+    fun hotspotState_isReadableOnADevice() {
+        // The read is not in the public SDK, so only a real image proves the app may call it.
+        val state = RadioStateDetector.readHotspotState(context)
+
+        assertTrue("hotspot state could not be read: $state", state in 10..14)
     }
 
     /**
@@ -400,7 +417,10 @@ class RadioStateDetectorInstrumentedTest {
             BluetoothAdapter.ACTION_STATE_CHANGED,
             BluetoothDevice.ACTION_FOUND,
             BluetoothAdapter.ACTION_DISCOVERY_STARTED,
-            BluetoothDevice.ACTION_BOND_STATE_CHANGED
+            BluetoothDevice.ACTION_BOND_STATE_CHANGED,
+            "android.net.wifi.WIFI_AP_STATE_CHANGED",
+            NfcAdapter.ACTION_ADAPTER_STATE_CHANGED,
+            Intent.ACTION_SHUTDOWN
         )
 
         val DISCOVERY_ACTIONS: List<String> = listOf(

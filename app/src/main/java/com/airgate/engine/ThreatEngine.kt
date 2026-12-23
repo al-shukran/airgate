@@ -132,17 +132,22 @@ class ThreatEngine(
             repository.recordVtBreach(event.violationType)
         }
 
+        // Decided here, on the one path both the poll and the broadcast take.
+        val exemptAfterUpdate = event.tier == ResponseTier.ALARM_STREAK &&
+            repository.isExemptAfterUpdate(event.violationType)
+
         // The alert budget is spent only when an alert could actually launch: a
         // log-only event (or a wipe) must never use up the per-type allowance.
+        // The alarm of an exempt radio has no limit: it sounds at every start.
         val canLaunchAlert = {
-            repository.shouldTriggerAlarmAlert(
+            exemptAfterUpdate || repository.shouldTriggerAlarmAlert(
                 event.violationType,
                 config.notificationsPerBreach,
                 config.notificationTailMinutes
             )
         }
 
-        when (event.tier) {
+        when (if (exemptAfterUpdate) ResponseTier.ALARM else event.tier) {
             ResponseTier.LOG_ONLY -> {
                 // Audit log only
             }

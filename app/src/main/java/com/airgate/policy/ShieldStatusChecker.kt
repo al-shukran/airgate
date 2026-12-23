@@ -22,6 +22,7 @@ import android.content.Context
 import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
+import com.airgate.detector.RadioStateDetector
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.dhizuku.DhizukuAvailability
 
@@ -69,6 +70,8 @@ class ShieldStatusChecker(
             context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled
         }.getOrNull()
     },
+    private val hotspotOnReader: () -> Boolean? = { RadioStateDetector.readHotspotOn(context) },
+    private val nfcOnReader: () -> Boolean? = { RadioStateDetector.readNfcEnabled(context) },
     private val apiLevelReader: () -> Int = { Build.VERSION.SDK_INT }
 ) {
 
@@ -112,6 +115,8 @@ class ShieldStatusChecker(
         return resolveWirelessBlockade(
             airplaneOn = airplaneModeReader(),
             bluetoothOn = bluetoothOnReader(),
+            hotspotOn = hotspotOnReader(),
+            nfcOn = nfcOnReader(),
             restrictions = restrictions?.let { readWirelessRestrictions(it, apiLevelReader()) }
         )
     }
@@ -123,6 +128,8 @@ class ShieldStatusChecker(
         fun resolveWirelessBlockade(
             airplaneOn: Boolean?,
             bluetoothOn: Boolean?,
+            hotspotOn: Boolean?,
+            nfcOn: Boolean?,
             restrictions: ShieldWirelessRestrictions?
         ): ShieldLayerStatus {
             val openChannels = buildList {
@@ -134,6 +141,16 @@ class ShieldStatusChecker(
                 when (bluetoothOn) {
                     true -> add("bluetooth on")
                     null -> add("bluetooth state unavailable")
+                    false -> Unit
+                }
+                when (hotspotOn) {
+                    true -> add("hotspot on")
+                    null -> add("hotspot state unavailable")
+                    false -> Unit
+                }
+                when (nfcOn) {
+                    true -> add("NFC on")
+                    null -> add("NFC state unavailable")
                     false -> Unit
                 }
                 if (restrictions == null) {
@@ -151,19 +168,19 @@ class ShieldStatusChecker(
                     if (!restrictions.cellularLocked) add("cellular policy open")
                 }
             }
-            val isOpen = airplaneOn == false || bluetoothOn == true ||
+            val isOpen = airplaneOn == false || bluetoothOn == true || hotspotOn == true || nfcOn == true ||
                 restrictions?.let {
                     it.wifiLocked == false || !it.bluetoothLocked || !it.bluetoothSharingLocked ||
                         !it.nfcBeamLocked || !it.tetheringLocked || !it.cellularLocked
                 } == true
-            val hasUnknown = airplaneOn == null || bluetoothOn == null || restrictions == null ||
-                restrictions.wifiLocked == null
+            val hasUnknown = airplaneOn == null || bluetoothOn == null || hotspotOn == null || nfcOn == null ||
+                restrictions == null || restrictions.wifiLocked == null
             return ShieldLayerStatus(
                 title = "Wireless Transceiver Blockade",
                 subtitle = when {
                     isOpen -> "Open: ${openChannels.joinToString(" · ")}"
                     hasUnknown -> "Unknown: ${openChannels.joinToString(" · ")}"
-                    else -> "Policy blocked; airplane mode on and Bluetooth off"
+                    else -> "Policy blocked; airplane mode on; Bluetooth, hotspot and NFC off"
                 },
                 status = when {
                     isOpen -> "Exposed"

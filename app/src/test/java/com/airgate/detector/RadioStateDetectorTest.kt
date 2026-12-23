@@ -46,7 +46,10 @@ class RadioStateDetectorTest {
                 "android.bluetooth.adapter.action.STATE_CHANGED",
                 "android.bluetooth.device.action.FOUND",
                 "android.bluetooth.adapter.action.DISCOVERY_STARTED",
-                "android.bluetooth.device.action.BOND_STATE_CHANGED"
+                "android.bluetooth.device.action.BOND_STATE_CHANGED",
+                "android.net.wifi.WIFI_AP_STATE_CHANGED",
+                "android.nfc.action.ADAPTER_STATE_CHANGED",
+                "android.intent.action.ACTION_SHUTDOWN"
             ),
             RadioStateDetector.TRUSTED_BROADCAST_ACTIONS.toSet()
         )

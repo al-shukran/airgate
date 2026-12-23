@@ -1,0 +1,560 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.engine
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
+import android.nfc.NfcManager
+import android.provider.Settings
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.PinManager
+import com.airgate.data.crypto.PrefsCrypto
+import com.airgate.data.repository.ProtectedPrefsStore
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.detector.HotspotNfcRadioTest.HotspotWifiManager
+import com.airgate.detector.RadioStateDetector
+import com.airgate.detector.SignalListener
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
+import com.airgate.testutil.InMemorySharedPreferences
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowNfcAdapter
+
+/**
+ * A hotspot or NFC already on at the first armed start after an update raises
+ * the alarm at every start, without a threat point, until that radio was seen
+ * off once. From then on, and on a fresh install, it is scored. Detector, engine
+ * and store run together, with a live (not Dry-Run) config.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(shadows = [HotspotWifiManager::class, UpdatedInstallRadioTest.UnreachableNfcManager::class])
+class UpdatedInstallRadioTest {
+
+    /** Gives no adapter while [adapterMissing] is set, as when the NFC service cannot be reached. */
+    @Implements(NfcManager::class)
+    class UnreachableNfcManager {
+        @RealObject
+        private lateinit var manager: NfcManager
+        var adapterMissing = false
+
+        @Implementation
+        protected fun getDefaultAdapter(): NfcAdapter? =
+            if (adapterMissing) null
+            else Shadow.directlyOn<NfcAdapter, NfcManager>(manager, NfcManager::class.java, "getDefaultAdapter")
+    }
+
+    private class Binder : DhizukuBinderWrapper {
+        var wipeCalled = false
+        override fun isPermissionGranted(): Boolean = true
+        override fun bindUserService(componentName: android.content.ComponentName, connection: Any): Boolean = true
+        override fun setGlobalSetting(admin: android.content.ComponentName, key: String, value: String): Boolean = true
+        override fun addUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
+        override fun clearUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
+        override fun wipeDevice(flags: Int): Boolean {
+            wipeCalled = true
+            return true
+        }
+    }
+
+    /** Refuses to store the exemption records while [refuse] is set. */
+    private class RecordRefusingCrypto(private val crypto: JvmPrefsCrypto) : PrefsCrypto by crypto {
+        var refuse = false
+        override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
+            check(!refuse || !String(aad).startsWith("update_exemption")) { "keystore unavailable" }
+            return crypto.encrypt(data, aad)
+        }
+    }
+
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private var prefs = InMemorySharedPreferences()
+    private var crypto = RecordRefusingCrypto(JvmPrefsCrypto())
+    private var binder = Binder()
+    private val alarms = mutableListOf<ViolationType>()
+
+    /** Runs when the detector reports, before the engine handles it. */
+    private var onReport: () -> Unit = {}
+    private lateinit var repository: SecurityStateRepository
+    private lateinit var detector: RadioStateDetector
+
+    /** The Paranoid preset (Threat Limit 1), live, with an alert limit that one alarm uses up. */
+    private val paranoid = AppConfig.aggressivePreset().copy(dryRunMode = false, notificationsPerBreach = 1)
+
+    private val wifi: HotspotWifiManager
+        get() = Shadow.extract(context.getSystemService(WifiManager::class.java))
+    private val nfcManager: UnreachableNfcManager
+        get() = Shadow.extract(context.getSystemService(NfcManager::class.java))
+    private val nfc: ShadowNfcAdapter
+        get() = Shadow.extract(NfcAdapter.getDefaultAdapter(context))
+
+    @Before
+    fun setUpDevice() {
+        shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_NFC, true)
+        // Airplane mode on and Bluetooth off (its default) leave only the radios under test.
+        Settings.Global.putInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 1)
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    @After
+    fun clearTamperLatch() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    /** A process start: a new store, engine and detector over the same stored state. */
+    private fun start(updated: Boolean) {
+        repository = SecurityStateRepository(prefs, crypto, updatedInstallProvider = { updated }) { 0L }
+        val engine = ThreatEngine(
+            context, repository, DhizukuManager(context, binder),
+            alarmNotifier = object : AlarmNotifier(context) {
+                override fun launch(event: BreachEvent) {
+                    alarms.add(event.violationType)
+                }
+                override fun launchCountdown() = Unit
+                override fun launchWipeFailure() = Unit
+            },
+            graceWipeScheduler = object : GraceWipeScheduler(context, { 0L }) {
+                override fun canScheduleExactAlarms() = true
+                override fun schedule(config: AppConfig) = WipeScheduleResult.EXACT_SCHEDULED
+                override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED
+                override fun cancel() = Unit
+            }
+        )
+        detector = RadioStateDetector(
+            context,
+            object : SignalListener {
+                override fun onBreachDetected(event: BreachEvent) {
+                    onReport()
+                    engine.processBreach(event)
+                }
+            },
+            onSeenOff = repository::endUpdateExemption,
+            isArmed = { repository.getConfig().isEnabled }
+        )
+    }
+
+    private fun arm(config: AppConfig) {
+        repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        assertEquals(config, repository.saveConfig(config, armedPinVerified = true))
+    }
+
+    private fun poll(times: Int = 1) = repeat(times) { detector.checkRadioState() }
+
+    private fun hotspotBroadcast(state: Int) = detector.onReceive(
+        context, Intent("android.net.wifi.WIFI_AP_STATE_CHANGED").putExtra("wifi_state", state)
+    )
+
+    private fun nfcBroadcast(state: Int) = detector.onReceive(
+        context, Intent(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED).putExtra(NfcAdapter.EXTRA_ADAPTER_STATE, state)
+    )
+
+    private fun assertNoPointAndNoWipe() {
+        assertEquals(0, repository.getStreak())
+        assertFalse("wiped", binder.wipeCalled)
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertEquals(0L, repository.getWipeDeadline())
+        assertFalse(repository.isWipeRetryPending())
+    }
+
+    @Test
+    fun `after an update the poll alarms once for each radio already on and never wipes`() {
+        start(updated = true)
+        arm(paranoid)
+        wifi.apState = AP_ENABLED
+        nfc.setEnabled(true)
+
+        poll(times = 3)
+
+        assertEquals(listOf(HOTSPOT, NFC), alarms)
+        assertEquals("NFC turned on", repository.getPendingAlarm()?.description)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `after an update a broadcast delivered at registration alarms once and never wipes`() {
+        start(updated = true)
+        arm(paranoid)
+        wifi.apState = AP_ENABLED
+        nfc.setEnabled(true)
+
+        hotspotBroadcast(AP_ENABLED)
+        nfcBroadcast(NfcAdapter.STATE_ON)
+        poll(times = 3)
+
+        assertEquals(listOf(HOTSPOT, NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `after an update with a grace window there is no countdown`() {
+        start(updated = true)
+        arm(paranoid.copy(graceWindowSeconds = 60))
+        nfc.setEnabled(true)
+
+        poll()
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `every later start with the radio still on alarms again and never wipes`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll(times = 10)
+
+        repeat(3) {
+            start(updated = true)
+            poll(times = 10)
+        }
+
+        assertEquals("$type", List(4) { type }, alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `off reads that do not settle leave the radio exempt`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+        for (offReads in listOf(1, RadioStateDetector.OFF_POLLS_TO_SETTLE - 1)) {
+            setOn(type, false)
+            poll(offReads)
+            setOn(type, true)
+            poll()
+        }
+        assertEquals("$type is still in its first episode", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+
+        start(updated = true)
+        poll()
+
+        assertEquals("$type", listOf(type, type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `reads that fail never count as off`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        failReads(type, true)
+        poll(times = 2 * RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        failReads(type, false)
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `on again after a switch-off broadcast wipes at Threat Limit 1`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+        assertNoPointAndNoWipe()
+
+        broadcast(type, on = false)
+        broadcast(type, on = true)
+
+        assertTrue("$type", binder.wipeCalled)
+        assertEquals("$type", 1, repository.getStreak())
+    }
+
+    @Test
+    fun `on again after settled off reads wipes at Threat Limit 1`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+        setOn(type, false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        assertNoPointAndNoWipe()
+
+        setOn(type, true)
+        poll()
+
+        assertTrue("$type", binder.wipeCalled)
+        assertEquals("$type", 1, repository.getStreak())
+    }
+
+    @Test
+    fun `a radio seen off stays scored after a restart`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+
+        start(updated = true)
+        setOn(type, true)
+        poll()
+
+        assertTrue("$type", binder.wipeCalled)
+    }
+
+    @Test
+    fun `one radio seen off leaves the other one exempt`() = forEachRadio { type ->
+        val other = if (type == NFC) HOTSPOT else NFC
+        start(updated = true)
+        arm(paranoid)
+        broadcast(other, on = false)
+
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `an off state sent while the phone shuts down leaves the radio exempt`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+
+        detector.onReceive(context, Intent(Intent.ACTION_SHUTDOWN))
+        broadcast(type, on = false)
+        setOn(type, false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+
+        start(updated = true)
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", listOf(type, type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a switch-off that arrives during the alarm does not score the alarm`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        setOn(type, true)
+        val off = Thread { broadcast(type, on = false) }
+        onReport = {
+            off.start()
+            off.join(500)
+        }
+        poll()
+        onReport = {}
+        off.join()
+
+        assertEquals("$type", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a local-only hotspot is not seen off by the poll, which cannot read it`() {
+        start(updated = true)
+        arm(paranoid)
+        broadcast(HOTSPOT, on = true)
+        poll(times = 2 * RadioStateDetector.OFF_POLLS_TO_SETTLE)
+
+        start(updated = true)
+        broadcast(HOTSPOT, on = true)
+
+        assertEquals(listOf(HOTSPOT, HOTSPOT), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `the alarm of a scored radio keeps its alert limit`() = forEachRadio { type ->
+        start(updated = true)
+        arm(live.copy(notificationsPerBreach = 1))
+        broadcast(type, on = false)
+
+        repeat(3) {
+            broadcast(type, on = true)
+            broadcast(type, on = false)
+        }
+
+        assertEquals("$type", listOf(type), alarms)
+    }
+
+    @Test
+    fun `NFC that reads as off while it is still starting keeps the exemption`() {
+        start(updated = true)
+        arm(paranoid)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE - 1)
+
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        nfcBroadcast(NfcAdapter.STATE_ON)
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a first start while paused keeps the exemption for the first armed one`() {
+        start(updated = true)
+        nfc.setEnabled(true)
+        poll(times = 10)
+        assertEquals(emptyList<ViolationType>(), alarms)
+
+        start(updated = true)
+        arm(paranoid)
+        poll()
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `an off seen while paused leaves the radio exempt`() = forEachRadio { type ->
+        start(updated = true)
+        broadcast(type, on = false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a fresh install with the radio on wipes at Threat Limit 1`() = forEachRadio { type ->
+        start(updated = false)
+        arm(paranoid)
+        setOn(type, true)
+
+        poll()
+
+        assertEquals("$type", 1, repository.getStreak())
+        assertTrue("$type", binder.wipeCalled)
+    }
+
+    @Test
+    fun `an update of a fresh install of this version has no exemption`() {
+        // Opened once, never armed.
+        start(updated = false)
+
+        start(updated = true)
+        arm(live)
+        nfc.setEnabled(true)
+        poll()
+
+        assertEquals(1, repository.getStreak())
+    }
+
+    @Test
+    fun `stored state of an earlier version is an update whatever the install times say`() {
+        start(updated = true)
+        arm(paranoid)
+
+        start(updated = false)
+        nfc.setEnabled(true)
+        poll()
+
+        assertEquals(listOf(NFC), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a seen off that cannot be stored adds no point and is stored by a later poll`() = forEachRadio { type ->
+        start(updated = true)
+        arm(paranoid)
+        crypto.refuse = true
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        setOn(type, true)
+        poll()
+        assertEquals("$type", listOf(type), alarms)
+        assertNoPointAndNoWipe()
+
+        setOn(type, false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        crypto.refuse = false
+        poll()
+        assertFalse("read as tampering", repository.consumeStateTamperFlag())
+        setOn(type, true)
+        poll()
+
+        assertTrue("$type", binder.wipeCalled)
+    }
+
+    @Test
+    fun `the install times tell an update from a first install`() {
+        val info = shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName)
+        info.firstInstallTime = 2_000L
+        info.lastUpdateTime = 2_000L
+        assertFalse(SecurityStateRepository.isUpdatedInstall(context))
+
+        info.lastUpdateTime = 3_000L
+        assertTrue(SecurityStateRepository.isUpdatedInstall(context))
+
+        // The clock was set back before the update.
+        info.lastUpdateTime = 1_000L
+        assertTrue(SecurityStateRepository.isUpdatedInstall(context))
+    }
+
+    /** Runs [test] for the hotspot and for NFC, each with everything off and nothing stored. */
+    private fun forEachRadio(test: (ViolationType) -> Unit) {
+        for (type in listOf(HOTSPOT, NFC)) {
+            prefs = InMemorySharedPreferences()
+            crypto = RecordRefusingCrypto(JvmPrefsCrypto())
+            binder = Binder()
+            alarms.clear()
+            setOn(HOTSPOT, false)
+            setOn(NFC, false)
+            test(type)
+        }
+    }
+
+    private fun setOn(type: ViolationType, on: Boolean) {
+        if (type == NFC) nfc.setEnabled(on) else wifi.apState = if (on) AP_ENABLED else AP_DISABLED
+    }
+
+    private fun failReads(type: ViolationType, fail: Boolean) {
+        if (type == NFC) nfcManager.adapterMissing = fail else wifi.apStateReadFails = fail
+    }
+
+    private fun broadcast(type: ViolationType, on: Boolean) = when {
+        type == NFC -> nfcBroadcast(if (on) NfcAdapter.STATE_ON else NfcAdapter.STATE_OFF)
+        else -> hotspotBroadcast(if (on) AP_ENABLED else AP_DISABLED)
+    }
+
+    private companion object {
+        const val AP_DISABLED = 11
+        const val AP_ENABLED = 13
+        val HOTSPOT = ViolationType.WIFI_HOTSPOT_ENABLED
+        val NFC = ViolationType.NFC_ENABLED
+        val live = AppConfig(isEnabled = true, dryRunMode = false)
+    }
+}
