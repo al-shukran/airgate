@@ -28,9 +28,12 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,7 +56,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 
@@ -95,7 +103,7 @@ fun ClearAirDialog(
         shape = shape,
         containerColor = container,
         tonalElevation = 0.dp,
-        title = { Text(title) },
+        title = { Text(title, autoSize = WholeWords(LocalTextStyle.current.fontSize)) },
         text = {
             DialogDim()
             Column(
@@ -131,6 +139,28 @@ fun ClearAirDialog(
             }
         }
     )
+}
+
+/**
+ * The title keeps its size unless a line of it would end inside a word: at a large font on a
+ * narrow screen its longest word is wider than the dialog, and then it shrinks until it fits.
+ */
+private data class WholeWords(private val from: TextUnit) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        var size = from.value
+        while (size > MIN_TITLE_SP && performLayout(constraints, text, size.sp).cutsAWord()) size--
+        return size.sp
+    }
+}
+
+private const val MIN_TITLE_SP = 8f
+
+private fun TextLayoutResult.cutsAWord(): Boolean {
+    val text = layoutInput.text
+    return (0 until lineCount - 1).any { line ->
+        val last = text[getLineEnd(line) - 1]
+        !last.isWhitespace() && last != '-'
+    }
 }
 
 /**

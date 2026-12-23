@@ -139,10 +139,13 @@ class AlarmActivity : ComponentActivity() {
             LaunchedEffect(securityState) {
                 if (securityState == SecurityState.WIPING) finish()
             }
+            // A countdown runs even when its launch never reached this alarm, or when the alarm
+            // was recreated while a queued disarm showed the armed state for a moment.
+            val countdownShown = isCountdown || securityState == SecurityState.COUNTDOWN_WIPE
             AirgateTheme {
                 if (showPinDialog) {
                     // A refused wipe waiting to run again is a pending wipe too.
-                    val cancelsWipe = isCountdown || repository.isWipeRetryPending()
+                    val cancelsWipe = countdownShown || repository.isWipeRetryPending()
                     PinVerifyDialog(
                         repository = repository,
                         // Only a countdown alarm has a scheduled wipe; a plain alarm's
@@ -182,7 +185,7 @@ class AlarmActivity : ComponentActivity() {
                 AlarmScreen(
                     breachCategory = breachCategory,
                     breachDescription = breachDescription,
-                    isCountdown = isCountdown,
+                    isCountdown = countdownShown,
                     onDismissAlarm = {
                         showPinDialog = true
                     }
@@ -200,6 +203,7 @@ class AlarmActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val NOT_DISMISSED_MESSAGE = "The alarm was not dismissed. Enter your Armed PIN again."
         const val STATE_DISARM_VERIFIED = "disarm_verified"
         const val STATE_BREACH_CATEGORY = "breach_category"
         const val STATE_BREACH_DESCRIPTION = "breach_description"
@@ -225,7 +229,13 @@ class AlarmActivity : ComponentActivity() {
 
     private fun showDisarmNotSaved() {
         disarmVerified = false
-        Toast.makeText(this, ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
+        // Only a countdown or a refused wipe leaves a wipe that "was not cancelled". While the
+        // stored state cannot be read, what the alarm was launched as stands in.
+        val wipePending = repository.readNow {
+            repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE || repository.isWipeRetryPending()
+        } ?: isCountdown
+        val message = if (wipePending) ThreatEngine.CANCEL_NOT_SAVED_MESSAGE else NOT_DISMISSED_MESSAGE
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     /**

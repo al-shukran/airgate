@@ -17,15 +17,21 @@
 package com.airgate.ui.screens
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -74,6 +80,72 @@ class StatusTextTruthTest {
         showHome(AppConfig(isEnabled = true))
 
         composeRule.onNodeWithText("ARMED COMPLIANT").assertExists()
+    }
+
+    /** A countdown keeps the mode it started in, whatever Dry-Run says now. */
+    @Test
+    fun homeModePill_saysLiveDuringACountdownThatStartedLive() {
+        showHome(AppConfig(dryRunMode = true)) {
+            setCountdownLive(true)
+            setSecurityState(SecurityState.COUNTDOWN_WIPE)
+        }
+
+        composeRule.onNodeWithText("LIVE").assertExists()
+        composeRule.onNodeWithText("DRY").assertDoesNotExist()
+    }
+
+    @Test
+    fun homeModePill_staysDryDuringADryCountdown() {
+        showHome(AppConfig(dryRunMode = true)) {
+            setCountdownLive(false)
+            setSecurityState(SecurityState.COUNTDOWN_WIPE)
+        }
+
+        composeRule.onNodeWithText("DRY").assertExists()
+    }
+
+    /** A refused wipe runs again as a real one. */
+    @Test
+    fun homeModePill_saysLiveWhileARefusedWipeWaitsToRunAgain() {
+        showHome(AppConfig(dryRunMode = true)) {
+            setWipeRetryPending(true)
+            setSecurityState(SecurityState.ALARM_ACTIVE)
+        }
+
+        composeRule.onNodeWithText("LIVE").assertExists()
+    }
+
+    /** The mode of an earlier countdown says nothing once none is running. */
+    @Test
+    fun homeModePill_showsTheSettingAfterALiveCountdownEnded() {
+        showHome(AppConfig(dryRunMode = true)) { setCountdownLive(true) }
+
+        composeRule.onNodeWithText("DRY").assertExists()
+    }
+
+    @Test
+    fun homeModePill_followsACountdownThatStartedWhileHomeWasAway() {
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry.createUnsafe(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        owner.registry.currentState = Lifecycle.State.RESUMED
+        val repository = repositoryWith(AppConfig(dryRunMode = true))
+        composeRule.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                DashboardScreen(repository = repository, onNavigateToBreaches = {}, onClearStreakRequested = {})
+            }
+        }
+        composeRule.onNodeWithText("DRY").assertExists()
+
+        composeRule.runOnIdle {
+            owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            repository.setCountdownLive(true)
+            repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
+            owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+
+        composeRule.onNodeWithText("LIVE").assertExists()
     }
 
     @Test
@@ -148,8 +220,8 @@ class StatusTextTruthTest {
         }
     }
 
-    private fun showHome(config: AppConfig) {
-        val repository = repositoryWith(config)
+    private fun showHome(config: AppConfig, prepare: SecurityStateRepository.() -> Unit = {}) {
+        val repository = repositoryWith(config).apply(prepare)
         composeRule.setContent {
             DashboardScreen(repository = repository, onNavigateToBreaches = {}, onClearStreakRequested = {})
         }

@@ -99,6 +99,7 @@ fun DashboardScreen(
     val context = LocalContext.current
     var streak by remember { mutableIntStateOf(repository.getStreak()) }
     var securityState by remember { mutableStateOf(repository.getSecurityState()) }
+    var liveWipePending by remember { mutableStateOf(repository.isLiveWipePending()) }
     // Nothing is shown until the stored config is read (see rememberStoredConfig);
     // later compositions read it again on the main thread when that stores nothing.
     val storedConfig = rememberStoredConfig(repository) ?: return
@@ -161,6 +162,7 @@ fun DashboardScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 streak = repository.getStreak()
                 securityState = repository.getSecurityState()
+                liveWipePending = repository.isLiveWipePending()
                 notificationsGranted = repository.areNotificationsAllowed()
                 bluetoothConnectGranted = repository.isBluetoothConnectAllowed()
                 exactAlarmGranted = repository.canScheduleExactAlarms()
@@ -183,7 +185,7 @@ fun DashboardScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { ClearAirSnackbarHost(snackbarHostState) },
-        topBar = { HomeTopBar(dryRun = config.dryRunMode) }
+        topBar = { HomeTopBar(dryRun = config.dryRunMode && !liveWipePending) }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -318,6 +320,7 @@ fun DashboardScreen(
                             coroutineScope.launch {
                                 val (saved, state) = acknowledged.await()
                                 securityState = state
+                                liveWipePending = repository.isLiveWipePending()
                                 // A disarm that was not stored keeps its banner.
                                 if (saved) pendingAlarm = null
                                 snackbarHostState.showSnackbar(
@@ -337,6 +340,13 @@ fun DashboardScreen(
         }
     }
 }
+
+/**
+ * A countdown keeps the mode it started in, and a refused wipe runs again as a real one,
+ * whatever Dry-Run says now.
+ */
+private fun SecurityStateRepository.isLiveWipePending(): Boolean =
+    isWipeRetryPending() || (getSecurityState() == SecurityState.COUNTDOWN_WIPE && getCountdownLive() == true)
 
 /** Home's top bar: brand tile, name and mode pill. It grows when large text wraps. */
 @OptIn(ExperimentalMaterial3Api::class)

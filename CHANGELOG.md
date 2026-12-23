@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A wipe countdown whose deadline could not be stored no longer stays stuck after a restart: it starts a full grace window again.
 - A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
 - Turning the Paranoid Mode preset off keeps Dry-Run, Device Protection Bypassed alarms and Include FRP Reset Data as they were (it reset them to their defaults, turning Dry-Run on).
+- At 200 % font a dialog title on a narrow screen no longer breaks inside a word, and the line under the score on Home stays inside the ring.
+- While an alarm is pending, Security Activity says "Alarm Pending" instead of "All Clear", "At Risk" or "Paused".
+- The alarm screen offers "Disarm & Cancel Wipe" for every running countdown, and a disarm that did not go through says "The wipe was not cancelled" only when a wipe is pending.
+- Home shows "LIVE" during a countdown that started live and while a refused wipe waits to run again, also after Dry-Run was turned on.
+- The wipe screen no longer promises a "zero-fill overwrite": it says that a factory reset erases all data in internal storage, and lists Factory Reset Protection data only when it is included.
 
 ### Changed
 

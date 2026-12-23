@@ -18,7 +18,6 @@ package com.airgate.ui.components
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -30,11 +29,40 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.airgate.domain.model.SecurityState
 import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.scoreColor
+import kotlin.math.hypot
+import kotlin.math.max
+
+private val DialStroke = 10.dp
+
+/**
+ * The score over its line, centred in the ring as a pair. A line that would reach the ring
+ * at a large font moves up into the space under the digits, which have no descenders.
+ */
+@Composable
+private fun DialReading(content: @Composable () -> Unit) {
+    Layout(content) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val (digits, line) = measurables.map { it.measure(loose) }
+        val innerRadius = constraints.maxWidth / 2f - DialStroke.toPx()
+        val reachesRing = hypot(line.width / 2f, (digits.height + line.height) / 2f) > innerRadius
+        val tuck = if (reachesRing) digits.height - digits[FirstBaseline] else 0
+        val width = max(digits.width, line.width)
+        // Centred as a Column centres, to the pixel.
+        fun x(placeable: Placeable) = Alignment.CenterHorizontally.align(placeable.width, width, layoutDirection)
+        layout(width, digits.height + line.height) {
+            digits.place(x(digits), 0)
+            line.place(x(line), digits.height - tuck)
+        }
+    }
+}
 
 /** Hero threat score island: the meter towards the wipe threshold and the security state. */
 @Composable
@@ -71,7 +99,7 @@ fun DashboardThreatScoreCard(
                 progress = { 1f },
                 modifier = Modifier.fillMaxSize(),
                 color = scheme.outlineVariant,
-                strokeWidth = 10.dp,
+                strokeWidth = DialStroke,
                 strokeCap = StrokeCap.Round,
                 trackColor = Color.Transparent
             )
@@ -79,11 +107,11 @@ fun DashboardThreatScoreCard(
                 progress = { strokeProgress },
                 modifier = Modifier.fillMaxSize(),
                 color = statusColor,
-                strokeWidth = 10.dp,
+                strokeWidth = DialStroke,
                 strokeCap = StrokeCap.Round,
                 trackColor = Color.Transparent
             )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            DialReading {
                 Text(text = "$streak", style = ClearAirType.score, color = statusColor)
                 Text(
                     text = "of $wipeThreshold points",
