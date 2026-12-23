@@ -120,7 +120,7 @@ class PinKeyLossTest {
         var created = 0
         val manager = PinManager(keyedMac = { it }, ensureKey = { created++ })
         val salt = ByteArray(16)
-        val hash = manager.hashNewPin("246810", salt)
+        val hash = manager.hashNewPin("246810", salt) { true }
         assertEquals(1, created)
 
         manager.verifyPin("246810", salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)

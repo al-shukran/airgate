@@ -17,6 +17,7 @@
 package com.airgate.data.repository
 
 import android.content.SharedPreferences
+import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PrefsCrypto
 import java.security.MessageDigest
@@ -75,7 +76,9 @@ internal class CryptoUnavailableException(message: String, cause: Throwable?) : 
 internal class ProtectedPrefsStore(
     private val prefs: SharedPreferences,
     crypto: PrefsCrypto? = null,
-    private val cryptoFactory: () -> PrefsCrypto? = { runCatching { KeystoreManager() }.getOrNull() }
+    private val cryptoFactory: (KeyCreation) -> PrefsCrypto? = { creation ->
+        runCatching { KeystoreManager(creation = creation) }.getOrNull()
+    }
 ) {
     companion object {
         private const val ENC_PREFIX = "enc:"
@@ -129,6 +132,9 @@ internal class ProtectedPrefsStore(
             val value = read()
             return value.takeIf { failuresOnThread.get() == before }
         }
+
+        /** How often [replaceLostKeys] ran: a store drops the keys it cached before. */
+        private val keyReplacements = java.util.concurrent.atomic.AtomicInteger(0)
 
         private val operationalFailureSeen = java.util.concurrent.atomic.AtomicBoolean(false)
         private val operationalFailureTicks = java.util.concurrent.atomic.AtomicInteger(0)
@@ -212,19 +218,44 @@ internal class ProtectedPrefsStore(
     // not: the next access re-tries, so a transient keystore outage cannot
     // permanently freeze protected writes for the rest of the process.
     @Volatile
-    private var fallbackCrypto: PrefsCrypto? = null
+    private var fallbackCrypto: CachedCrypto? = null
+
+    private class CachedCrypto(val crypto: PrefsCrypto, val replacements: Int)
 
     private val keystore: PrefsCrypto?
         get() = injectedCrypto ?: fallbackCryptoOrCreate()
 
     private fun fallbackCryptoOrCreate(): PrefsCrypto? {
-        fallbackCrypto?.let { return it }
+        cachedFallback()?.let { return it }
         synchronized(this) {
-            fallbackCrypto?.let { return it }
-            val created = cryptoFactory()
-            if (created != null) fallbackCrypto = created
+            cachedFallback()?.let { return it }
+            val replacements = keyReplacements.get()
+            // With protected values stored the keys exist: one that is not found
+            // was not read, or is lost, and is not created over.
+            val created = cryptoFactory(if (holdsProtectedValues()) KeyCreation.NEVER else KeyCreation.MISSING)
+            if (created != null) fallbackCrypto = CachedCrypto(created, replacements)
             return created
         }
+    }
+
+    private fun cachedFallback(): PrefsCrypto? =
+        fallbackCrypto?.takeIf { it.replacements == keyReplacements.get() }?.crypto
+
+    /** True when the file holds a protected value, or cannot be read. */
+    private fun holdsProtectedValues(): Boolean = runCatching {
+        prefs.all.values.any { it is String && it.startsWith(ENC_PREFIX) }
+    }.getOrDefault(true)
+
+    /**
+     * Creates the keys again that are gone or damaged, so protected values can be
+     * stored again; the values kept under them then fail verification. Only for a
+     * Keystore failure that lasted ([consumeOperationalFailureStreak]). A Keystore
+     * that cannot create, read and use a spare key keeps its keys.
+     */
+    fun replaceLostKeys() {
+        if (injectedCrypto != null) return
+        cryptoFactory(KeyCreation.REPLACE)
+        keyReplacements.incrementAndGet()
     }
 
     /** Set once the outside-the-file marker is known to exist; it is never removed. */

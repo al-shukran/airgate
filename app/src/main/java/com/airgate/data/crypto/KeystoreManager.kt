@@ -33,7 +33,30 @@ import javax.crypto.spec.GCMParameterSpec
  * could not be read, and throws: a marker is never read as missing then.
  */
 internal fun KeyStore.listedAliases(): List<String> =
-    aliases().toList().ifEmpty { throw KeyStoreException("the keystore could not be read") }
+    aliases().toList().filter { it != PROBE_ALIAS }.ifEmpty { throw KeyStoreException("the keystore could not be read") }
+
+/** The spare key of [aliasesOnceProven]. It is no key of the app: [listedAliases] leaves it out. */
+private const val PROBE_ALIAS = "AirgateKeystoreProbe"
+
+/**
+ * The aliases in this keystore, once it proved that it works: a spare key was
+ * created, listed, read, used and deleted. Throws when any of these fails. Asked
+ * before a key of the app is deleted or created over: a keystore that lists its
+ * keys may still fail every read (Android 8 and 9 list them from files), which
+ * makes healthy keys look damaged, and one that lists none may have failed the
+ * lookup. A spare key left by a killed process is created over.
+ */
+internal fun KeyStore.aliasesOnceProven(generate: (String) -> Unit, use: (SecretKey) -> Unit): List<String> {
+    val aliases = try {
+        generate(PROBE_ALIAS)
+        use(getKey(PROBE_ALIAS, null) as SecretKey)
+        aliases().toList()
+    } finally {
+        deleteEntry(PROBE_ALIAS)
+    }
+    if (PROBE_ALIAS !in aliases) throw KeyStoreException("the keystore could not be read")
+    return aliases - PROBE_ALIAS
+}
 
 /**
  * AndroidKeyStore-backed [PrefsCrypto]: AES-GCM for confidentiality and an
@@ -42,14 +65,14 @@ internal fun KeyStore.listedAliases(): List<String> =
  * package or a backup.
  *
  * Key aliases are injectable so on-device tests can exercise key loss and
- * regeneration without touching the production keys. A key that exists but
- * cannot be recovered (corrupted / permanently invalidated) is deleted and
- * regenerated so protected values keep working; values encrypted under the lost
- * key can no longer be verified and fail closed at the store layer.
+ * regeneration without touching the production keys. [creation] says what happens
+ * to a key that is missing or cannot be read; when it may not be created now, the
+ * constructor throws and changes nothing.
  */
 class KeystoreManager(
     private val masterKeyAlias: String = KEY_ALIAS,
-    private val hmacKeyAlias: String = HMAC_KEY_ALIAS
+    private val hmacKeyAlias: String = HMAC_KEY_ALIAS,
+    private val creation: KeyCreation = KeyCreation.MISSING
 ) : PrefsCrypto {
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -72,27 +95,25 @@ class KeystoreManager(
     // the keystore daemon per call, which is unavoidable and thread-safe.
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
-    private val masterKey: SecretKey = recoverKey(masterKeyAlias, ::generateMasterKey)
-    private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey)
+    private val masterKey: SecretKey = recoverKey(masterKeyAlias, ::generateMasterKey) {
+        Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, it) }.doFinal(ByteArray(1))
+    }
+    private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey) {
+        Mac.getInstance("HmacSHA256").apply { init(it) }.doFinal(ByteArray(1))
+    }
 
-    /**
-     * Fetches-or-recovers the key for [alias] via a pure, JVM-testable
-     * [KeystoreKeyRecovery]: an absent key is generated, and an existing key
-     * whose material cannot be recovered (corrupted) is deleted and regenerated.
-     * Regeneration is the recovery path — values encrypted under the lost key
-     * can no longer be verified and fail closed at the store layer, so the owner
-     * re-provisions. Only `UnrecoverableKeyException` triggers regeneration: it
-     * is the documented "key cannot be recovered" signal, and deleting a healthy
-     * key on a transient keystore blip would force an unnecessary full
-     * re-provision.
-     */
-    private fun recoverKey(alias: String, generate: (String) -> Unit): SecretKey {
+    /** The key of [alias], created only as [creation] allows ([KeystoreKeyRecovery]). */
+    private fun recoverKey(alias: String, generate: (String) -> Unit, use: (SecretKey) -> Unit): SecretKey {
         return KeystoreKeyRecovery(
-            containsAlias = { keyStore.containsAlias(it) },
-            readSecretKey = { (keyStore.getEntry(it, null) as KeyStore.SecretKeyEntry).secretKey },
+            // Asked before the key is read: one that reads after the proof is kept.
+            isListed = {
+                it in if (creation == KeyCreation.REPLACE) keyStore.aliasesOnceProven(generate, use) else keyStore.aliases().toList()
+            },
+            // Not getEntry: it hides a failed lookup and a damaged key.
+            readSecretKey = { keyStore.getKey(it, null) as SecretKey? },
             deleteAlias = { keyStore.deleteEntry(it) },
             generateKey = generate
-        ).ensureKey(alias)
+        ).ensureKey(alias, creation)
     }
 
     private fun generateMasterKey(alias: String) {

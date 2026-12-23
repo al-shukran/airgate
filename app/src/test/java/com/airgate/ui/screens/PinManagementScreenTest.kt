@@ -33,6 +33,7 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.ui.components.PIN_NOT_COUNTED_MESSAGE
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -94,6 +95,33 @@ class PinManagementScreenTest {
             pinManager.verifyPin(OLD_PIN, pinData.salt, pinData.hash, pinData.iterations, pinData.algorithm)
         )
         assertFalse("a change made with the old PIN is no tamper", repository.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun changePin_damagedPinKeyTheOldPinDoesNotUse_isReplaced() {
+        val repository = freshRepository()
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(
+            pinManager.hashPin(OLD_PIN, salt),
+            salt,
+            PinManager.DEFAULT_ITERATIONS,
+            PinManager.DEFAULT_ALGORITHM
+        )
+        PinManager.ensurePinKey { true }
+        FakeAndroidKeyStore.damage("AirgatePinKey")
+        composeRule.setContent { PinManagementScreen(repository = repository, onBack = {}) }
+
+        composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(NEW_PIN)
+        composeRule.onNode(hasText("Confirm New PIN")).performTextReplacement(NEW_PIN)
+        composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
+        verifyCurrentPin()
+
+        composeRule.waitUntil(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(repository.isPinUsable())
     }
 
     @Test

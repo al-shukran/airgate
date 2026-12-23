@@ -132,6 +132,13 @@ internal class PinStore(
         /** Format version prefix of the decrypted record blob. */
         private const val RECORD_VERSION = "v1"
 
+        /**
+         * Stored in place of the record of a lost PIN ([giveUpPin]). Neither is a
+         * record, so both read as lost whatever key is created later.
+         */
+        private const val LOST = "lost"
+        private const val LOST_ANSWERED = "lost:answered"
+
         /** Record layout: v1:<salt>:<iterations>:<algorithm>:<hash>. */
         private const val RECORD_FIELDS = 5
 
@@ -197,20 +204,35 @@ internal class PinStore(
 
     /**
      * The stored credential; the keystore key of a keyed record is not checked
-     * here. A record that cannot be read latches tamper, a Keystore failure does not.
+     * here. A record that cannot be read latches tamper, unless an audit check
+     * answered that loss already ([giveUpPin]). A Keystore failure does not.
      */
     fun readPin(): StoredPin = try {
         if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
             StoredPin.NotSet
         } else {
             readPinData()?.let { StoredPin.Usable(it) } ?: run {
-                ProtectedPrefsStore.markTampered()
+                if (!isLossAnswered()) ProtectedPrefsStore.markTampered()
                 StoredPin.Lost
             }
         }
     } catch (e: CryptoUnavailableException) {
         StoredPin.CouldNotCheck
     }
+
+    /**
+     * Stores that the PIN is lost in place of its record, so a PIN key created
+     * later never makes it read as a usable PIN that no try matches. [answered]:
+     * an audit check starts the tamper response for this loss, so later reads do
+     * not latch tamper for it again. Returns false when it could not be stored.
+     */
+    fun giveUpPin(answered: Boolean): Boolean =
+        ProtectedPrefsStore.withoutTamperLatch { runCatching { isLossAnswered() }.getOrDefault(false) } ||
+            store.protectedPutAll(listOf(KEY_PIN_RECORD to if (answered) LOST_ANSWERED else LOST))
+
+    /** Throws [CryptoUnavailableException] when the Keystore failed. */
+    private fun isLossAnswered(): Boolean =
+        prefs.contains(KEY_PIN_RECORD) && store.readProtectedValue(KEY_PIN_RECORD) == LOST_ANSWERED
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
