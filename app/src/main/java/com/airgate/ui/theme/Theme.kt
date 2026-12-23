@@ -288,7 +288,6 @@ object WipePalette {
     val badgeText = Color(0xFF991B1B)
     val bodyText = Color(0xFFFCA5A5)      // muted body copy
     val detailText = Color(0xFFFECACA)    // destructive-action list copy
-    val terminalText = Color(0xFFFECACA)  // monospace log text
     val prompt = Color(0xFFFDA4AF)        // monospace prompt (">") color
     val beacon = Color(0xFFFBBF24)        // amber warning beacon accent
     val headline = Color.White

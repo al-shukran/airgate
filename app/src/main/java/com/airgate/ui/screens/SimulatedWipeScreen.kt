@@ -17,6 +17,7 @@
 package com.airgate.ui.screens
 
 import android.app.Activity
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -28,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -191,19 +193,31 @@ fun SimulatedWipeScreen(
     }
 }
 
-/** The crimson backdrop needs light system bar icons in both themes; the theme's own return after it. */
+/**
+ * The crimson backdrop needs light system bar icons in both themes; the theme's own return after it.
+ * Below API 29 enableEdgeToEdge() puts a scrim behind the navigation bar that is near white in day
+ * mode, so that bar keeps the theme's appearance there.
+ */
 @Composable
-private fun LightSystemBarIcons() {
+internal fun LightSystemBarIcons(sdk: Int = Build.VERSION.SDK_INT) {
     val view = LocalView.current
-    DisposableEffect(view) {
-        val bars = (view.context as? Activity)?.let { WindowCompat.getInsetsController(it.window, view) }
+    val bars = remember(view) {
+        (view.context as? Activity)?.let { WindowCompat.getInsetsController(it.window, view) }
+    }
+    val coversNavigationBar = sdk >= Build.VERSION_CODES.Q
+    DisposableEffect(bars) {
         val statusWasLight = bars?.isAppearanceLightStatusBars == true
         val navigationWasLight = bars?.isAppearanceLightNavigationBars == true
-        bars?.isAppearanceLightStatusBars = false
-        bars?.isAppearanceLightNavigationBars = false
         onDispose {
             bars?.isAppearanceLightStatusBars = statusWasLight
-            bars?.isAppearanceLightNavigationBars = navigationWasLight
+            if (coversNavigationBar) bars?.isAppearanceLightNavigationBars = navigationWasLight
         }
+    }
+    // On a configuration change that keeps the activity, enableEdgeToEdge() applies the theme's
+    // appearance again. Reading the configuration runs the effect below after it.
+    LocalConfiguration.current
+    SideEffect {
+        bars?.isAppearanceLightStatusBars = false
+        if (coversNavigationBar) bars?.isAppearanceLightNavigationBars = false
     }
 }

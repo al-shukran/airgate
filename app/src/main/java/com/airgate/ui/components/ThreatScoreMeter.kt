@@ -20,7 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,21 +48,22 @@ fun ThreatScoreMeter(streak: Int, threshold: Int, progress: Float) {
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(
+            // At a large font the two may not fit one line; the score then takes its own.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                // The label takes the rest of the row, so at a large font it wraps and the score does not.
                 SectionLabel(
                     text = "THREAT SCORE",
                     color = WipePalette.detailText,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 12.dp)
                 )
                 Text(
                     text = "$streak / $threshold pts",
                     style = ClearAirType.value,
-                    color = WipePalette.beacon
+                    color = WipePalette.beacon,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
             }
 

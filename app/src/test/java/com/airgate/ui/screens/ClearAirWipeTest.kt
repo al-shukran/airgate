@@ -18,9 +18,12 @@ package com.airgate.ui.screens
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -41,6 +44,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.test.core.app.ApplicationProvider
@@ -48,6 +52,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.ui.components.ThreatScoreMeter
 import com.airgate.ui.components.WipeBeacon
 import com.airgate.ui.theme.AirgateTheme
 import com.airgate.ui.theme.WipePalette
@@ -103,6 +108,51 @@ class ClearAirWipeTest {
     }
 
     @Test
+    fun systemBarIcons_belowApi29_leaveTheNavigationBarAlone() {
+        var wiping by mutableStateOf(false)
+        composeRule.setContent { if (wiping) LightSystemBarIcons(sdk = 28) }
+        composeRule.runOnUiThread {
+            bars().isAppearanceLightStatusBars = true
+            bars().isAppearanceLightNavigationBars = true
+        }
+
+        wiping = true
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            assertFalse(bars().isAppearanceLightStatusBars)
+            assertTrue(bars().isAppearanceLightNavigationBars)
+        }
+    }
+
+    @Test
+    fun systemBarIcons_stayLightAcrossAConfigurationChange() {
+        var wiping by mutableStateOf(false)
+        // As MainActivity does; in day mode this asks for dark icons, and again on each configuration change.
+        composeRule.runOnUiThread { composeRule.activity.enableEdgeToEdge() }
+        composeRule.setContent { AirgateTheme(darkTheme = false) { if (wiping) WipeScreen(live = true) else Text("Home") } }
+        wiping = true
+        composeRule.waitForIdle()
+
+        composeRule.runOnUiThread {
+            val keyboardAttached = Configuration(composeRule.activity.resources.configuration)
+                .apply { keyboard = Configuration.KEYBOARD_QWERTY }
+            composeRule.activity.window.decorView.dispatchConfigurationChanged(keyboardAttached)
+        }
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            assertFalse(bars().isAppearanceLightStatusBars)
+            assertFalse(bars().isAppearanceLightNavigationBars)
+        }
+
+        wiping = false
+        composeRule.waitForIdle()
+        composeRule.runOnUiThread {
+            assertTrue(bars().isAppearanceLightStatusBars)
+            assertTrue(bars().isAppearanceLightNavigationBars)
+        }
+    }
+
+    @Test
     fun beacon_pulses() = assertNotEquals(Color.Black, pixelOnThePulseRing(animatorScale = 1f))
 
     @Test
@@ -147,6 +197,29 @@ class ClearAirWipeTest {
         }
         assertEquals("the score wraps", 1, layoutOf("0 / 3 pts").lineCount)
         assertWholeWords("FACTORY RESET PENDING")
+    }
+
+    @Test
+    fun largeFont_on360dp_theScoreDoesNotBreakItsLabel() = assertMeterKeepsWords(score = 10)
+
+    @Test
+    @Config(qualifiers = "w320dp-h740dp-xxhdpi")
+    fun largeFont_on320dp_theScoreDoesNotBreakItsLabel() = assertMeterKeepsWords(score = 3)
+
+    /** The meter at 200 % font, inside the wipe screen's side padding. */
+    private fun assertMeterKeepsWords(score: Int) {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                AirgateTheme {
+                    Box(Modifier.padding(horizontal = 24.dp)) {
+                        ThreatScoreMeter(streak = score, threshold = score, progress = 1f)
+                    }
+                }
+            }
+        }
+
+        assertWholeWords("THREAT SCORE")
+        assertEquals("the score wraps", 1, layoutOf("$score / $score pts").lineCount)
     }
 
     private fun assertWholeWords(text: String) {
