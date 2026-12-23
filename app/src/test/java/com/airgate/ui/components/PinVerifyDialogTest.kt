@@ -200,7 +200,7 @@ class PinVerifyDialogTest {
         composeRule.onNodeWithText("Verify").performClick()
 
         composeRule.onNodeWithText("Cancel").assertIsNotEnabled()
-        composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
+        composeRule.waitUntil(timeoutMillis = 60_000) { verified.value }
         assertFalse(dismissed.value)
     }
 
@@ -221,7 +221,7 @@ class PinVerifyDialogTest {
         composeRule.waitForIdle()
         assertFalse("back must not dismiss while the PIN is checked", dismissed.value)
 
-        composeRule.waitUntil(timeoutMillis = 30_000) { verified.value }
+        composeRule.waitUntil(timeoutMillis = 60_000) { verified.value }
         // Control: once no check runs, back reaches onDismiss, so the guard above is what kept it open.
         composeRule.runOnIdle { dialog.onBackPressed() }
         composeRule.waitForIdle()

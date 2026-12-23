@@ -16,9 +16,14 @@
 
 package com.airgate.ui.components
 
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -33,6 +38,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.assertTouchWidthIsEqualTo
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -47,6 +53,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /** The Clear Air switch, stop slider and segmented control keep the behaviour of the controls they replace. */
@@ -95,6 +102,24 @@ class ClearAirControlsTest {
         composeRule.onNodeWithTag("switch")
             .assertWidthIsEqualTo(46.dp).assertHeightIsEqualTo(28.dp)
             .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+    }
+
+    /** Day theme: at night edge and ink3 are one colour. */
+    @Test
+    @Config(qualifiers = "xxhdpi")
+    fun offSwitch_drawsItsBorderAndKnobInEdge() {
+        var edge = Color.Unspecified
+        composeRule.setContent {
+            AirgateTheme(darkTheme = false) {
+                edge = MaterialTheme.colorScheme.outline
+                ClearAirSwitch(checked = false, onCheckedChange = {}, modifier = Modifier.testTag("switch"))
+            }
+        }
+
+        val image = composeRule.onNodeWithTag("switch").captureToImage().toPixelMap()
+        // 3 px to the dp: inside the left border, then the centre of the knob (5 dp in, 18 dp wide).
+        assertEquals(edge, image[2, image.height / 2])
+        assertEquals(edge, image[14 * 3, image.height / 2])
     }
 
     @Test

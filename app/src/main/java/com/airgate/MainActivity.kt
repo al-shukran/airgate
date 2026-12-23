@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -144,7 +145,9 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { innerPadding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        // The tab bar's height is consumed, so a screen pads only for what
+                        // of the keyboard reaches above the bar.
+                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
                             // System back gesture handler
                             BackHandler(enabled = currentScreen.value != Screen.DASHBOARD && currentScreen.value != Screen.AUTH_PIN && securityState != SecurityState.WIPING) {
                                 when (currentScreen.value) {

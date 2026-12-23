@@ -1,0 +1,354 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.engine
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ResponseTier
+import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
+import com.airgate.receiver.GraceWipeReceiver
+import com.airgate.service.PostureAudit
+import com.airgate.testutil.FailingCommits
+import com.airgate.testutil.FailingReadsCrypto
+import com.airgate.testutil.afterRestart
+import com.airgate.testutil.drainProtectedWrites
+import com.airgate.ui.components.AuthPinSubmitDecision
+import com.airgate.ui.components.decideAuthPinSubmit
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * A protected write that is refused, run together with the audit loop and the
+ * countdown receiver: a PIN try never starts a wipe, a decided countdown ends in
+ * its wipe or in a PIN disarm, and nothing acts as if the write had been made.
+ */
+@RunWith(AndroidJUnit4::class)
+class RefusedProtectedWritesTest {
+
+    private val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Context>()
+    private val prefs = FailingCommits()
+    private val crypto = FailingReadsCrypto()
+    private val wipes = mutableListOf<Long>()
+    private val countdowns = mutableListOf<Long>()
+    private var alarms = 0
+    private var start = 0L
+    private var elapsed = 5_000L
+    private var alarmDue: Long? = null
+    private val seconds get() = (elapsed - start) / 1000
+
+    private val binder = object : DhizukuBinderWrapper {
+        override fun isPermissionGranted() = true
+        override fun bindUserService(componentName: ComponentName, connection: Any) = true
+        override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
+        override fun addUserRestriction(admin: ComponentName, key: String) = true
+        override fun clearUserRestriction(admin: ComponentName, key: String) = true
+        override fun wipeDevice(flags: Int): Boolean { wipes += seconds; return true }
+    }
+
+    private val notifier = object : AlarmNotifier(context) {
+        override fun launch(event: BreachEvent) { alarms++ }
+        override fun launchCountdown() { countdowns += seconds }
+        override fun launchWipeFailure() {}
+    }
+
+    private val scheduler = object : GraceWipeScheduler(ContextWrapper(null), { 0L }) {
+        override fun canScheduleExactAlarms() = true
+        override fun schedule(config: AppConfig) = scheduleDelay(config.graceWindowSeconds * 1000L)
+        override fun scheduleDelay(delayMs: Long): WipeScheduleResult { alarmDue = elapsed + delayMs; return WipeScheduleResult.EXACT_SCHEDULED }
+        override fun cancel() { alarmDue = null }
+    }
+
+    private val receiver = GraceWipeReceiver(schedulerProvider = { scheduler }, rearmLogger = {})
+    private val live = AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = 60, wipeThreshold = 1)
+
+    private fun clearLatches() {
+        drainProtectedWrites()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+    }
+
+    @Before
+    fun setUp() {
+        clearLatches()
+        GraceWipeReceiver.managerFactory = { DhizukuManager(it, binder) }
+    }
+
+    @After
+    fun tearDown() {
+        GraceWipeReceiver.managerFactory = { DhizukuManager(it) }
+        clearLatches()
+    }
+
+    private fun open(from: SharedPreferences = prefs) =
+        SecurityStateRepository(from, crypto, pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed })
+
+    private fun restarted() = open(prefs.afterRestart())
+
+    private fun engine(repository: SecurityStateRepository) =
+        ThreatEngine(context, repository, DhizukuManager(context, binder), alarmNotifier = notifier, graceWipeScheduler = scheduler)
+
+    /** The watchdog's repository, with everything read once; time counts from here. */
+    private fun provision(config: AppConfig = live): SecurityStateRepository {
+        val first = open()
+        assertTrue(first.savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM))
+        assertEquals(config, first.saveConfig(config, armedPinVerified = true))
+        first.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        first.setStreak(0)
+        first.checkpointClock()
+        drainProtectedWrites()
+        assertFalse("provisioning latched tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        start = elapsed
+        return open().also { it.getConfig(); it.getSecurityState(); it.getStreak() }
+    }
+
+    /** The countdown alarm and the audit loop (every 10 s) for [forSeconds]; [each] runs before each audit check. */
+    private fun run(forSeconds: Int, repository: SecurityStateRepository, each: () -> Unit = {}) {
+        val audit = PostureAudit(context, repository, DhizukuManager(context, binder), engine(repository), expectedSignatureHash = "x")
+        repeat(forSeconds / 10) {
+            elapsed += 10_000L
+            alarmDue?.takeIf { elapsed >= it }?.let { due ->
+                alarmDue = null
+                receiver.executeIfDeadlineReached(context, open(), due, elapsed)
+            }
+            each()
+            audit.checkTamperOnly()
+            repository.checkpointClock()
+            drainProtectedWrites()
+        }
+    }
+
+    private fun breach(repository: SecurityStateRepository) {
+        engine(repository).processBreach(BreachEvent("id", 1L, ViolationType.USB_HOST_LINK, ResponseTier.ALARM_STREAK, 1))
+        drainProtectedWrites()
+    }
+
+    private fun failKeystore(markersOnly: Boolean, failing: Boolean = true) {
+        if (markersOnly) crypto.failMarkers = failing else crypto.failAll(failing)
+        crypto.failWipeDeadlineWrite = failing
+    }
+
+    // --- PIN tries ---
+
+    private fun rightPinOnAFullDisk(graceSeconds: Int) {
+        val watchdog = provision(live.copy(graceWindowSeconds = graceSeconds))
+        val screen = open()
+        fun submit() = decideAuthPinSubmit(screen, { _, _, _, _, _ -> true }, "123456")
+
+        prefs.failCommits = true
+        run(60, watchdog) { assertEquals(AuthPinSubmitDecision.NotCounted, submit()) }
+        prefs.failCommits = false
+        run(120, watchdog)
+
+        assertEquals("a refused try starts no countdown", emptyList<Long>(), countdowns)
+        assertEquals("a refused try starts no wipe", emptyList<Long>(), wipes)
+        assertEquals(AuthPinSubmitDecision.Unlock, submit())
+    }
+
+    @Test
+    fun rightPinsThatCannotBeCounted_startNoWipe_withoutGrace() = rightPinOnAFullDisk(graceSeconds = 0)
+
+    @Test
+    fun rightPinsThatCannotBeCounted_startNoWipe_withGrace() = rightPinOnAFullDisk(graceSeconds = 60)
+
+    @Test
+    fun aResetThatCouldNotBeStored_isStoredAtTheNextAuditCheck() {
+        val watchdog = provision()
+        val screen = open()
+        repeat(4) { screen.tryPin { false } }
+        assertEquals(
+            AuthPinSubmitDecision.Unlock,
+            decideAuthPinSubmit(screen, { _, _, _, _, _ -> crypto.failAll(); true }, "123456")
+        )
+        crypto.failAll(false)
+        run(10, watchdog)
+
+        val after = restarted()
+        assertEquals(0, after.getPinFailedAttempts())
+        assertEquals(0L, after.getPinLockoutUntil())
+    }
+
+    // --- Countdowns ---
+
+    private fun outageCountdownWipes(markersOnly: Boolean, outageSeconds: Int) {
+        var watchdog = provision()
+        failKeystore(markersOnly)
+        // With only the markers failing, a store opened before the failure can still write.
+        if (markersOnly) watchdog = open()
+        run(outageSeconds, watchdog)
+        failKeystore(markersOnly, failing = false)
+        run(600, watchdog)
+
+        assertEquals("one countdown", listOf(30L), countdowns)
+        assertEquals("one wipe", 1, wipes.size)
+        assertTrue("wiped at ${wipes.single()} s", wipes.single() in 90L..120L)
+        assertEquals(SecurityState.WIPING, restarted().getSecurityState())
+    }
+
+    @Test
+    fun countdownThatCannotBeStored_wipes_markersFail30s() = outageCountdownWipes(markersOnly = true, outageSeconds = 30)
+
+    @Test
+    fun countdownThatCannotBeStored_wipes_markersFail60s() = outageCountdownWipes(markersOnly = true, outageSeconds = 60)
+
+    @Test
+    fun countdownThatCannotBeStored_wipes_markersFail300s() = outageCountdownWipes(markersOnly = true, outageSeconds = 300)
+
+    @Test
+    fun countdownThatCannotBeStored_wipes_allFails30s() = outageCountdownWipes(markersOnly = false, outageSeconds = 30)
+
+    @Test
+    fun countdownThatCannotBeStored_wipes_allFails60s() = outageCountdownWipes(markersOnly = false, outageSeconds = 60)
+
+    @Test
+    fun countdownThatCannotBeStored_wipes_allFails300s() = outageCountdownWipes(markersOnly = false, outageSeconds = 300)
+
+    @Test
+    fun countdownThatCannotBeStored_isStoredOnRecovery_andADisarmEndsIt() {
+        val watchdog = provision()
+        failKeystore(markersOnly = false)
+        run(30, watchdog)
+        assertEquals(listOf(30L), countdowns)
+        assertFalse("nothing can be stored yet", engine(open()).cancelPendingWipe())
+        assertEquals("a refused disarm keeps the countdown", SecurityState.COUNTDOWN_WIPE, open().getSecurityState())
+        failKeystore(markersOnly = false, failing = false)
+        run(10, watchdog)
+
+        val after = restarted()
+        assertEquals(SecurityState.COUNTDOWN_WIPE, after.getSecurityState())
+        assertEquals("the deadline did not move", start + 90_000L, after.getWipeDeadline())
+        assertEquals(true, after.getCountdownLive())
+        assertEquals(true, after.getPendingAlarm()?.isCountdown)
+
+        assertTrue(engine(open()).cancelPendingWipe())
+        run(600, watchdog)
+        assertEquals("disarmed", emptyList<Long>(), wipes)
+        assertEquals(SecurityState.ARMED_COMPLIANT, restarted().getSecurityState())
+
+        breach(watchdog)
+        run(60, watchdog)
+        assertEquals("a later breach is answered", 1, wipes.size)
+    }
+
+    @Test
+    fun countdownOnAFullDisk_wipes() {
+        val watchdog = provision()
+        engine(watchdog).processSelfDefenseBreach("not stored")
+        prefs.failCommits = true
+        assertFalse(engine(open()).cancelPendingWipe())
+        run(300, watchdog)
+        assertEquals(listOf(60L), wipes)
+    }
+
+    @Test
+    fun aRefusedWriteTriedAgain_isNoOutage() {
+        val watchdog = provision()
+        crypto.failEncryptFor += "security_state"
+        watchdog.setSecurityState(SecurityState.ALARM_ACTIVE)
+        run(300, watchdog)
+        assertEquals(emptyList<Long>(), countdowns)
+        crypto.failEncryptFor.clear()
+        run(10, watchdog)
+        assertEquals(SecurityState.ALARM_ACTIVE, restarted().getSecurityState())
+    }
+
+    @Test
+    fun disarmWithADeadlineThatCannotBeCleared_keepsTheGraceTimeOfALaterOutage() {
+        val watchdog = provision()
+        engine(watchdog).processSelfDefenseBreach("start a countdown")
+        crypto.failWipeDeadlineWrite = true
+        val disarmed = engine(watchdog).cancelPendingWipe()
+        crypto.failWipeDeadlineWrite = false
+        if (!disarmed) assertTrue(engine(watchdog).cancelPendingWipe())
+        assertEquals(SecurityState.ARMED_COMPLIANT, open().getSecurityState())
+
+        elapsed += 3_600_000L
+        start = elapsed
+        countdowns.clear()
+        crypto.failMacFor += "security_state"
+        val later = open()
+        run(30, later) { later.getSecurityState() }
+
+        assertEquals("the full grace window starts", listOf(30L), countdowns)
+        assertEquals("no wipe before it ends", emptyList<Long>(), wipes)
+        crypto.failMacFor.clear()
+        assertTrue(engine(open()).cancelPendingWipe())
+    }
+
+    @Test
+    fun aDeadlineLeftWithoutACountdown_isDroppedAtTheNextStart() {
+        val watchdog = provision()
+        watchdog.setWipeDeadline(elapsed + 60_000L)
+        engine(open()).reconcilePendingWipe()
+        assertEquals(0L, open().getWipeDeadline())
+    }
+
+    // --- Threat points ---
+
+    @Test
+    fun aPointThatCannotBeStored_doesNotUseUpTheDay() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0))
+        crypto.failEncryptFor += "streak"
+        breach(watchdog)
+        assertEquals("the alarm is raised", 1, alarms)
+        assertEquals(emptyList<Long>(), wipes)
+        crypto.failEncryptFor.clear()
+        run(10, watchdog)
+
+        breach(watchdog)
+        assertEquals("the next breach reaches the limit", 1, wipes.size)
+    }
+
+    private fun breachWithAnUnreadableState(): SecurityStateRepository {
+        provision(live.copy(graceWindowSeconds = 0))
+        crypto.failMacFor += "security_state"
+        val watchdog = open()
+        breach(watchdog)
+        crypto.failMacFor.clear()
+        assertEquals("not decided yet", emptyList<Long>(), wipes)
+        return watchdog
+    }
+
+    @Test
+    fun aWipeThatCouldNotBeDecided_runsAtTheNextAuditCheck() {
+        run(10, breachWithAnUnreadableState())
+        assertEquals(1, wipes.size)
+    }
+
+    @Test
+    fun aWipeThatCouldNotBeDecided_isDroppedWithTheStreak() {
+        val watchdog = breachWithAnUnreadableState()
+        open().resetStreak()
+        run(60, watchdog)
+        assertEquals(emptyList<Long>(), wipes)
+    }
+}

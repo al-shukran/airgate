@@ -155,9 +155,8 @@ class ScreenshotCaptureTest {
         waitForText("Security Settings")
         composeRule.onNodeWithContentDescription("Back").performClick()
         waitForText("THREAT SCORE")
-        repository.saveConfig(com.airgate.domain.model.AppConfig(dryRunMode = false), armedPinVerified = true)
         repository.setSecurityState(SecurityState.WIPING)
-        waitForText("FACTORY RESET PENDING")
+        waitForText("SIMULATED WIPE")
         composeRule.waitForIdle()
         park("wipe")
 

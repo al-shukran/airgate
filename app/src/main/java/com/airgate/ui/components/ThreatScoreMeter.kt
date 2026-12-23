@@ -17,13 +17,15 @@
 package com.airgate.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -31,36 +33,37 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
 
 @Composable
 fun ThreatScoreMeter(streak: Int, threshold: Int, progress: Float) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
         color = WipePalette.container.copy(alpha = 0.6f),
         border = BorderStroke(1.dp, WipePalette.panelBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Row(
+        Column(modifier = Modifier.padding(16.dp)) {
+            // At a large font the two may not fit one line; the score then takes its own.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 SectionLabel(
                     text = "THREAT SCORE",
-                    color = WipePalette.detailText
+                    color = WipePalette.detailText,
+                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 12.dp)
                 )
                 Text(
                     text = "$streak / $threshold pts",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = WipePalette.beacon
+                    style = ClearAirType.value,
+                    color = WipePalette.beacon,
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
             }
 
@@ -71,10 +74,11 @@ fun ThreatScoreMeter(streak: Int, threshold: Int, progress: Float) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp)),
+                    .background(WipePalette.containerDeep, CircleShape),
                 color = WipePalette.beacon,
-                trackColor = WipePalette.containerDeep,
-                strokeCap = StrokeCap.Round
+                trackColor = Color.Transparent,
+                strokeCap = StrokeCap.Round,
+                drawStopIndicator = {}
             )
         }
     }

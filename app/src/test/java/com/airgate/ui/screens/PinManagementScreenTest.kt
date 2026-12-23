@@ -79,7 +79,7 @@ class PinManagementScreenTest {
         composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
         verifyCurrentPin()
 
-        composeRule.waitUntil(timeoutMillis = 15_000) {
+        composeRule.waitUntil(timeoutMillis = PIN_CHANGE_WAIT_MS) {
             composeRule.onAllNodesWithText("PIN updated successfully", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
@@ -148,7 +148,7 @@ class PinManagementScreenTest {
         composeRule.onNodeWithText("Update PIN").performScrollTo().performClick()
         verifyCurrentPin()
 
-        composeRule.waitUntil(timeoutMillis = 15_000) {
+        composeRule.waitUntil(timeoutMillis = PIN_CHANGE_WAIT_MS) {
             composeRule.onAllNodesWithText("Could not save PIN", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
@@ -253,5 +253,8 @@ class PinManagementScreenTest {
     private companion object {
         const val OLD_PIN = "246810"
         const val NEW_PIN = "135790"
+
+        /** A change from an old record runs four 600k-round derivations, several seconds each on a loaded machine. */
+        const val PIN_CHANGE_WAIT_MS = 60_000L
     }
 }

@@ -14,9 +14,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */package com.airgate.data.repository
 
-import android.content.SharedPreferences
+import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
-import com.airgate.testutil.InMemorySharedPreferences
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -31,22 +30,9 @@ import org.junit.Test
  */
 class PinTryTest {
 
-    /** Like a full disk while [failCommits] is set: the change is made in memory, and the commit fails. */
-    private class FailingCommits(private val inner: SharedPreferences) : SharedPreferences by inner {
-        var failCommits = false
-        override fun edit(): SharedPreferences.Editor {
-            val editor = inner.edit()
-            return object : SharedPreferences.Editor by editor {
-                override fun putString(key: String?, value: String?): SharedPreferences.Editor { editor.putString(key, value); return this }
-                override fun remove(key: String?): SharedPreferences.Editor { editor.remove(key); return this }
-                override fun commit(): Boolean = editor.commit() && !failCommits
-            }
-        }
-    }
-
     private class ProcessDeath : RuntimeException()
 
-    private val prefs = FailingCommits(InMemorySharedPreferences())
+    private val prefs = FailingCommits()
     private val crypto = FailingReadsCrypto()
     private var elapsed = 1_000_000L
     private var checks = 0

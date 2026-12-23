@@ -17,117 +17,57 @@
 package com.airgate.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.ui.theme.ClearAirType
 
 /**
- * Compact legend explaining the badge system and scoring rules. Each badge is
+ * Compact legend explaining the pill system and scoring rules. Each pill is
  * paired with a one-line description so the list below reads without ambiguity.
  */
 @Composable
 fun ViolationGuideLegendCard(modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            LegendRow(
-                badge = {
-                    GuideBadge(
-                        label = "Alarm",
-                        backgroundColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
-                        textColor = MaterialTheme.colorScheme.error
-                    )
-                },
-                description = "Full-screen alert with siren"
-            )
-            LegendRow(
-                badge = {
-                    GuideBadge(
-                        label = "Log only",
-                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
-                        textColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                description = "Recorded in Security Activity"
-            )
-            LegendRow(
-                badge = {
-                    GuideBadge(
-                        label = "1 pt",
-                        backgroundColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
-                        textColor = MaterialTheme.colorScheme.tertiary
-                    )
-                },
-                description = "Adds threat score toward wipe"
-            )
-            LegendRow(
-                badge = {
-                    GuideBadge(
-                        label = "No pt",
-                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
-                        textColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                description = "No score impact"
-            )
+    val scheme = MaterialTheme.colorScheme
 
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 2.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-            )
+    Island(modifier = modifier.fillMaxWidth(), style = IslandStyle.Quiet) {
+        LegendRow("Alarm", PillTone.Problem, "Full-screen alert with siren")
+        LegendRow("Log only", PillTone.Neutral, "Recorded in Security Activity")
+        LegendRow("1 pt", PillTone.Warning, "Adds threat score toward wipe")
+        LegendRow("No pt", PillTone.Neutral, "No score impact")
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "1 point per category per day",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Wireless, USB and System Tamper each contribute at most one point every 24 hours.",
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        HorizontalDivider(color = scheme.outlineVariant)
+
+        Text(
+            text = "1 point per category per day",
+            style = ClearAirType.rowTitle,
+            color = scheme.onSurface
+        )
+        Text(
+            text = "Wireless, USB and System Tamper each contribute at most one point every 24 hours.",
+            style = ClearAirType.small,
+            color = scheme.onSurfaceVariant
+        )
     }
 }
 
 @Composable
-private fun LegendRow(
-    badge: @Composable () -> Unit,
-    description: String
-) {
+private fun LegendRow(label: String, tone: PillTone, description: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        badge()
+        Pill(text = label, tone = tone)
         Text(
             text = description,
-            fontSize = 12.sp,
+            style = ClearAirType.small,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
