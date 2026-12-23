@@ -59,8 +59,8 @@ class DirectBootManifestTest {
     @Test
     fun onlyTheCountdownComponentsAreDirectBootAware() {
         val all = components()
-        // The 9 components the manifest declares: 2 activities, 2 services and 5 receivers.
-        assertEquals(all.map { it.name }.toString(), 9, all.size)
+        // The 8 components the manifest declares: 2 activities, 2 services and 4 receivers.
+        assertEquals(all.map { it.name }.toString(), 8, all.size)
         assertEquals(expectedDirectBootAware, all.filter { it.directBootAware }.map { it.name }.toSet())
     }
 

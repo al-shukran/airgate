@@ -81,7 +81,8 @@ class DhizukuManager(
         connection = connection,
         wrapper = binderWrapper,
         injectedAdminComponent = binderWrapper?.let {
-            ComponentName(context.packageName, "${context.packageName}.DeviceAdminReceiver")
+            // The test backend is handed the admin the real path writes as.
+            ComponentName(DhizukuServerIdentity.PACKAGE_NAME, DhizukuServerIdentity.ADMIN_CLASS_NAME)
         }
     )
     private val policyWriter = DhizukuPolicyWriter(bridge)
