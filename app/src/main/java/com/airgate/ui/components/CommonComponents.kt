@@ -119,7 +119,7 @@ fun HeroIconBadge(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(24.dp)
         )
     }
 }
@@ -130,7 +130,10 @@ fun InfoIconRow(
     text: String,
     modifier: Modifier = Modifier,
     icon: ImageVector = ImageVector.vectorResource(R.drawable.ic_shield),
-    fill: Color = MaterialTheme.colorScheme.surfaceVariant
+    fill: Color = MaterialTheme.colorScheme.surfaceVariant,
+    iconTint: Color = MaterialTheme.colorScheme.onSurface,
+    textColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textStyle: TextStyle = ClearAirType.small
 ) {
     Row(
         modifier = modifier
@@ -143,13 +146,13 @@ fun InfoIconRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = iconTint,
             modifier = Modifier.size(20.dp)
         )
         Text(
             text = text,
-            style = ClearAirType.small,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = textStyle,
+            color = textColor
         )
     }
 }
