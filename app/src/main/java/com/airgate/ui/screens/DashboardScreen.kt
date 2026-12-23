@@ -191,6 +191,7 @@ fun DashboardScreen(
                 wipeThreshold = config.wipeThreshold,
                 securityState = securityState,
                 isEnabled = currentConfig.isEnabled,
+                alarmPending = alarm != null,
                 onNavigateToBreaches = onNavigateToBreaches
             )
 

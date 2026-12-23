@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.airgate.R
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.SecurityState
@@ -74,8 +75,8 @@ class AlarmActivity : ComponentActivity() {
     private var breachCategory by mutableStateOf("SECURITY BREACH")
     private var breachDescription by mutableStateOf("Unauthorized activity detected")
     private var isCountdown by mutableStateOf(false)
-    // The PIN was verified and the disarm is queued: an activity recreated before
-    // it closes (rotation) must not ring again.
+    // The PIN was verified and the disarm is queued: an activity recreated before it closes
+    // (rotation) closes only once the disarm is stored.
     private var disarmVerified = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,14 +103,27 @@ class AlarmActivity : ComponentActivity() {
             finish()
             return
         }
-        if (savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true) {
+        disarmVerified = savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true
+        if (disarmVerified && isDisarmStored()) {
             finish()
             return
         }
 
         showAlarm(intent)
+        // The countdown intent names no breach: a recreated alarm keeps the one it showed. The saved
+        // breach is never older than this intent (after process death it is the first one again), and
+        // a newer breach arrives through onNewIntent.
+        savedInstanceState?.getString(STATE_BREACH_CATEGORY)?.let { breachCategory = it }
+        savedInstanceState?.getString(STATE_BREACH_DESCRIPTION)?.let { breachDescription = it }
 
         startAlarmAudioAndVibration()
+        // The disarm queued before the recreation may not have landed yet: decide again once it has.
+        if (disarmVerified) {
+            SecurityStateRepository.afterWrites {
+                if (isDestroyed) return@afterWrites
+                if (isDisarmStored()) closeAlarm() else showDisarmNotSaved()
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -152,17 +166,14 @@ class AlarmActivity : ComponentActivity() {
                                 threatEngine.cancelPendingWipe()
                             }
                             scope.launch {
-                                if (disarmed.await()) {
-                                    stopAlarmAudioAndVibration()
-                                    finish()
-                                } else {
+                                if (!disarmed.await()) {
                                     // The disarm was not stored: the countdown runs on.
+                                    showDisarmNotSaved()
+                                } else if (!isDisarmStored()) {
+                                    // A countdown or a breach that followed the disarm keeps the alarm.
                                     disarmVerified = false
-                                    Toast.makeText(
-                                        this@AlarmActivity,
-                                        ThreatEngine.CANCEL_NOT_SAVED_MESSAGE,
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                } else {
+                                    closeAlarm()
                                 }
                             }
                         }
@@ -184,10 +195,37 @@ class AlarmActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_DISARM_VERIFIED, disarmVerified)
+        outState.putString(STATE_BREACH_CATEGORY, breachCategory)
+        outState.putString(STATE_BREACH_DESCRIPTION, breachDescription)
     }
 
     private companion object {
         const val STATE_DISARM_VERIFIED = "disarm_verified"
+        const val STATE_BREACH_CATEGORY = "breach_category"
+        const val STATE_BREACH_DESCRIPTION = "breach_description"
+    }
+
+    /**
+     * Armed and compliant, no refused wipe waiting to run again and no pending alarm, all read without
+     * a Keystore failure: a failed read can look like nothing pending. Under the wipe lock: a disarm
+     * that cannot be stored shows the disarmed state before it puts the countdown back.
+     */
+    private fun isDisarmStored(): Boolean = synchronized(SecurityStateRepository.wipeTransitionLock) {
+        val failures = ProtectedPrefsStore.operationalFailures()
+        repository.getSecurityState() == SecurityState.ARMED_COMPLIANT &&
+            !repository.isWipeRetryPending() &&
+            repository.getPendingAlarm() == null &&
+            ProtectedPrefsStore.operationalFailures() == failures
+    }
+
+    private fun closeAlarm() {
+        stopAlarmAudioAndVibration()
+        finish()
+    }
+
+    private fun showDisarmNotSaved() {
+        disarmVerified = false
+        Toast.makeText(this, ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, Toast.LENGTH_LONG).show()
     }
 
     /**

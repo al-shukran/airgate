@@ -43,6 +43,7 @@ fun DashboardThreatScoreCard(
     wipeThreshold: Int,
     securityState: SecurityState,
     isEnabled: Boolean,
+    alarmPending: Boolean = false,
     onNavigateToBreaches: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -95,6 +96,8 @@ fun DashboardThreatScoreCard(
         Pill(
             text = if (paused) "PAUSED" else securityState.name.replace("_", " "),
             tone = when {
+                // An alarm that added no point leaves the state compliant.
+                alarmPending -> PillTone.Problem
                 paused -> PillTone.Neutral
                 securityState == SecurityState.ARMED_COMPLIANT -> scoreTone(streak, wipeThreshold)
                 else -> PillTone.Problem

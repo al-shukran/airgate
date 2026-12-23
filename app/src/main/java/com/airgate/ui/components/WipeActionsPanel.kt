@@ -41,7 +41,7 @@ import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
 
 @Composable
-fun WipeActionsPanel() {
+fun WipeActionsPanel(dryRun: Boolean) {
     val actions = listOf(
         "Full storage partition format & zero-fill overwrite",
         "Dhizuku device admin policy enforcement",
@@ -57,7 +57,7 @@ fun WipeActionsPanel() {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             SectionLabel(
-                text = "SIMULATED DESTRUCTIVE ACTIONS",
+                text = if (dryRun) "SIMULATED DESTRUCTIVE ACTIONS" else "DESTRUCTIVE ACTIONS",
                 color = WipePalette.detailText
             )
 
