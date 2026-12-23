@@ -146,9 +146,11 @@ internal class PinStore(
 
         /**
          * Stored before the record of a PIN set without the old one, or before an
-         * audit check saw the loss of the old one, until an audit check answers it.
+         * audit check saw the loss of the old one, and before the value of a lost PIN
+         * ([markLoss]), until an audit check has decided the tamper response for it.
          */
         private const val UNANSWERED = "unanswered:"
+        private val MARKS = listOf(ANSWERED, UNANSWERED)
 
         /** Record layout: v1:<salt>:<iterations>:<algorithm>:<hash>. */
         private const val RECORD_FIELDS = 5
@@ -215,15 +217,15 @@ internal class PinStore(
 
     /**
      * The stored credential; the keystore key of a keyed record is not checked
-     * here. A record that cannot be read latches tamper, unless an audit check
-     * answered that loss already ([answerLoss]). A Keystore failure does not.
+     * here. A record that cannot be read latches tamper, unless its value carries
+     * a mark ([isMarked]). A Keystore failure does not.
      */
     fun readPin(): StoredPin = try {
         if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
             StoredPin.NotSet
         } else {
             readPinData()?.let { StoredPin.Usable(it) } ?: run {
-                if (!isLossAnswered()) ProtectedPrefsStore.markTampered()
+                if (!isMarked()) ProtectedPrefsStore.markTampered()
                 StoredPin.Lost
             }
         }
@@ -233,18 +235,24 @@ internal class PinStore(
 
     /**
      * Stores that the PIN is lost in place of its record, so a PIN key created
-     * later never makes it read as a usable PIN that no try matches. Returns
-     * false when it could not be stored.
+     * later never makes it read as a usable PIN that no try matches. The mark
+     * stays. Returns false when it could not be stored.
      */
     fun giveUpPin(): Boolean {
-        val answered = runCatching { isLossAnswered() }.getOrDefault(false)
-        return putRecord(if (answered) ANSWERED + LOST else LOST)
+        val value = runCatching { storedValue() }.getOrNull()
+        return putRecord(MARKS.firstOrNull { value?.startsWith(it) == true }.orEmpty() + LOST)
     }
 
     /**
-     * Marks the loss of the stored PIN as answered: an audit check starts the
-     * tamper response for it, so later reads do not latch tamper for it again.
+     * Marks the loss of the stored PIN as not answered yet, unless it has a mark:
+     * an audit check is about to start the tamper response for it.
      */
+    fun markLoss() {
+        val value = runCatching { storedValue() }.getOrElse { return }
+        if (MARKS.none { value?.startsWith(it) == true }) putRecord(UNANSWERED + (value ?: LOST))
+    }
+
+    /** Marks the loss of the stored PIN as answered: the tamper response for it was decided. */
     fun answerLoss() {
         val value = runCatching { storedValue() }.getOrElse { return }
         if (value?.startsWith(ANSWERED) == true) return
@@ -257,10 +265,17 @@ internal class PinStore(
     /** Throws [CryptoUnavailableException] when the Keystore failed. */
     fun isLossAnswered(): Boolean = storedValue()?.startsWith(ANSWERED) == true
 
+    /**
+     * True when a loss of the stored PIN was answered, or its mark makes the next
+     * audit check answer it: a read of the lost PIN then latches no tamper of its own.
+     * Throws [CryptoUnavailableException] when the Keystore failed.
+     */
+    fun isMarked(): Boolean = storedValue()?.let { value -> MARKS.any { value.startsWith(it) } } == true
+
     /** True while no audit check has answered how the stored PIN was set; false too while that cannot be read. */
     fun isUnanswered(): Boolean = runCatching { storedValue() }.getOrNull()?.startsWith(UNANSWERED) == true
 
-    /** The audit check started the tamper response for a PIN that [isUnanswered]. */
+    /** The tamper response for a PIN that [isUnanswered] was decided. */
     fun answerUnanswered() = removeMark(UNANSWERED)
 
     private fun removeMark(mark: String) {

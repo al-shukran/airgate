@@ -19,22 +19,28 @@ package com.airgate.service
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.detector.RadioStateDetector
+import com.airgate.detector.SignalListener
 import com.airgate.dhizuku.DhizukuBinderWrapper
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
 import com.airgate.engine.AlarmNotifier
 import com.airgate.engine.GraceWipeScheduler
 import com.airgate.engine.ThreatEngine
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.drainProtectedWrites
+import java.security.ProviderException
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -44,6 +50,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 
 /**
  * A Keystore failure counts for the audit check whose own work met it, the clock
@@ -77,11 +84,12 @@ class OutageCountPerCheckTest {
         override fun cancel() {}
     }
 
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+
     /** One armed, live install; [check] runs one audit tick as the watchdog does. */
-    private inner class Watchdog(graceSeconds: Int) {
+    private inner class Watchdog(graceSeconds: Int, private val updated: Boolean = false) {
         val crypto = FailingReadsCrypto()
-        private val context = ApplicationProvider.getApplicationContext<Context>()
-        private val prefs = InMemorySharedPreferences()
+        val prefs = InMemorySharedPreferences()
         private val binder = Binder()
         private var elapsed = 5_000L
         private val config = AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds)
@@ -102,7 +110,12 @@ class OutageCountPerCheckTest {
         }
 
         /** Another repository of the process, as a screen or a receiver has; nothing is cached in it. */
-        fun open() = SecurityStateRepository(prefs, crypto, pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed })
+        fun open() = SecurityStateRepository(
+            prefs, crypto,
+            pinKeyAvailable = { true },
+            updatedInstallProvider = { updated },
+            elapsedRealtimeProvider = { elapsed }
+        )
 
         fun check(poll: () -> Unit = {}) {
             elapsed += 10_000L
@@ -190,7 +203,74 @@ class OutageCountPerCheckTest {
         assertEquals(false, watchdog.responded())
     }
 
+    /**
+     * [test] on an updated install that has not stored yet that NFC is off, per grace
+     * window. Every check polls the radio, and each poll tries to store it.
+     */
+    private fun withNfcOffAfterAnUpdate(test: Watchdog.(check: () -> Unit) -> Unit) {
+        shadowOf(context.packageManager).setSystemFeature(PackageManager.FEATURE_NFC, true)
+        Settings.Global.putInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 1)
+        for (grace in listOf(0, 60)) {
+            clearProcessState()
+            val watchdog = Watchdog(grace, updated = true)
+            val detector = RadioStateDetector(
+                context,
+                object : SignalListener {
+                    override fun onBreachDetected(event: BreachEvent) = throw AssertionError("a breach: $event")
+                },
+                // On another thread, as the watchdog's enforcement worker runs it.
+                onSeenOff = { type -> thread { watchdog.repo.endUpdateExemption(type) }.join() }
+            )
+            val check = { watchdog.check(poll = detector::checkRadioState) }
+            repeat(RadioStateDetector.OFF_POLLS_TO_SETTLE - 1) { check() }
+            watchdog.assertNoNfcRecord()
+            watchdog.test(check)
+        }
+    }
+
+    private fun Watchdog.assertNoNfcRecord() {
+        assertEquals("a stored record", false, prefs.contains(NFC_RECORD))
+        assertEquals("exempt", true, open().isExemptAfterUpdate(ViolationType.NFC_ENABLED))
+    }
+
+    @Test
+    fun sixChecksThatCannotStoreThatNfcIsOff_startNothing() = withNfcOffAfterAnUpdate { check ->
+        var refused = 0
+        crypto.onEncrypt = { key ->
+            if (key == NFC_RECORD) refused++
+            throw ProviderException("Keystore operation failed")
+        }
+        repeat(6) {
+            check()
+            assertNotNull("reads work", open().readConfig())
+            assertEquals("a response", false, responded())
+        }
+        assertEquals("one refused write per check", 6, refused)
+        assertNoNfcRecord()
+    }
+
+    @Test
+    fun aKeystoreThatFailsCompletelyWhileNfcIsOff_startsTheResponseAtTheThirdCheck() = withNfcOffAfterAnUpdate { check ->
+        crypto.failAll()
+        repeat(2) { check() }
+        crypto.failAll(false)
+        crypto.onEncrypt = { throw ProviderException("Keystore operation failed") }
+        check()
+        assertEquals("a response after two failed checks", false, responded())
+        assertNoNfcRecord()
+
+        crypto.failAll()
+        repeat(2) { check() }
+        crypto.failAll(false)
+        assertEquals("a response before the third failed check", false, responded())
+        crypto.failAll()
+        check()
+        crypto.failAll(false)
+        assertEquals("a response at the third failed check", true, responded())
+    }
+
     private companion object {
         const val CHECKS = 9
+        const val NFC_RECORD = "update_exemption_ended_NFC_ENABLED"
     }
 }

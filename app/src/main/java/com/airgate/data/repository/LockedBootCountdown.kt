@@ -67,8 +67,11 @@ class LockedBootCountdown internal constructor(
         bootIdProvider = { SecurityStateRepository.bootId }
     )
 
-    /** A countdown that runs: [remainingMs] until its deadline (0 when it has passed). */
-    data class Pending(val remainingMs: Long, val live: Boolean, val includeFrp: Boolean)
+    /**
+     * A countdown that runs: [remainingMs] until its deadline (0 when it has passed).
+     * [live] is null when its mode is not known (it is from an earlier version).
+     */
+    data class Pending(val remainingMs: Long, val live: Boolean?, val includeFrp: Boolean)
 
     private val clock = MonotonicClock(prefs, bootCountProvider, null, bootIdProvider, elapsedRealtimeProvider)
 
@@ -77,7 +80,7 @@ class LockedBootCountdown internal constructor(
      * state) that ends [remainingMs] from now. A record of the same countdown
      * that ends sooner keeps its end: recording never extends a countdown.
      */
-    fun record(wipeDeadline: Long, remainingMs: Long, live: Boolean, includeFrp: Boolean) = synchronized(lock) {
+    fun record(wipeDeadline: Long, remainingMs: Long, live: Boolean?, includeFrp: Boolean) = synchronized(lock) {
         clock.persistNow()
         keepAwake()
         val end = clock.now() + minOf(remainingMs.coerceAtLeast(0L), remainingOf(wipeDeadline) ?: Long.MAX_VALUE)
@@ -85,7 +88,7 @@ class LockedBootCountdown internal constructor(
         prefs.edit(commit = true) {
             putLong(KEY_DEADLINE, end)
             putLong(KEY_WIPE_DEADLINE, wipeDeadline)
-            putBoolean(KEY_LIVE, live)
+            if (live != null) putBoolean(KEY_LIVE, live) else remove(KEY_LIVE)
             putBoolean(KEY_FRP, includeFrp)
         }
     }
@@ -124,7 +127,7 @@ class LockedBootCountdown internal constructor(
         if (remainingMs > 0L) keepAwake()
         Pending(
             remainingMs = remainingMs,
-            live = runCatching { prefs.getBoolean(KEY_LIVE, false) }.getOrDefault(false),
+            live = runCatching { if (prefs.contains(KEY_LIVE)) prefs.getBoolean(KEY_LIVE, false) else null }.getOrNull(),
             includeFrp = runCatching { prefs.getBoolean(KEY_FRP, false) }.getOrDefault(false)
         )
     }
