@@ -246,8 +246,9 @@ class AppConfigStoreTest {
     @Test
     fun `saveConfig does not cache when keystore is unavailable`() {
         // A standalone store with no crypto: every write is refused, so the cache
-        // must remain empty and getConfig() must rebuild from disk (returning
-        // defaults when nothing is persisted).
+        // must remain empty and getConfig() must rebuild from disk. Without a
+        // keystore it is unknown whether values were stored: each limit reads as
+        // the strictest one, not as the default of a fresh install.
         val noCryptoStore = ProtectedPrefsStore(prefs, cryptoFactory = { null })
         val failingConfigStore = AppConfigStore(prefs, noCryptoStore)
 
@@ -256,7 +257,7 @@ class AppConfigStoreTest {
         val config = failingConfigStore.getConfig()
         assertEquals(
             "a failed save must not cache the requested config",
-            AppConfig().wipeThreshold,
+            AppConfig.aggressivePreset().wipeThreshold,
             config.wipeThreshold
         )
     }
