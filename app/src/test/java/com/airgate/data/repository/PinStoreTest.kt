@@ -20,6 +20,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -544,7 +545,7 @@ class PinStoreTest {
      * in for a disk write failure at the persistence layer.
      */
     private class CommitFailingSharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any?>()
+        private val map = ConcurrentHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? = (map[key] as? String) ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
