@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
@@ -73,6 +74,9 @@ fun ClearAirDialog(
     danger: Boolean = false,
     confirmEnabled: Boolean = true,
     dismissEnabled: Boolean = true,
+    // A caller whose [dismissEnabled] comes from its own state passes this and reads the
+    // state when called: the default reads the value of the last composition.
+    onDismissRequest: () -> Unit = { if (dismissEnabled) onDismiss() },
     content: @Composable ColumnScope.() -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -83,7 +87,7 @@ fun ClearAirDialog(
 
     AlertDialog(
         // Back and a tap beside the panel cancel, so they wait while Cancel does.
-        onDismissRequest = { if (dismissEnabled) onDismiss() },
+        onDismissRequest = onDismissRequest,
         // The dialog keeps itself clear of the system bars and the keyboard. Left to
         // the window, the keyboard covers the actions of a tall dialog.
         properties = DialogProperties(decorFitsSystemWindows = false, usePlatformDefaultWidth = false),
@@ -110,22 +114,49 @@ fun ClearAirDialog(
                 content()
             }
         },
+        // Both actions in one slot: see [DialogActions].
         confirmButton = {
-            PrimaryActionButton(
-                text = confirmLabel,
-                onClick = onConfirm,
-                modifier = Modifier.width(IntrinsicSize.Max),
-                enabled = confirmEnabled,
-                style = if (danger) CapsuleStyle.Danger else CapsuleStyle.Primary,
-                small = true
-            )
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = dismissEnabled) {
-                Text("Cancel")
+            DialogActions {
+                TextButton(onClick = onDismiss, enabled = dismissEnabled) {
+                    Text("Cancel")
+                }
+                PrimaryActionButton(
+                    text = confirmLabel,
+                    onClick = onConfirm,
+                    modifier = Modifier.width(IntrinsicSize.Max),
+                    enabled = confirmEnabled,
+                    style = if (danger) CapsuleStyle.Danger else CapsuleStyle.Primary,
+                    small = true
+                )
             }
         }
     )
+}
+
+/**
+ * Cancel and then the confirm button on one line, or the confirm button above Cancel when
+ * they do not fit, both at the end. AlertDialog's own action row places the lower button
+ * by its own height instead of the upper one's, so a wrapped confirm label covers Cancel.
+ */
+@Composable
+private fun DialogActions(content: @Composable () -> Unit) {
+    Layout(content) { measurables, constraints ->
+        val (cancel, confirm) = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        val rowWidth = cancel.width + 8.dp.roundToPx() + confirm.width
+        if (rowWidth <= constraints.maxWidth) {
+            layout(rowWidth, maxOf(cancel.height, confirm.height)) {
+                cancel.placeRelative(0, 0)
+                confirm.placeRelative(rowWidth - confirm.width, 0)
+            }
+        } else {
+            val width = maxOf(cancel.width, confirm.width)
+            val cancelTop = confirm.height + 12.dp.roundToPx()
+            layout(width, cancelTop + cancel.height) {
+                confirm.placeRelative(width - confirm.width, 0)
+                cancel.placeRelative(width - cancel.width, cancelTop)
+            }
+        }
+    }
 }
 
 /**

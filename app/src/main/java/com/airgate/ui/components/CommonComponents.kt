@@ -175,6 +175,9 @@ private fun capsuleColors(style: CapsuleStyle): ButtonColors {
     )
 }
 
+/** Space beside the label of a small capsule. */
+internal val SmallCapsuleSidePadding = 22.dp
+
 /** Capsule: the app's full-width action button. */
 @Composable
 fun PrimaryActionButton(
@@ -210,7 +213,7 @@ fun PrimaryActionButton(
         } else {
             null
         },
-        contentPadding = PaddingValues(horizontal = if (small) 22.dp else 24.dp, vertical = 8.dp),
+        contentPadding = PaddingValues(horizontal = if (small) SmallCapsuleSidePadding else 24.dp, vertical = 8.dp),
         interactionSource = interactionSource
     ) {
         Text(text = text, style = ClearAirType.button, textAlign = TextAlign.Center)
