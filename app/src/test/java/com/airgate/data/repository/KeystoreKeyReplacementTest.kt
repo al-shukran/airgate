@@ -1,0 +1,225 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.data.repository
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.testutil.FailingReadsCrypto
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * A key that stored values depend on is never created, replaced or deleted
+ * because one Keystore call failed. A key that is really damaged or gone is given
+ * up at the third failed audit check, when the tamper response starts.
+ */
+@RunWith(AndroidJUnit4::class)
+class KeystoreKeyReplacementTest {
+
+    @get:Rule
+    val keyStoreRule = AndroidKeyStoreRule()
+
+    private val prefs = InMemorySharedPreferences()
+    private val keys get() = FakeAndroidKeyStore.Registry.keys
+
+    @Before
+    fun clearLatches() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+    }
+
+    private fun appKeys() = listOf(MASTER_KEY, MAC_KEY, PIN_KEY).associateWith { keys[it] }
+
+    private fun storedConfig() = SecurityStateRepository(prefs).readConfig()
+
+    /** One audit check whose reads fail; true when it starts the tamper response. */
+    private fun failedCheck(repository: SecurityStateRepository): Boolean {
+        assertNull(repository.readConfig())
+        return repository.consumeKeystoreOutage()
+    }
+
+    private fun storePin(repository: SecurityStateRepository, algorithm: String) {
+        PinManager.ensurePinKey()
+        val salt = ByteArray(16)
+        val hash = PinManager().hashPin(PIN, salt, PinManager.DEFAULT_ITERATIONS, algorithm)
+        assertTrue(repository.savePin(hash, salt, PinManager.DEFAULT_ITERATIONS, algorithm))
+    }
+
+    private fun setPin(repository: SecurityStateRepository) {
+        val salt = ByteArray(16)
+        val hash = PinManager().hashNewPin(PIN, salt, repository::isPinKeyUnused)
+        assertTrue(PinManager().verifyPin(PIN, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+    }
+
+    @Test
+    fun `a failed lookup creates no key over the stored ones`() {
+        SecurityStateRepository(prefs).saveConfig(CONFIG)
+        PinManager.ensurePinKey()
+        val before = appKeys()
+        for (silent in listOf(false, true)) {
+            FakeAndroidKeyStore.failLookups(silent = silent)
+            assertNull(storedConfig())
+            assertThrows(Exception::class.java) { PinManager.ensurePinKey { true } }
+            FakeAndroidKeyStore.failLookups(false)
+
+            assertEquals("silent: $silent", before, appKeys())
+            assertEquals(CONFIG, storedConfig())
+        }
+    }
+
+    @Test
+    fun `a damaged key is kept until the failure lasted`() {
+        SecurityStateRepository(prefs).saveConfig(CONFIG)
+        val before = appKeys()
+        for (alias in listOf(MASTER_KEY, MAC_KEY)) {
+            FakeAndroidKeyStore.damage(alias)
+            val repository = SecurityStateRepository(prefs)
+            repeat(2) { assertFalse(failedCheck(repository)) }
+            assertEquals(before, appKeys())
+
+            FakeAndroidKeyStore.repair(alias)
+            assertEquals(CONFIG, repository.readConfig())
+            repeat(2) { repository.consumeKeystoreOutage() }
+        }
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a damaged or missing key is created again when the tamper response starts`() {
+        val losses = listOf<(String) -> Unit>({ FakeAndroidKeyStore.damage(it) }, { keys.remove(it) })
+        for (alias in listOf(MASTER_KEY, MAC_KEY)) for (lose in losses) {
+            SecurityStateRepository(prefs).saveConfig(CONFIG)
+            val before = keys[alias]
+            lose(alias)
+            val repository = SecurityStateRepository(prefs)
+            repeat(2) { assertFalse(failedCheck(repository)) }
+            assertTrue(failedCheck(repository))
+
+            assertNotSame(before, keys[alias])
+            ProtectedPrefsStore.consumeProcessTamperFlag()
+            repository.readConfig()
+            assertTrue("values kept under the lost key read as damaged", ProtectedPrefsStore.consumeProcessTamperFlag())
+            repository.saveConfig(CONFIG)
+            assertEquals("values can be stored again", CONFIG, storedConfig())
+        }
+    }
+
+    @Test
+    fun `a Keystore that does not answer keeps every key`() {
+        SecurityStateRepository(prefs).saveConfig(CONFIG)
+        PinManager.ensurePinKey()
+        val before = appKeys()
+        FakeAndroidKeyStore.failLookups()
+        val repository = SecurityStateRepository(prefs)
+        repeat(2) { assertFalse(failedCheck(repository)) }
+        assertTrue(failedCheck(repository))
+        FakeAndroidKeyStore.failLookups(false)
+
+        assertEquals(before, appKeys())
+        assertEquals(CONFIG, repository.readConfig())
+    }
+
+    @Test
+    fun `every open store uses the new key`() {
+        val open = SecurityStateRepository(prefs)
+        open.saveConfig(CONFIG)
+        FakeAndroidKeyStore.damage(MAC_KEY)
+        val repository = SecurityStateRepository(prefs)
+        repeat(3) { failedCheck(repository) }
+        val changed = CONFIG.copy(wipeThreshold = 1)
+        repository.saveConfig(changed)
+
+        assertEquals(changed, open.readConfig())
+    }
+
+    @Test
+    fun `a damaged PIN key of the stored PIN is not replaced when a PIN is set`() {
+        val repository = SecurityStateRepository(prefs)
+        storePin(repository, PinManager.KEYED_ALGORITHM)
+        val before = appKeys()
+        FakeAndroidKeyStore.damage(PIN_KEY)
+
+        assertThrows(Exception::class.java) { setPin(repository) }
+
+        assertEquals(before, appKeys())
+    }
+
+    @Test
+    fun `a damaged PIN key is not replaced while the stored PIN cannot be read`() {
+        val crypto = FailingReadsCrypto()
+        val repository = SecurityStateRepository(prefs, crypto)
+        storePin(repository, PinManager.DEFAULT_ALGORITHM)
+        val before = appKeys()
+        crypto.failMacFor += "pin_record"
+        FakeAndroidKeyStore.damage(PIN_KEY)
+
+        assertThrows(Exception::class.java) { setPin(repository) }
+
+        assertEquals(before, appKeys())
+    }
+
+    @Test
+    fun `a damaged PIN key no stored PIN uses is replaced when a PIN is set`() {
+        val repository = SecurityStateRepository(prefs)
+        PinManager.ensurePinKey()
+        FakeAndroidKeyStore.damage(PIN_KEY)
+        setPin(repository)
+
+        storePin(repository, PinManager.DEFAULT_ALGORITHM)
+        FakeAndroidKeyStore.damage(PIN_KEY)
+        setPin(repository)
+    }
+
+    @Test
+    fun `a damaged PIN key of the stored PIN is deleted when the tamper response starts`() {
+        val repository = SecurityStateRepository(prefs)
+        storePin(repository, PinManager.KEYED_ALGORITHM)
+        val before = keys[PIN_KEY]
+        FakeAndroidKeyStore.damage(PIN_KEY)
+        repeat(2) {
+            assertEquals(StoredPin.CouldNotCheck, repository.readPin())
+            assertFalse(repository.consumeKeystoreOutage())
+            assertSame(before, keys[PIN_KEY])
+        }
+        assertEquals(StoredPin.CouldNotCheck, repository.readPin())
+        assertTrue(repository.consumeKeystoreOutage())
+
+        assertEquals("the PIN can be set again", StoredPin.Lost, repository.readPin())
+        setPin(repository)
+    }
+
+    private companion object {
+        const val MASTER_KEY = "AirgateMasterKey"
+        const val MAC_KEY = "AirgateHmacKey"
+        const val PIN_KEY = "AirgatePinKey"
+        const val PIN = "246810"
+        val CONFIG = AppConfig(wipeThreshold = 2)
+    }
+}

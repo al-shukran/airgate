@@ -17,7 +17,7 @@
 package com.airgate.data.crypto
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,131 +26,138 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Every branch of [KeystoreKeyRecovery]: absent-key generation, healthy reads
- * without regeneration, recovery from an unrecoverable key (delete + regenerate
- * + re-read), a regeneration that still fails (propagates), and an unrelated
- * read failure that must NOT be misread as corruption (no delete, no regenerate).
+ * Every branch of [KeystoreKeyRecovery]: a key is created only when it is missing
+ * and may be, and replaced only when it is damaged and the failure lasted. Any
+ * other failed read is thrown, and no key is created or deleted.
  */
 class KeystoreKeyRecoveryTest {
 
-    private class FakeKeyStore {
-        private val aliases = mutableMapOf<String, SecretKey>()
-        val generated = mutableListOf<String>()
-        val deleted = mutableListOf<String>()
+    private val keys = mutableMapOf<String, SecretKey>()
+    private val generated = mutableListOf<String>()
+    private val deleted = mutableListOf<String>()
 
-        /** When set, [read] throws it instead of returning the stored key. */
-        var readError: Throwable? = null
+    /** When set, a read throws it instead of returning the stored key. */
+    private var readError: Throwable? = null
 
-        /** When true, [generate] does not clear the read error, so the
-         *  regenerated key is also unreadable. */
-        var regenerateStillFails = false
+    /** The lookup fails: no alias is listed, and no key is found. */
+    private var lookupFails = false
 
-        fun contains(alias: String): Boolean = aliases.containsKey(alias)
+    /** The generated key is unreadable too. */
+    private var generatedKeyFails = false
 
-        fun read(alias: String): SecretKey {
-            readError?.let { throw it }
-            return aliases.getValue(alias)
+    private val recovery = KeystoreKeyRecovery(
+        isListed = { !lookupFails && it in keys },
+        readSecretKey = {
+            readError?.let { e -> throw e }
+            keys[it].takeIf { !lookupFails }
+        },
+        deleteAlias = {
+            deleted += it
+            keys.remove(it)
+        },
+        generateKey = {
+            generated += it
+            if (!generatedKeyFails) readError = null
+            keys[it] = key("new")
         }
+    )
 
-        fun delete(alias: String) {
-            deleted += alias
-            aliases.remove(alias)
+    private fun key(name: String): SecretKey = SecretKeySpec(name.toByteArray(Charsets.UTF_8), "AES")
+
+    private fun assertThrownAndKept(vararg creations: KeyCreation) {
+        val before = keys.toMap()
+        creations.forEach { creation ->
+            assertThrows("$creation", Exception::class.java) { recovery.ensureKey("k", creation) }
         }
-
-        fun generate(alias: String) {
-            generated += alias
-            if (!regenerateStillFails) readError = null
-            aliases[alias] = SecretKeySpec(alias.toByteArray(Charsets.UTF_8), "AES")
-        }
-
-        fun seed(alias: String, key: SecretKey) {
-            aliases[alias] = key
-        }
-
-        fun recovery(): KeystoreKeyRecovery = KeystoreKeyRecovery(
-            containsAlias = { contains(it) },
-            readSecretKey = { read(it) },
-            deleteAlias = { delete(it) },
-            generateKey = { generate(it) }
-        )
-    }
-
-    private fun fakeKey(alias: String): SecretKey =
-        SecretKeySpec(("$alias-keystore").toByteArray(Charsets.UTF_8), "AES")
-
-    @Test
-    fun absentKey_isGenerated_andReturned() {
-        val fake = FakeKeyStore()
-        val recovery = fake.recovery()
-
-        val key = recovery.ensureKey("k")
-
-        assertEquals(listOf("k"), fake.generated)
-        assertTrue("an absent key must not be treated as a deletion", fake.deleted.isEmpty())
-        assertEquals("the returned key must be the freshly generated one", key, fake.read("k"))
+        assertTrue("no key may be created: $generated", generated.isEmpty())
+        assertTrue("no key may be deleted: $deleted", deleted.isEmpty())
+        assertEquals(before, keys)
     }
 
     @Test
-    fun presentHealthyKey_isReturned_withoutRegeneration() {
-        val fake = FakeKeyStore()
-        fake.seed("k", fakeKey("k"))
-        val recovery = fake.recovery()
-
-        val key = recovery.ensureKey("k")
-
-        assertTrue("a healthy key must not be regenerated", fake.generated.isEmpty())
-        assertTrue("a healthy key must not be deleted", fake.deleted.isEmpty())
-        assertEquals("the returned key must be the stored one", key, fake.read("k"))
+    fun missingKey_isCreated_whenNothingDependsOnIt() {
+        assertEquals(key("new"), recovery.ensureKey("k", KeyCreation.MISSING))
+        assertEquals(listOf("k"), generated)
+        assertTrue(deleted.isEmpty())
     }
 
     @Test
-    fun unrecoverableKey_isDeletedAndRegenerated() {
-        val fake = FakeKeyStore()
-        fake.seed("k", fakeKey("k"))
-        fake.readError = UnrecoverableKeyException("key corrupted")
-        val recovery = fake.recovery()
+    fun missingKey_isNotCreated_whenStoredValuesDependOnIt() = assertThrownAndKept(KeyCreation.NEVER)
 
-        val key = recovery.ensureKey("k")
-
-        assertEquals("the corrupted key must be deleted", listOf("k"), fake.deleted)
-        assertEquals("a replacement key must be generated", listOf("k"), fake.generated)
-        assertNotEquals("the returned key must be the regenerated one", fakeKey("k"), key)
-        assertEquals("the returned key must match the regenerated one", key, fake.read("k"))
+    @Test
+    fun missingKey_isCreated_onceTheFailureLasted() {
+        assertEquals(key("new"), recovery.ensureKey("k", KeyCreation.REPLACE))
+        assertEquals(listOf("k"), generated)
     }
 
     @Test
-    fun unrecoverableKey_regenerationStillFailing_propagates() {
-        // The recovery is one-shot: if the regenerated key is also unreadable,
-        // the failure propagates so the caller fails closed rather than looping.
-        val fake = FakeKeyStore()
-        fake.seed("k", fakeKey("k"))
-        fake.readError = UnrecoverableKeyException("key corrupted")
-        fake.regenerateStillFails = true
-        val recovery = fake.recovery()
+    fun healthyKey_isReturned() {
+        val stored = key("stored")
+        keys["k"] = stored
 
-        assertThrows(UnrecoverableKeyException::class.java) {
-            recovery.ensureKey("k")
+        KeyCreation.entries.forEach { assertSame(stored, recovery.ensureKey("k", it)) }
+
+        assertTrue(generated.isEmpty())
+        assertTrue(deleted.isEmpty())
+    }
+
+    @Test
+    fun unreadableKey_isKept_atTheFirstFailure() {
+        keys["k"] = key("stored")
+        readError = UnrecoverableKeyException("could not be read")
+
+        assertThrownAndKept(KeyCreation.NEVER, KeyCreation.MISSING)
+    }
+
+    @Test
+    fun damagedKey_isReplaced_onceTheFailureLasted() {
+        keys["k"] = key("stored")
+        readError = UnrecoverableKeyException("damaged")
+
+        assertEquals(key("new"), recovery.ensureKey("k", KeyCreation.REPLACE))
+
+        assertEquals(listOf("k"), deleted)
+        assertEquals(listOf("k"), generated)
+    }
+
+    @Test
+    fun keystoreThatDoesNotAnswer_keepsTheKey() {
+        keys["k"] = key("stored")
+        lookupFails = true
+        readError = UnrecoverableKeyException("could not be read")
+
+        assertThrownAndKept(*KeyCreation.entries.toTypedArray())
+    }
+
+    @Test
+    fun listedKeyThatIsNotFound_isKept() {
+        val listedOnly = KeystoreKeyRecovery({ true }, { null }, { deleted += it }, { generated += it })
+
+        KeyCreation.entries.forEach {
+            assertThrows("$it", UnrecoverableKeyException::class.java) { listedOnly.ensureKey("k", it) }
         }
 
-        assertEquals(listOf("k"), fake.deleted)
-        assertEquals(listOf("k"), fake.generated)
+        assertTrue(generated.isEmpty())
+        assertTrue(deleted.isEmpty())
     }
 
     @Test
-    fun nonRecoverableFailure_propagates_withoutDeletingOrGenerating() {
-        // A read failure that is not an unrecoverable-key signal must not be
-        // misread as corruption: deleting a healthy key would invalidate every
-        // previously-encrypted value and force a full re-provision.
-        val fake = FakeKeyStore()
-        fake.seed("k", fakeKey("k"))
-        fake.readError = IllegalStateException("transient keystore blip")
-        val recovery = fake.recovery()
+    fun replacedKeyThatStillFails_isNotReplacedAgain() {
+        keys["k"] = key("stored")
+        readError = UnrecoverableKeyException("damaged")
+        generatedKeyFails = true
 
-        assertThrows(IllegalStateException::class.java) {
-            recovery.ensureKey("k")
-        }
+        assertThrows(UnrecoverableKeyException::class.java) { recovery.ensureKey("k", KeyCreation.REPLACE) }
 
-        assertTrue("an unrelated failure must not delete the key", fake.deleted.isEmpty())
-        assertTrue("an unrelated failure must not regenerate the key", fake.generated.isEmpty())
+        assertEquals(listOf("k"), deleted)
+        assertEquals(listOf("k"), generated)
+    }
+
+    @Test
+    fun otherFailures_keepTheKey() {
+        keys["k"] = key("stored")
+        readError = IllegalStateException("keystore error")
+
+        assertThrownAndKept(*KeyCreation.entries.toTypedArray())
     }
 }

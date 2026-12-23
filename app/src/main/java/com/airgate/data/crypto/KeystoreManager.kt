@@ -42,14 +42,14 @@ internal fun KeyStore.listedAliases(): List<String> =
  * package or a backup.
  *
  * Key aliases are injectable so on-device tests can exercise key loss and
- * regeneration without touching the production keys. A key that exists but
- * cannot be recovered (corrupted / permanently invalidated) is deleted and
- * regenerated so protected values keep working; values encrypted under the lost
- * key can no longer be verified and fail closed at the store layer.
+ * regeneration without touching the production keys. [creation] says what happens
+ * to a key that is missing or cannot be read; when it may not be created now, the
+ * constructor throws and changes nothing.
  */
 class KeystoreManager(
     private val masterKeyAlias: String = KEY_ALIAS,
-    private val hmacKeyAlias: String = HMAC_KEY_ALIAS
+    private val hmacKeyAlias: String = HMAC_KEY_ALIAS,
+    private val creation: KeyCreation = KeyCreation.MISSING
 ) : PrefsCrypto {
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -75,24 +75,15 @@ class KeystoreManager(
     private val masterKey: SecretKey = recoverKey(masterKeyAlias, ::generateMasterKey)
     private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey)
 
-    /**
-     * Fetches-or-recovers the key for [alias] via a pure, JVM-testable
-     * [KeystoreKeyRecovery]: an absent key is generated, and an existing key
-     * whose material cannot be recovered (corrupted) is deleted and regenerated.
-     * Regeneration is the recovery path — values encrypted under the lost key
-     * can no longer be verified and fail closed at the store layer, so the owner
-     * re-provisions. Only `UnrecoverableKeyException` triggers regeneration: it
-     * is the documented "key cannot be recovered" signal, and deleting a healthy
-     * key on a transient keystore blip would force an unnecessary full
-     * re-provision.
-     */
+    /** The key of [alias], created only as [creation] allows ([KeystoreKeyRecovery]). */
     private fun recoverKey(alias: String, generate: (String) -> Unit): SecretKey {
         return KeystoreKeyRecovery(
-            containsAlias = { keyStore.containsAlias(it) },
-            readSecretKey = { (keyStore.getEntry(it, null) as KeyStore.SecretKeyEntry).secretKey },
+            isListed = { it in keyStore.aliases().toList() },
+            // Not getEntry: it hides a failed lookup and a damaged key.
+            readSecretKey = { keyStore.getKey(it, null) as SecretKey? },
             deleteAlias = { keyStore.deleteEntry(it) },
             generateKey = generate
-        ).ensureKey(alias)
+        ).ensureKey(alias, creation)
     }
 
     private fun generateMasterKey(alias: String) {

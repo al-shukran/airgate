@@ -243,7 +243,7 @@ fun AuthPinScreen(
                             isSubmitting = true
                             scope.launch {
                                 val salt = withContext(Dispatchers.Default) { pinManager.generateSalt() }
-                                val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt) }.getOrNull() }
+                                val hash = withContext(Dispatchers.Default) { runCatching { pinManager.hashNewPin(newPin, salt, repository::isPinKeyUnused) }.getOrNull() }
                                 // Re-derive the hash from the typed PIN and confirm it matches
                                 // before anything is persisted: never commit a credential that
                                 // cannot verify the PIN it is meant to represent.

@@ -46,6 +46,7 @@ import org.robolectric.annotation.GraphicsMode
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.ui.components.PIN_NOT_COUNTED_MESSAGE
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.crypto.FakeAndroidKeyStore
 
 /**
  * Rendered-behavior tests for [AuthPinScreen]. The unlock submit must agree with
@@ -86,6 +87,22 @@ class AuthPinScreenTest {
         assertTrue(repository.isPinUsable())
         assertEquals(0, repository.getPinFailedAttempts())
         assertEquals(0L, repository.getPinLockoutUntil())
+    }
+
+    @Test
+    fun setupMode_damagedPinKeyNoPinUses_isReplaced() {
+        val repository = freshRepository()
+        PinManager.ensurePinKey()
+        FakeAndroidKeyStore.damage("AirgatePinKey")
+        val authenticated = mutableStateOf(false)
+        launchScreen(repository) { authenticated.value = true }
+
+        composeRule.onNode(hasText("New PIN (6+ digits)")).performTextReplacement(PIN)
+        composeRule.onNode(hasText("Confirm PIN")).performTextReplacement(PIN)
+        composeRule.onNodeWithText("Set PIN & Continue").performScrollTo().performClick()
+
+        composeRule.waitUntil(timeoutMillis = 15_000) { authenticated.value }
+        assertTrue(repository.isPinUsable())
     }
 
     @Test

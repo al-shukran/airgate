@@ -194,9 +194,16 @@ class SecurityStateRepository(
 
     /**
      * Called once per audit tick: true when the Keystore failed in each of the
-     * last [ProtectedPrefsStore.OPERATIONAL_FAILURE_TICKS] ticks.
+     * last [ProtectedPrefsStore.OPERATIONAL_FAILURE_TICKS] ticks. The caller
+     * starts the tamper response, so a key that is gone or damaged is given up
+     * now, and only now.
      */
-    fun consumeKeystoreOutage(): Boolean = ProtectedPrefsStore.consumeOperationalFailureStreak()
+    fun consumeKeystoreOutage(): Boolean {
+        if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
+        store.replaceLostKeys()
+        runCatching { PinManager.deleteDamagedPinKey() }
+        return true
+    }
 
     /**
      * The result of [read], or null when the Keystore failed while it ran. A
@@ -244,6 +251,16 @@ class SecurityStateRepository(
         if (keyPresent) return pin
         ProtectedPrefsStore.markTampered()
         return StoredPin.Lost
+    }
+
+    /**
+     * True when the stored PIN was read and does not depend on the keystore PIN
+     * key: none is set, it was set by an earlier version, or its record is lost.
+     */
+    fun isPinKeyUnused(): Boolean = when (val pin = pinStore.readPin()) {
+        is StoredPin.NotSet, is StoredPin.Lost -> true
+        is StoredPin.Usable -> pin.data.algorithm != PinManager.KEYED_ALGORITHM
+        is StoredPin.CouldNotCheck -> false
     }
 
     /**

@@ -22,6 +22,7 @@ import java.security.KeyStore
 import java.security.KeyStoreException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -46,7 +47,7 @@ class PinManager(
     private val iterations: Int = DEFAULT_ITERATIONS,
     private val keyLengthBits: Int = DEFAULT_KEY_LENGTH_BITS,
     private val keyedMac: (ByteArray) -> ByteArray = ::keystorePinMac,
-    private val ensureKey: () -> Unit = ::ensurePinKey
+    private val ensureKey: (keyUnused: () -> Boolean) -> Unit = ::ensurePinKey
 ) {
     companion object {
         /** Plain PBKDF2, as stored by earlier versions. */
@@ -65,12 +66,18 @@ class PinManager(
 
         /**
          * Creates the keystore PIN key unless it exists. Only a PIN being set
-         * calls this. Synchronized: two first uses must not each create a key
-         * and leave a record hashed under the replaced one.
+         * calls this. Throws when the keystore cannot answer, and changes no key
+         * then. A damaged key is replaced only when [keyUnused] says that no
+         * stored PIN depends on it. Synchronized: two first uses must not each
+         * create a key and leave a record hashed under the replaced one.
          */
         @Synchronized
-        fun ensurePinKey() {
-            if (keyStore().containsAlias(PIN_KEY_ALIAS)) return
+        fun ensurePinKey(keyUnused: () -> Boolean = { false }) {
+            try {
+                if (pinKeyExists()) return
+            } catch (e: UnrecoverableKeyException) {
+                if (!keyUnused()) throw e
+            }
             KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, ANDROID_KEYSTORE).apply {
                 init(KeyGenParameterSpec.Builder(PIN_KEY_ALIAS, KeyProperties.PURPOSE_SIGN).setKeySize(256).build())
                 generateKey()
@@ -81,14 +88,29 @@ class PinManager(
          * True when the keystore PIN key exists, false when it is gone. A keyed
          * record without it can never verify: callers treat it as unreadable,
          * never as a wrong PIN. Throws when the keystore cannot answer, so a
-         * keystore failure is never taken for a deleted key. Asked only for a
-         * record verified with the app's MAC key, so the keystore has a key.
+         * keystore failure is never taken for a deleted key; an
+         * [UnrecoverableKeyException] is for a listed key, which may be damaged.
+         * The app's own keys are created first, so the keystore has a key.
          */
         fun pinKeyExists(): Boolean {
             val keyStore = keyStore()
             if (PIN_KEY_ALIAS !in keyStore.listedAliases()) return false
             keyStore.getKey(PIN_KEY_ALIAS, null) ?: throw KeyStoreException("the PIN key could not be read")
             return true
+        }
+
+        /**
+         * Deletes a damaged PIN key, so the PIN that used it reads as lost and can
+         * be set again. Only for a keystore failure that lasted: one failed read
+         * says nothing about the key.
+         */
+        @Synchronized
+        fun deleteDamagedPinKey() {
+            try {
+                pinKeyExists()
+            } catch (e: UnrecoverableKeyException) {
+                keyStore().deleteEntry(PIN_KEY_ALIAS)
+            }
         }
 
         /**
@@ -141,9 +163,12 @@ class PinManager(
         }
     }
 
-    /** Hashes a PIN being set now with the current parameters ([KEYED_ALGORITHM], [CURRENT_ITERATIONS]). */
-    fun hashNewPin(pin: String, salt: ByteArray): ByteArray {
-        ensureKey()
+    /**
+     * Hashes a PIN being set now with the current parameters ([KEYED_ALGORITHM],
+     * [CURRENT_ITERATIONS]). [keyUnused]: see [ensurePinKey].
+     */
+    fun hashNewPin(pin: String, salt: ByteArray, keyUnused: () -> Boolean = { false }): ByteArray {
+        ensureKey(keyUnused)
         return hashPin(pin, salt, CURRENT_ITERATIONS, KEYED_ALGORITHM)
     }
 
