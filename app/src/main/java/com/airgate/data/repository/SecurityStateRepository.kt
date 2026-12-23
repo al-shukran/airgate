@@ -635,6 +635,9 @@ class SecurityStateRepository(
      * While the Keystore fails, so the PIN could not be checked or the stored
      * config could not be read, nothing is saved: the stored config stays.
      *
+     * The same holds when the store refuses the write: a pause that was not
+     * stored is not returned as one.
+     *
      * Returns the effective config (which may differ from the requested one).
      */
     fun saveConfig(config: AppConfig, armedPinVerified: Boolean = false): AppConfig {
@@ -653,8 +656,11 @@ class SecurityStateRepository(
             enablingNow && !exactAlarmAllowedProvider() -> config.copy(isEnabled = false)
             else -> config
         }
-        configStore.saveConfig(effective)
-        return effective
+        if (configStore.saveConfig(effective)) return effective
+        // A failed commit leaves the refused values in memory, where every reader
+        // of this process finds them: the stored config is put back.
+        configStore.saveConfig(stored)
+        return readConfig() ?: stored
     }
 
     // --- Violation-type breach scoring ---

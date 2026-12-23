@@ -17,6 +17,7 @@
 package com.airgate.service
 
 import android.content.Context
+import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.policy.DevicePolicyEnforcer
 
@@ -24,15 +25,26 @@ import com.airgate.policy.DevicePolicyEnforcer
  * Side effects of pausing the watchdog: the periodic audit stops and Airgate's
  * own uninstall, force-stop and clear-storage blocks are lifted, so a paused or
  * reset app can be managed and removed again. The next audit after arming sets
- * the blocks again.
+ * the blocks again. Nothing changes while the stored settings are not paused: the
+ * store can refuse a pause.
  */
 object WatchdogDisarm {
-    fun disarm(context: Context) {
+    fun disarm(context: Context, managerFactory: (Context) -> DhizukuManager = { DhizukuManager(it) }) {
         val appContext = context.applicationContext
-        SafetyNetScheduler.cancel(appContext)
-        // Each block is a Dhizuku binder transaction, so never on the main thread.
-        Thread { runCatching { releaseBlocks(appContext) } }.start()
+        // On the write thread: after the pause was saved, and before an arming
+        // saved later schedules the audit again.
+        SecurityStateRepository.writeAsync {
+            if (!isPauseStored(appContext)) return@writeAsync
+            SafetyNetScheduler.cancel(appContext)
+            val dhizukuManager = managerFactory(appContext)
+            // Each block is a Dhizuku binder transaction, which must not hold up the writes.
+            Thread { runCatching { releaseBlocks(appContext, dhizukuManager) } }.start()
+        }
     }
+
+    /** True when the stored settings can be read and say paused. Reads the Keystore, so never on the main thread. */
+    internal fun isPauseStored(context: Context): Boolean =
+        SecurityStateRepository(context.applicationContext).readConfig()?.isEnabled == false
 
     internal fun releaseBlocks(
         context: Context,

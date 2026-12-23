@@ -30,6 +30,7 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.receiver.SafetyNetReceiver
 import com.airgate.receiver.ScheduleExactAlarmReceiver
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -84,6 +85,32 @@ class SafetyNetSchedulerTest {
         Intent(context, SafetyNetReceiver::class.java).setAction(SafetyNetReceiver.ACTION),
         PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
     )
+
+    // --- a pause stops the audit only once it is stored ---
+
+    @Test
+    fun disarm_whileTheStoredSettingsAreArmed_keepsTheAlarm() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+
+        WatchdogDisarm.disarm(context)
+        drainProtectedWrites()
+
+        assertEquals(1, alarms.size)
+    }
+
+    @Test
+    fun disarm_afterAStoredPause_cancelsTheAlarm() {
+        arm()
+        SafetyNetScheduler.schedule(context)
+        val paused = SecurityStateRepository(prefs).saveConfig(AppConfig(isEnabled = false), armedPinVerified = true)
+        assertEquals(false, paused.isEnabled)
+
+        WatchdogDisarm.disarm(context)
+        drainProtectedWrites()
+
+        assertEquals(0, alarms.size)
+    }
 
     // --- a service start never postpones the next audit ---
 

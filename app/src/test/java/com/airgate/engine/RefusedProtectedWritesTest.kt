@@ -330,6 +330,29 @@ class RefusedProtectedWritesTest {
     @Test
     fun aDeadlineThatCannotBeRead_stillEndsInTheWipe() = outageDuringACountdown(outageSeconds = 120)
 
+    // --- A pause ---
+
+    private fun refusedPauseStaysArmed(refuse: () -> Unit, allow: () -> Unit) {
+        val watchdog = provision()
+        refuse()
+        val shown = open().saveConfig(live.copy(isEnabled = false), armedPinVerified = true)
+        assertEquals("the pause is not reported as made", live, shown)
+        assertEquals("this process stays armed too", live, watchdog.getConfig())
+        allow()
+        assertEquals(live, restarted().getConfig())
+
+        assertFalse(open().saveConfig(live.copy(isEnabled = false), armedPinVerified = true).isEnabled)
+        assertFalse("a pause that is stored holds", restarted().getConfig().isEnabled)
+    }
+
+    @Test
+    fun aPauseOnAFullDisk_isNotReportedAsMade() =
+        refusedPauseStaysArmed({ prefs.failCommits = true }, { prefs.failCommits = false })
+
+    @Test
+    fun aPauseThatCannotBeEncrypted_isNotReportedAsMade() =
+        refusedPauseStaysArmed({ crypto.failEncryptFor += "config_is_enabled" }, { crypto.failEncryptFor.clear() })
+
     // --- The marker of a refused wipe ---
 
     @Test

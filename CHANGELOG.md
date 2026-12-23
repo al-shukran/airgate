@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
 - The marker of a refused wipe counts only while the app has it recorded. A marker that was removed starts no wipe and does not keep the alarm open after a disarm.
 - A wipe deadline that cannot be read no longer starts a new grace window over a running countdown: the first deadline stands.
+- A settings change that could not be stored, a pause included, is no longer shown as made: the stored settings stay in force. The periodic audit and the uninstall and force-stop blocks stay until a pause is stored.
 - Turning the Paranoid Mode preset off keeps Dry-Run, Device Protection Bypassed alarms and Include FRP Reset Data as they were (it reset them to their defaults, turning Dry-Run on).
 
 ### Changed
