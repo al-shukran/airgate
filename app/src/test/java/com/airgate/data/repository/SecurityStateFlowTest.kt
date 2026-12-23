@@ -20,6 +20,7 @@ import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -238,9 +239,10 @@ class SecurityStateFlowTest {
         assertFalse("a Keystore or disk failure is not tamper", broken.consumeStateTamperFlag())
         assertTrue("it is recorded as a Keystore failure", ProtectedPrefsStore.isOperationalFailurePending())
 
-        // A fresh repository over the same prefs sees the persisted value, never
-        // the refused one, and re-seeds the flow accordingly.
-        val reloaded = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        // Every repository of this process sees the refused value too; after a
+        // restart the persisted one is read, and re-seeds the flow accordingly.
+        assertEquals(SecurityState.WIPING, SecurityStateRepository(prefs, JvmPrefsCrypto()).getSecurityState())
+        val reloaded = SecurityStateRepository(prefs.afterRestart(), JvmPrefsCrypto())
         assertEquals(SecurityState.ARMED_COMPLIANT, reloaded.getSecurityState())
         assertEquals(SecurityState.ARMED_COMPLIANT, reloaded.securityStateFlow.value)
     }

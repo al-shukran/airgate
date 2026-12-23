@@ -59,6 +59,7 @@ class PostureAudit(
     fun checkTamperOnly(): Boolean {
         val stateTampered = processPendingStateTamper()
         val pinTampered = checkPinCredentialTamper()
+        repository.storeUnstored()
         retryRejectedWipe()
         threatEngine.reconcileUnreadCountdown()
         checkAlarmAccess()

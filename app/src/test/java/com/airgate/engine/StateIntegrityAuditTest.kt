@@ -28,6 +28,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -126,7 +127,7 @@ class StateIntegrityAuditTest {
     }
 
     private var now = 5_000L
-    private val prefs = InMemorySharedPreferences()
+    private var prefs = InMemorySharedPreferences()
     private val crypto = Crypto()
     private val binder = Binder()
     private var keyPresent = true
@@ -167,6 +168,7 @@ class StateIntegrityAuditTest {
     /** A restart: the in-memory latch is gone and every object is new. */
     private fun restart(): SecurityStateRepository {
         ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs = prefs.afterRestart()
         return open()
     }
 

@@ -19,6 +19,7 @@ package com.airgate.data.repository
 import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -107,7 +108,9 @@ class WipeDeadlineTamperTest {
 
         assertEquals("recorded outside before the file write", 90_000L, recordedAtWrite)
         assertEquals(null, crypto.recordedWipeDeadline)
-        assertEquals(0L, store.getWipeDeadline())
+        assertEquals("this process keeps the countdown", 90_000L, store.getWipeDeadline())
+        val restarted = failing.afterRestart()
+        assertEquals(0L, EnforcementStateStore(restarted, ProtectedPrefsStore(restarted, crypto)).getWipeDeadline())
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
@@ -118,7 +121,8 @@ class WipeDeadlineTamperTest {
 
         repository().setWipeDeadline(0L)
 
-        assertEquals(deadline, repository().getWipeDeadline())
+        assertEquals("cleared in this process", 0L, repository().getWipeDeadline())
+        assertEquals(deadline, SecurityStateRepository(prefs.afterRestart(), crypto) { elapsed }.getWipeDeadline())
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 

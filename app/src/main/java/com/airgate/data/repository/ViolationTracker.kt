@@ -129,9 +129,14 @@ internal class ViolationTracker(
      * scoring window (the daily point is consumed); later claims in the same
      * window return false. Only escalation-tier events call this, so a benign
      * record-only event can never spend the point that drives the wipe streak.
-     * A claim that cannot be read or stored now is not made (false).
+     * A claim that cannot be read or stored now is not made (false). [with] is
+     * stored in the same write: the claim and what it counts for, or neither.
      */
-    fun claimScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Boolean {
+    fun claimScoringGroupPoint(
+        violationType: ViolationType,
+        windowMs: Long = ONE_DAY_MS,
+        with: List<Pair<String, String>> = emptyList()
+    ): Boolean {
         synchronized(counterLock) {
             val now = clock.now()
             val sgKey = violationType.scoringGroup.name
@@ -140,7 +145,7 @@ internal class ViolationTracker(
             if (!isSgDebounced) {
                 // The claim's window must survive a reboot: anchor the clock at it.
                 clock.persistNow()
-                return write(listOf("$PREFIX_SCORING_GROUP_DATE$sgKey" to now.toString()))
+                return write(with + ("$PREFIX_SCORING_GROUP_DATE$sgKey" to now.toString()))
             }
             return false
         }

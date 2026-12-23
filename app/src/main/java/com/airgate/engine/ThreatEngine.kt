@@ -154,7 +154,10 @@ class ThreatEngine(
                 reactiveHardener.harden()
                 val newStreak = if (decisionConfig != null) countPoint(event) else null
                 if (newStreak != null && newStreak >= config.wipeThreshold) {
-                    return wipeOrAlarm(event, outage, canLaunchAlert)
+                    val decided = wipeOrAlarm(event, outage, canLaunchAlert)
+                    // A tamper response stays latched and an outage is counted again by the audit.
+                    if (!decided && origin == BreachOrigin.ORDINARY) wipeUndecided.set(true)
+                    return decided
                 }
                 // A running countdown ends only at its deadline or a PIN-verified
                 // disarm, and an executed wipe is final: neither becomes a plain alarm.
@@ -185,15 +188,12 @@ class ThreatEngine(
      * repeated claims (and claims from other tiers) leave it untouched.
      */
     private fun countPoint(event: BreachEvent): Int? {
-        // Read first, so no claim is spent on a streak that cannot be read.
-        repository.readNow { repository.getStreak() } ?: return null
         return repository.readNow {
-            val pointClaimed = if (customWindowMs != null) {
-                repository.claimScoringGroupPoint(event.violationType, customWindowMs)
+            if (customWindowMs != null) {
+                repository.countScoringGroupPoint(event.violationType, customWindowMs)
             } else {
-                repository.claimScoringGroupPoint(event.violationType)
+                repository.countScoringGroupPoint(event.violationType)
             }
-            if (pointClaimed) repository.incrementStreak(1) else repository.getStreak()
         }
     }
 
@@ -287,7 +287,8 @@ class ThreatEngine(
     /**
      * The PIN-verified disarm. Returns false, changing nothing else, when the
      * device-protected countdown record could not be cleared (it could still
-     * run the wipe after a restart) or the disarmed state could not be stored:
+     * run the wipe after a restart), or the cleared deadline (it could end a
+     * later grace window early) or the disarmed state could not be stored:
      * the countdown keeps running with its deadline, and the caller tells the
      * owner to try again. The same holds while the Keystore cannot read the
      * countdown to go back to.
@@ -302,15 +303,16 @@ class ThreatEngine(
                 repository.restoreLockedBootCountdown(deadline, remainingMs, dropped)
                 return false
             }
-            if (!repository.setSecurityState(SecurityState.ARMED_COMPLIANT)) {
-                // Not stored: this process goes back to the stored state too, and
-                // the countdown record to the time that was left.
+            if (!repository.setWipeDeadline(0L) || !repository.setSecurityState(SecurityState.ARMED_COMPLIANT)) {
+                // Not stored: this process goes back to the state and the deadline
+                // from before, and the countdown record to the time that was left.
+                if (deadline > 0L) repository.setWipeDeadline(deadline)
                 repository.setSecurityState(previous)
                 repository.restoreLockedBootCountdown(deadline, remainingMs, dropped)
                 return false
             }
-            repository.setWipeDeadline(0L)
             repository.setWipeRetryPending(false)
+            wipeUndecided.set(false)
             graceWipeScheduler.cancel()
             // A retry marker that could not be removed would run the wipe again.
             if (repository.isWipeRetryPending()) return false
@@ -374,7 +376,11 @@ class ThreatEngine(
             // does not stop it. Only a PIN-verified disarm (cancelPendingWipe)
             // moves the state out of COUNTDOWN_WIPE.
             val state = repository.readNow { repository.getSecurityState() } ?: return countdownUnread.set(true)
-            if (state != SecurityState.COUNTDOWN_WIPE) return
+            if (state != SecurityState.COUNTDOWN_WIPE) {
+                // A deadline left without its countdown would end a later grace window early.
+                if ((repository.readWipeDeadline() ?: 0L) > 0L) repository.setWipeDeadline(0L)
+                return
+            }
             val dropped = dropEarlierVersionPausedCountdown() ?: return countdownUnread.set(true)
             if (dropped) return
             val deadline = repository.readWipeDeadline() ?: return countdownUnread.set(true)
@@ -399,11 +405,21 @@ class ThreatEngine(
 
     /**
      * Called on every audit tick: runs [reconcilePendingWipe] again after the
-     * countdown could not be read, and writes a missing device-protected record.
+     * countdown could not be read, starts a wipe whose decision had to wait, and
+     * writes a missing device-protected record.
      */
     fun reconcileUnreadCountdown() {
         if (countdownUnread.getAndSet(false)) reconcilePendingWipe()
+        if (wipeUndecided.get()) decideWaitingWipe()
         repository.recordMissingLockedBootCountdown()
+    }
+
+    /** Dropped when the watchdog was paused or the streak cleared (both need the PIN) since the breach. */
+    private fun decideWaitingWipe() {
+        val config = repository.readConfig() ?: return
+        val streak = repository.readNow { repository.getStreak() } ?: return
+        val due = config.isEnabled && streak >= config.wipeThreshold
+        if (!due || executeWipeState()) wipeUndecided.set(false)
     }
 
     /** See [reconcilePendingWipe]; the caller holds [wipeTransitionLock]. */
@@ -441,12 +457,13 @@ class ThreatEngine(
         synchronized(wipeTransitionLock) {
             var elapsed = graceElapsed
             var state = repository.readNow { repository.getSecurityState() }
-            if (state == null) {
-                if (!outage) return waitForCountdown(graceElapsed)
+            if (state == null && !outage) return waitForCountdown(graceElapsed)
+            // A countdown whose deadline passed during the failure does not wait for its end.
+            if (outage && (state == null || (state == SecurityState.COUNTDOWN_WIPE && !graceElapsed))) {
                 val deadline = repository.readWipeDeadline() ?: 0L
                 if (deadline > 0L && repository.getWipeRemainingMs(deadline) > 0L) return true
                 elapsed = deadline > 0L
-                state = if (elapsed) SecurityState.COUNTDOWN_WIPE else SecurityState.ALARM_ACTIVE
+                state = if (elapsed) SecurityState.COUNTDOWN_WIPE else state ?: SecurityState.ALARM_ACTIVE
             }
             // A wipe that already executed is final: a later breach or audit tick
             // must not start another countdown or run the wipe again.
@@ -463,9 +480,10 @@ class ThreatEngine(
                 // change or reset to defaults does not turn it into a simulation.
                 repository.setCountdownLive(!config.dryRunMode)
                 // The deadline is stored before the state, so a stored countdown
-                // has its deadline. If that write fails, the alarm below still
-                // fires in this process, and after a restart the countdown
-                // starts a full grace window again (reconcilePendingWipe).
+                // has its deadline. A refused write still holds in this process and
+                // is tried again at every audit tick (storeUnstored); a stored
+                // countdown without its deadline starts a full grace window again
+                // after a restart (reconcilePendingWipe).
                 repository.setWipeDeadline(
                     repository.getMonotonicNow() + config.graceWindowSeconds * 1000L
                 )
@@ -622,6 +640,9 @@ class ThreatEngine(
 
         /** A countdown could not be read when it was due or reconciled; the next audit tick tries again. */
         internal val countdownUnread = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** The streak reached the limit, but the wipe could not be decided; the next audit tick tries again. */
+        private val wipeUndecided = java.util.concurrent.atomic.AtomicBoolean(false)
         const val COUNTDOWN_ALARM_CATEGORY = "WIPE COUNTDOWN"
         const val COUNTDOWN_CANCELLED_CATEGORY = "WIPE COUNTDOWN CANCELLED"
         const val CANCEL_NOT_SAVED_MESSAGE =

@@ -18,6 +18,7 @@ package com.airgate.ui.components
 
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.PinTry
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.data.repository.StoredPin
 
@@ -64,9 +65,10 @@ internal sealed class PinGateDecision {
  * [PinGateDecision.PinUnreadable] when a PIN exists but its material cannot be
  * read (never treated as authorization), [PinGateDecision.CheckFailed] when the
  * keystore failed, and [PinGateDecision.Verify] with the stored
- * hash/salt/iterations/algorithm when verification should proceed.
+ * hash/salt/iterations/algorithm when verification should proceed. Part of a
+ * PIN try, so a failed read here does not count toward the outage response.
  */
-internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecision =
+internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecision = ProtectedPrefsStore.withoutOutageCount {
     when (val pin = repository.readPin()) {
         is StoredPin.NotSet -> PinGateDecision.NoPinConfigured
         is StoredPin.Lost -> PinGateDecision.PinUnreadable
@@ -83,6 +85,7 @@ internal fun resolvePinGate(repository: SecurityStateRepository): PinGateDecisio
             )
         }
     }
+}
 
 /** Shown when no PIN is checked because the wrong ones cannot be counted ([PinTry.NotCounted]). */
 internal const val PIN_NOT_COUNTED_MESSAGE =
@@ -176,9 +179,11 @@ internal fun upgradePinRecord(
         val hash = pinManager.hashNewPin(typedPin, salt)
         val checked = pinManager.verifyPin(typedPin, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
         if (checked) {
-            repository.replacePinIfUnchanged(
-                decision.expectedHash, hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM
-            )
+            ProtectedPrefsStore.withoutOutageCount {
+                repository.replacePinIfUnchanged(
+                    decision.expectedHash, hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM
+                )
+            }
         }
     }
 }

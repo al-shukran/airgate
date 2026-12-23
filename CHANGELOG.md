@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Keystore operation that fails is no longer read as tampering with the stored state. It starts the tamper response only when it fails on three audit checks in a row, so a single Keystore error no longer wipes an armed or paused phone. A changed, deleted or older stored value still starts the tamper response at once. A check of the stored file that a Keystore error interrupted runs again before the next write and at the next audit check, and settings read during a Keystore error are read again once it answers.
 - A lost Armed PIN key starts the tamper response even when a new PIN is set before the next audit check.
 - A stored value that cannot be read because the Keystore fails is no longer replaced by a default: nothing is stored from it, and no wipe or countdown starts or is cancelled because of it. The Armed PIN is then not treated as lost, and the screens offer to try again.
-- A PIN try is counted before the PIN is checked. While the count cannot be saved, no PIN is checked and the screen says so.
+- A PIN try is counted before the PIN is checked. While the count cannot be saved, no PIN is checked and the screen says so. A refused try never starts the response to a failing Keystore.
+- A wipe countdown that cannot be stored still ends in its wipe or in a disarm with the Armed PIN while the app runs, and is stored once storage works again. A threat point is stored together with its daily limit, so a point that could not be stored can be counted again the same day. A disarm that cannot clear the old deadline is refused, so that deadline cannot shorten a later grace window.
 - Revoking notification, full-screen alarm or Bluetooth access after arming raises an alarm (no threat point).
 
 ### Fixed

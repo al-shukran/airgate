@@ -116,7 +116,10 @@ open class GraceWipeReceiver(
         // elapsed. Pausing the watchdog does not stop a running countdown: only a
         // PIN-verified disarm leaves COUNTDOWN_WIPE, which also guards against
         // stale alarms wiping after a disarm.
-        val state = repository.readNow { repository.getSecurityState() } ?: return retryUnread(context, deadline, now)
+        // Under the wipe lock, so a disarm that is being refused is not taken for one that was made.
+        val state = synchronized(SecurityStateRepository.wipeTransitionLock) {
+            repository.readNow { repository.getSecurityState() }
+        } ?: return retryUnread(context, deadline, now)
         if (state != SecurityState.COUNTDOWN_WIPE) return
         if (shouldSkipWipe(deadline, now)) {
             if (!rearmRemainingDelay(context, deadline, now)) {

@@ -208,6 +208,17 @@ class SecurityStateRepository(
     /** Latches tamper again: its response could not be decided while the Keystore failed. */
     fun keepStateTamper() = ProtectedPrefsStore.markTampered()
 
+    /**
+     * Called on every audit tick: writes again the enforcement state and the PIN
+     * count whose write was refused. Until then every repository of this process
+     * reads them as they should be stored. The repeats of one refused write do
+     * not count toward the outage response.
+     */
+    fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
+        synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
+        pinStore.storeUnstored()
+    }
+
     // --- PIN credentials & lockout ---
 
     fun isPinSet(): Boolean = pinStore.isPinSet()
@@ -659,6 +670,16 @@ class SecurityStateRepository(
      */
     fun claimScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Boolean =
         violationTracker.claimScoringGroupPoint(violationType, windowMs)
+
+    /**
+     * Counts one threat point for the violation: claims its group's daily point and
+     * raises the streak in one write, so a refused write spends no claim. Returns
+     * the streak, unchanged when the point was already claimed or not stored.
+     */
+    fun countScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Int =
+        enforcementStateStore.incrementStreak(1) { streak ->
+            violationTracker.claimScoringGroupPoint(violationType, windowMs, with = listOf(streak))
+        }
 
     fun shouldTriggerAlarmAlert(violationType: ViolationType, maxAlerts: Int, tailMinutes: Int): Boolean =
         violationTracker.shouldTriggerAlarmAlert(violationType, maxAlerts, tailMinutes)

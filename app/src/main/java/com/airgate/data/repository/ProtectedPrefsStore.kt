@@ -138,13 +138,14 @@ internal class ProtectedPrefsStore(
          * Records that the crypto provider (the Android Keystore) failed. Such a
          * failure says nothing about the stored bytes, so it does not latch tamper
          * at once; [consumeOperationalFailureStreak] escalates one that persists.
-         * Quiet inside [withoutTamperLatch], like [markTampered].
+         * Quiet inside [withoutTamperLatch], like [markTampered]; inside
+         * [withoutOutageCount] it is recorded but does not count for the audit.
          */
         fun markOperationalFailure() {
             failuresOnThread.set(failuresOnThread.get()!! + 1)
             if (quietFailures.get() == true) return
-            operationalFailureSeen.set(true)
             operationalFailureCount.incrementAndGet()
+            if (uncountedFailures.get() != true) operationalFailureSeen.set(true)
         }
 
         /**
@@ -179,13 +180,26 @@ internal class ProtectedPrefsStore(
          * a failed move is retried later, and a keystore or disk failure during
          * an upgrade must not start the tamper response.
          */
-        fun <T> withoutTamperLatch(block: () -> T): T {
-            val previous = quietFailures.get()
-            quietFailures.set(true)
+        fun <T> withoutTamperLatch(block: () -> T): T = raising(quietFailures, block)
+
+        private val uncountedFailures = ThreadLocal<Boolean>()
+
+        /**
+         * Runs [block] without counting the failures it meets on this thread
+         * toward [consumeOperationalFailureStreak]; tamper still latches and
+         * [readNow] still sees them. For work whose repeats say nothing about how
+         * long the Keystore fails: the PIN tries of the owner, and writes tried
+         * again at every audit tick. The audit's own reads count a real outage.
+         */
+        fun <T> withoutOutageCount(block: () -> T): T = raising(uncountedFailures, block)
+
+        private fun <T> raising(flag: ThreadLocal<Boolean>, block: () -> T): T {
+            val previous = flag.get()
+            flag.set(true)
             try {
                 return block()
             } finally {
-                quietFailures.set(previous)
+                flag.set(previous)
             }
         }
     }

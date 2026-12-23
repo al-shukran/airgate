@@ -63,3 +63,20 @@ class InMemorySharedPreferences : android.content.SharedPreferences {
         }
     }
 }
+
+/** What a new process finds: the stored values only, in a new object, so nothing the old process kept in memory. */
+fun android.content.SharedPreferences.afterRestart(): InMemorySharedPreferences {
+    val copy = InMemorySharedPreferences()
+    val editor = copy.edit()
+    all.forEach { (key, value) ->
+        when (value) {
+            is String -> editor.putString(key, value)
+            is Long -> editor.putLong(key, value)
+            is Int -> editor.putInt(key, value)
+            is Boolean -> editor.putBoolean(key, value)
+            else -> error("no copy for $key")
+        }
+    }
+    editor.commit()
+    return copy
+}
