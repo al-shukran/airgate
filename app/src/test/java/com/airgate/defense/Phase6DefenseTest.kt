@@ -27,6 +27,7 @@ import com.airgate.domain.model.ViolationType
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -57,7 +58,7 @@ class Phase6DefenseTest {
     }
 
     private class MockSharedPreferences : android.content.SharedPreferences {
-        private val map = mutableMapOf<String, Any>()
+        private val map = ConcurrentHashMap<String, Any>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(key: String?, defValue: String?): String? = map[key] as? String ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
