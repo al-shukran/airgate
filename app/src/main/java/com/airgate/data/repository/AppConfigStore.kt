@@ -205,7 +205,8 @@ internal class AppConfigStore(
         )
     }
 
-    fun saveConfig(config: AppConfig): Unit = synchronized(markerLock) {
+    /** Stores [config]; true when it was stored and reads back. */
+    fun saveConfig(config: AppConfig): Boolean = synchronized(markerLock) {
         // The marker is cleared before a non-live config is written, and a
         // non-live config is not written while the marker cannot be cleared:
         // the marker never claims a live config the owner replaced. It is set
@@ -213,7 +214,7 @@ internal class AppConfigStore(
         val live = config.isEnabled && !config.dryRunMode
         if (!live && !store.recordLiveArmed(false)) {
             configCache = null
-            return
+            return false
         }
         val committed = store.protectedPutAll(
             listOf(
@@ -245,8 +246,9 @@ internal class AppConfigStore(
             if (live) store.recordLiveArmed(true)
             configCache = CachedConfig(config, rawConfig())
             lastRead = config
-        } else {
-            configCache = null
+            return true
         }
+        configCache = null
+        return false
     }
 }

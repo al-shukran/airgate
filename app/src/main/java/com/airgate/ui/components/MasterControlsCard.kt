@@ -207,10 +207,13 @@ fun MasterControlsCard(
                     }.getOrDefault(false)
                 }
                 // A pause during the enforcement lifted Airgate's own blocks, which
-                // the enforcement may have set again from its older config.
+                // the enforcement may have set again from its older config. Only a
+                // stored pause counts: the switch shows one before it is saved.
                 if (target.isEnabled && !latestConfig.isEnabled) {
                     withContext(Dispatchers.Default) {
-                        runCatching { blockEnforcer.applySelfProtection(blocked = false) }
+                        runCatching {
+                            if (WatchdogDisarm.isPauseStored(context)) blockEnforcer.applySelfProtection(blocked = false)
+                        }
                     }
                 }
                 if (ok) {

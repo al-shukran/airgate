@@ -152,16 +152,25 @@ class ThreatEngine(
             }
             ResponseTier.ALARM_STREAK -> {
                 reactiveHardener.harden()
-                val newStreak = if (decisionConfig != null) countPoint(event) else null
-                if (newStreak != null && newStreak >= config.wipeThreshold) {
-                    val decided = wipeOrAlarm(event, outage, canLaunchAlert)
-                    // A tamper response stays latched and an outage is counted again by the audit.
-                    if (!decided && origin == BreachOrigin.ORDINARY) wipeUndecided.set(true)
-                    return decided
-                }
-                // A running countdown ends only at its deadline or a PIN-verified
-                // disarm, and an executed wipe is final: neither becomes a plain alarm.
+                // Counted and decided in one step: a pause or a PIN disarm comes
+                // before it or after it, and the wipe left waiting is dropped with it.
                 synchronized(wipeTransitionLock) {
+                    if (!origin.bypassEnabledGate && repository.readConfig()?.isEnabled == false) return true
+                    val newStreak = if (decisionConfig != null) countPoint(event.violationType) else null
+                    if (newStreak != null && newStreak >= config.wipeThreshold) {
+                        val decided = wipeOrAlarm(event, outage, canLaunchAlert)
+                        // A tamper response stays latched and an outage is counted again by the audit.
+                        if (!decided && origin == BreachOrigin.ORDINARY) repository.waitingBreach = event.violationType
+                        return decided
+                    }
+                    // The point that reaches the limit was not stored: the next audit check counts it again.
+                    if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
+                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } == true
+                    ) {
+                        repository.waitingBreach = event.violationType
+                    }
+                    // A running countdown ends only at its deadline or a PIN-verified
+                    // disarm, and an executed wipe is final: neither becomes a plain alarm.
                     val state = repository.readNow { repository.getSecurityState() }
                     if (state != null && state != SecurityState.COUNTDOWN_WIPE && state != SecurityState.WIPING) {
                         repository.setSecurityState(SecurityState.ALARM_ACTIVE)
@@ -169,8 +178,8 @@ class ThreatEngine(
                     // Decided with the state, so a disarm in between does not leave
                     // an alarm without its state.
                     raiseBreachAlarm(event, canLaunchAlert)
+                    return newStreak != null
                 }
-                return newStreak != null
             }
             ResponseTier.INSTANT_WIPE -> {
                 // Self-tamper / instant-wipe tier: bypass the streak accumulation entirely.
@@ -182,17 +191,17 @@ class ThreatEngine(
     }
 
     /**
-     * The streak after this event, or null when it cannot be read or the point
+     * The streak after a breach of [type], or null when it cannot be read or the point
      * cannot be stored now. Only an ALARM_STREAK event may consume the group's
      * daily point: the first such claim in a window advances the streak, while
      * repeated claims (and claims from other tiers) leave it untouched.
      */
-    private fun countPoint(event: BreachEvent): Int? {
+    private fun countPoint(type: ViolationType): Int? {
         return repository.readNow {
             if (customWindowMs != null) {
-                repository.countScoringGroupPoint(event.violationType, customWindowMs)
+                repository.countScoringGroupPoint(type, customWindowMs)
             } else {
-                repository.countScoringGroupPoint(event.violationType)
+                repository.countScoringGroupPoint(type)
             }
         }
     }
@@ -312,7 +321,7 @@ class ThreatEngine(
                 return false
             }
             repository.setWipeRetryPending(false)
-            wipeUndecided.set(false)
+            repository.waitingBreach = null
             graceWipeScheduler.cancel()
             // A retry marker that could not be removed would run the wipe again.
             if (repository.isWipeRetryPending()) return false
@@ -410,16 +419,19 @@ class ThreatEngine(
      */
     fun reconcileUnreadCountdown() {
         if (countdownUnread.getAndSet(false)) reconcilePendingWipe()
-        if (wipeUndecided.get()) decideWaitingWipe()
+        decideWaitingWipe()
         repository.recordMissingLockedBootCountdown()
     }
 
     /** Dropped when the watchdog was paused or the streak cleared (both need the PIN) since the breach. */
     private fun decideWaitingWipe() {
-        val config = repository.readConfig() ?: return
-        val streak = repository.readNow { repository.getStreak() } ?: return
-        val due = config.isEnabled && streak >= config.wipeThreshold
-        if (!due || executeWipeState()) wipeUndecided.set(false)
+        synchronized(wipeTransitionLock) {
+            val breach = repository.waitingBreach ?: return
+            val config = repository.readConfig() ?: return
+            // Counts the point when it was not stored; a stored one is not counted twice in its window.
+            val due = config.isEnabled && (countPoint(breach) ?: return) >= config.wipeThreshold
+            if (!due || executeWipeState()) repository.waitingBreach = null
+        }
     }
 
     /** See [reconcilePendingWipe]; the caller holds [wipeTransitionLock]. */
@@ -460,7 +472,8 @@ class ThreatEngine(
             if (state == null && !outage) return waitForCountdown(graceElapsed)
             // A countdown whose deadline passed during the failure does not wait for its end.
             if (outage && (state == null || (state == SecurityState.COUNTDOWN_WIPE && !graceElapsed))) {
-                val deadline = repository.readWipeDeadline() ?: 0L
+                // An unreadable deadline is no missing one: a countdown known here keeps its own.
+                val deadline = repository.readWipeDeadline() ?: repository.lastWipeDeadline()
                 if (deadline > 0L && repository.getWipeRemainingMs(deadline) > 0L) return true
                 elapsed = deadline > 0L
                 state = if (elapsed) SecurityState.COUNTDOWN_WIPE else state ?: SecurityState.ALARM_ACTIVE
@@ -641,8 +654,6 @@ class ThreatEngine(
         /** A countdown could not be read when it was due or reconciled; the next audit tick tries again. */
         internal val countdownUnread = java.util.concurrent.atomic.AtomicBoolean(false)
 
-        /** The streak reached the limit, but the wipe could not be decided; the next audit tick tries again. */
-        private val wipeUndecided = java.util.concurrent.atomic.AtomicBoolean(false)
         const val COUNTDOWN_ALARM_CATEGORY = "WIPE COUNTDOWN"
         const val COUNTDOWN_CANCELLED_CATEGORY = "WIPE COUNTDOWN CANCELLED"
         const val CANCEL_NOT_SAVED_MESSAGE =

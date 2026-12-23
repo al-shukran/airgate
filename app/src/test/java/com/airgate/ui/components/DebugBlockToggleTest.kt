@@ -28,6 +28,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -41,6 +42,9 @@ import org.robolectric.RobolectricTestRunner
 /** Block Debugging Features while its enforcement is slow, and after it succeeds. */
 @RunWith(RobolectricTestRunner::class)
 class DebugBlockToggleTest {
+
+    @get:Rule
+    val androidKeyStoreRule = AndroidKeyStoreRule()
 
     @get:Rule
     val composeRule = createComposeRule()

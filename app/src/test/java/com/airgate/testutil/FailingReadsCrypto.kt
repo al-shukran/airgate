@@ -31,6 +31,9 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
     /** Preference keys whose value cannot be encrypted: they can be read, not written. */
     val failEncryptFor = mutableSetOf<String>()
 
+    /** Runs before a value is encrypted, with its preference key. */
+    var onEncrypt: (String) -> Unit = {}
+
     /** The markers held outside the preferences file cannot be read. */
     var failMarkers = false
 
@@ -48,6 +51,7 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
     }
 
     override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
+        onEncrypt(String(aad, Charsets.UTF_8))
         if (String(aad, Charsets.UTF_8) in failEncryptFor) fail()
         return working.encrypt(data, aad)
     }
