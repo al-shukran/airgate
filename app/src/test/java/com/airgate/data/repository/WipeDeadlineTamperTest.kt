@@ -16,8 +16,8 @@
 
 package com.airgate.data.repository
 
-import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
 import org.junit.Assert.assertEquals
@@ -84,33 +84,38 @@ class WipeDeadlineTamperTest {
     }
 
     @Test
-    fun `a countdown whose file write fails leaves no outside record and no tamper`() {
-        var writesFail = false
-        var recordedAtWrite: Long? = null
-        val failing = object : SharedPreferences by prefs {
-            override fun edit(): SharedPreferences.Editor {
-                val editor = prefs.edit()
-                return object : SharedPreferences.Editor by editor {
-                    override fun putString(key: String?, value: String?) = apply { editor.putString(key, value) }
-                    override fun commit(): Boolean {
-                        if (!writesFail) return editor.commit()
-                        recordedAtWrite = crypto.recordedWipeDeadline
-                        return false
-                    }
-                }
-            }
-        }
-        val store = EnforcementStateStore(failing, ProtectedPrefsStore(failing, crypto))
+    fun `a countdown whose file write fails keeps its outside record`() {
+        val disk = FailingCommits()
+        val store = EnforcementStateStore(disk, ProtectedPrefsStore(disk, crypto))
         store.setWipeDeadline(0L)
-        writesFail = true
+        disk.failCommits = true
 
         assertFalse(store.setWipeDeadline(90_000L))
 
-        assertEquals("recorded outside before the file write", 90_000L, recordedAtWrite)
-        assertEquals(null, crypto.recordedWipeDeadline)
+        assertEquals(90_000L, crypto.recordedWipeDeadline)
         assertEquals("this process keeps the countdown", 90_000L, store.getWipeDeadline())
-        val restarted = failing.afterRestart()
-        assertEquals(0L, EnforcementStateStore(restarted, ProtectedPrefsStore(restarted, crypto)).getWipeDeadline())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+        val restarted = disk.afterRestart()
+        assertEquals(90_000L, EnforcementStateStore(restarted, ProtectedPrefsStore(restarted, crypto)).getWipeDeadline())
+        assertTrue("a deadline the file does not hold is answered", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a plain deadline whose move is refused is moved at a later start without tamper`() {
+        var disk = FailingCommits()
+        disk.edit().putLong("wipe_deadline", 90_000L).commit()
+        disk.failCommits = true
+        repeat(2) {
+            assertEquals(90_000L, SecurityStateRepository(disk, crypto) { elapsed }.apply { storeUnstored() }.getWipeDeadline())
+            disk = disk.afterRestart()
+        }
+        disk.failCommits = false
+
+        assertEquals(90_000L, SecurityStateRepository(disk, crypto) { elapsed }.getWipeDeadline())
+        disk = disk.afterRestart()
+        assertFalse("the plain copy is gone", disk.contains("wipe_deadline"))
+        assertEquals(90_000L, SecurityStateRepository(disk, crypto) { elapsed }.getWipeDeadline())
+        assertEquals(90_000L, crypto.recordedWipeDeadline)
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 

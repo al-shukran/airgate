@@ -371,7 +371,10 @@ class ThreatEngine(
      * A countdown with no readable deadline (its write failed, or a schedule
      * from an earlier version) starts a full grace window again, never an
      * immediate wipe: the owner can still disarm, and a restart does not leave
-     * a countdown that never ends. While the Keystore cannot read the countdown
+     * a countdown that never ends. The same holds for a countdown whose write was
+     * refused, of which only the deadline outside the file is left: that record is
+     * replaced by the new countdown's, never just dropped, so a further restart
+     * does not end it. While the Keystore cannot read the countdown
      * nothing changes, and the next audit tick runs this again
      * ([reconcileUnreadCountdown]).
      */
@@ -386,8 +389,14 @@ class ThreatEngine(
             // moves the state out of COUNTDOWN_WIPE.
             val state = repository.readNow { repository.getSecurityState() } ?: return countdownUnread.set(true)
             if (state != SecurityState.COUNTDOWN_WIPE) {
-                // A deadline left without its countdown would end a later grace window early.
-                if ((repository.readWipeDeadline() ?: 0L) > 0L) repository.setWipeDeadline(0L)
+                if ((repository.readWipeDeadline() ?: 0L) <= 0L) return
+                val onlyOutside = repository.isWipeDeadlineOnlyOutside() ?: return countdownUnread.set(true)
+                if (onlyOutside && state != SecurityState.WIPING) {
+                    if (!executeWipeState()) countdownUnread.set(true)
+                } else {
+                    // A deadline left without its countdown would end a later grace window early.
+                    repository.setWipeDeadline(0L)
+                }
                 return
             }
             val dropped = dropEarlierVersionPausedCountdown() ?: return countdownUnread.set(true)
@@ -495,8 +504,9 @@ class ThreatEngine(
                 // The deadline is stored before the state, so a stored countdown
                 // has its deadline. A refused write still holds in this process and
                 // is tried again at every audit tick (storeUnstored); a stored
-                // countdown without its deadline starts a full grace window again
-                // after a restart (reconcilePendingWipe).
+                // countdown without its deadline, or a deadline without its
+                // countdown in the file, starts a full grace window again after a
+                // restart (reconcilePendingWipe).
                 repository.setWipeDeadline(
                     repository.getMonotonicNow() + config.graceWindowSeconds * 1000L
                 )

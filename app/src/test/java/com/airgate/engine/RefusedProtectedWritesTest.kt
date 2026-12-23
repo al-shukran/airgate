@@ -36,7 +36,6 @@ import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
-import com.airgate.testutil.afterRestart
 import com.airgate.testutil.drainProtectedWrites
 import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.decideAuthPinSubmit
@@ -57,7 +56,7 @@ import org.junit.runner.RunWith
 class RefusedProtectedWritesTest {
 
     private val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Context>()
-    private val prefs = FailingCommits()
+    private var prefs = FailingCommits()
     private val crypto = FailingReadsCrypto()
     private val wipes = mutableListOf<Long>()
     private val countdowns = mutableListOf<Long>()
@@ -151,6 +150,18 @@ class RefusedProtectedWritesTest {
     private fun breach(repository: SecurityStateRepository) {
         engine(repository).processBreach(BreachEvent("id", 1L, ViolationType.USB_HOST_LINK, ResponseTier.ALARM_STREAK, 1))
         drainProtectedWrites()
+    }
+
+    /** The app, or with [reboot] the phone, starts again from [disk]; returns the repository of the new watchdog. */
+    private fun restart(reboot: Boolean = true, disk: FailingCommits = prefs.afterRestart()): SecurityStateRepository {
+        clearLatches()
+        prefs = disk
+        if (reboot) {
+            alarmDue = null
+            start -= elapsed - 3_000L
+            elapsed = 3_000L
+        }
+        return open().also { engine(it).reconcilePendingWipe(); drainProtectedWrites() }
     }
 
     private fun failKeystore(markersOnly: Boolean, failing: Boolean = true) {
@@ -416,10 +427,213 @@ class RefusedProtectedWritesTest {
     }
 
     @Test
+    fun aPlainDeadlineOfAnEarlierVersionThatCannotBeMoved_startsNoCountdown() {
+        prefs.edit().putLong("wipe_deadline", 90_000L).commit()
+        crypto.failEncryptFor += "wipe_deadline_protected"
+        engine(open()).reconcilePendingWipe()
+        assertEquals(emptyList<Long>(), countdowns)
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
+    @Test
     fun aDeadlineThatCannotBeRead_keepsTheRunningCountdown() = outageDuringACountdown(outageSeconds = 30)
 
     @Test
     fun aDeadlineThatCannotBeRead_stillEndsInTheWipe() = outageDuringACountdown(outageSeconds = 120)
+
+    // --- A restart from the disk copy after refused writes ---
+
+    /** [refused] on a full disk, the stored state opened again, a restart: twice, of the app and then of the phone. */
+    private fun startsNoWipe(graceSeconds: Int, enabled: Boolean = true, refused: (SecurityStateRepository) -> Unit) {
+        var watchdog = provision(live.copy(isEnabled = enabled, graceWindowSeconds = graceSeconds, wipeThreshold = 3))
+        prefs.failCommits = true
+        for (reboot in listOf(false, true)) {
+            refused(watchdog)
+            open()
+            watchdog = restart(reboot)
+            run(120, watchdog)
+        }
+        prefs.failCommits = false
+        run(120, watchdog)
+        run(120, restart())
+
+        assertEquals("no countdown", emptyList<Long>(), countdowns)
+        assertEquals("no wipe", emptyList<Long>(), wipes)
+    }
+
+    private fun tryPin(right: Boolean) = decideAuthPinSubmit(open(), { _, _, _, _, _ -> right }, "123456")
+
+    private fun refusedTry(right: Boolean) = assertEquals(AuthPinSubmitDecision.NotCounted, tryPin(right))
+
+    @Test
+    fun aRestartAfterARefusedRightPin_startsNoWipe_withoutGrace() = startsNoWipe(0) { refusedTry(right = true) }
+
+    @Test
+    fun aRestartAfterARefusedRightPin_startsNoWipe_withGrace() = startsNoWipe(60) { refusedTry(right = true) }
+
+    @Test
+    fun aRestartAfterARefusedWrongPin_startsNoWipe_withoutGrace() = startsNoWipe(0) { refusedTry(right = false) }
+
+    @Test
+    fun aRestartAfterARefusedWrongPin_startsNoWipe_withGrace() = startsNoWipe(60) { refusedTry(right = false) }
+
+    @Test
+    fun aRestartAfterARefusedThreatPoint_startsNoWipe_withoutGrace() = startsNoWipe(0, refused = ::breach)
+
+    @Test
+    fun aRestartAfterARefusedThreatPoint_startsNoWipe_withGrace() = startsNoWipe(60, refused = ::breach)
+
+    @Test
+    fun aRestartAfterARefusedPin_startsNoWipe_whilePaused() =
+        startsNoWipe(0, enabled = false) { refusedTry(right = true) }
+
+    @Test
+    fun anOlderCopyPutBackAfterRefusedWrites_startsTheResponse() {
+        provision()
+        val older = prefs.afterRestart()
+        assertTrue(tryPin(right = false) is AuthPinSubmitDecision.IncorrectPin)
+        prefs.failCommits = true
+        refusedTry(right = true)
+        open()
+
+        run(120, restart(disk = older))
+        assertEquals("one countdown", 1, countdowns.size)
+        assertEquals("one wipe", 1, wipes.size)
+    }
+
+    /** A breach at the limit on a full disk: its countdown starts at the next audit check and is held in memory only. */
+    private fun countdownOnAFullDisk(config: AppConfig = live): SecurityStateRepository {
+        val watchdog = provision(config)
+        prefs.failCommits = true
+        watchdog.setStreak(config.wipeThreshold - 1)
+        breach(watchdog)
+        run(10, watchdog)
+        assertEquals(listOf(10L), countdowns)
+        assertEquals(SecurityState.ARMED_COMPLIANT, restarted().getSecurityState())
+        clearLatches()
+        return watchdog
+    }
+
+    private fun assertOneMoreCountdownAndItsWipe() {
+        assertEquals("a new countdown", 2, countdowns.size)
+        assertEquals("one wipe, a full grace window later", listOf(countdowns.last() + 60L), wipes)
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_startsAgainAfterAReboot() {
+        countdownOnAFullDisk()
+        run(120, restart())
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_startsAgainAfterAProcessRestart() {
+        countdownOnAFullDisk()
+        run(120, restart(reboot = false))
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_startsAgain_whenTheStateWasOpenedBefore() {
+        countdownOnAFullDisk()
+        open()
+        run(120, restart())
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_startsAgain_whenStorageIsFreedAfterTheRestart() {
+        countdownOnAFullDisk()
+        val watchdog = restart()
+        prefs.failCommits = false
+        run(120, watchdog)
+        assertOneMoreCountdownAndItsWipe()
+        assertEquals(SecurityState.WIPING, restarted().getSecurityState())
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_isNotLostByASecondRestartBeforeTheFirstAuditCheck() {
+        countdownOnAFullDisk()
+        restart()
+        countdowns.clear()
+        countdowns += 10L
+        run(120, restart())
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_startsAgain_whenTamperingOnlyAddsAPoint() {
+        countdownOnAFullDisk(live.copy(wipeThreshold = 3, selfTamperTier = ResponseTier.ALARM_STREAK))
+        run(120, restart())
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aPausedWatchdogsCountdownThatCouldNotBeStored_startsAgain() {
+        val watchdog = provision(live.copy(isEnabled = false))
+        prefs.failCommits = true
+        engine(watchdog).processStateTamperBreach("tampered while paused")
+        assertEquals(listOf(0L), countdowns)
+        run(120, restart())
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aSimulatedCountdownThatCouldNotBeStored_isSimulatedAgain() {
+        countdownOnAFullDisk(live.copy(dryRunMode = true))
+        run(120, restart())
+
+        assertEquals("a new countdown", 2, countdowns.size)
+        assertEquals("no real wipe", emptyList<Long>(), wipes)
+        assertEquals(SecurityState.WIPING, open().getSecurityState())
+        assertEquals(false, open().getWipeRanLive())
+    }
+
+    @Test
+    fun aCountdownStoredOnceStorageIsFreed_keepsItsDeadlineAfterARestart() {
+        val watchdog = countdownOnAFullDisk()
+        prefs.failCommits = false
+        run(10, watchdog)
+        val deadline = watchdog.getWipeDeadline()
+        val restarted = restart(reboot = false)
+
+        assertEquals(deadline, restarted.getWipeDeadline())
+        assertFalse("no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        run(120, restarted)
+        assertEquals("the same countdown", listOf(10L), countdowns)
+        assertEquals(listOf(70L), wipes)
+    }
+
+    @Test
+    fun aCountdownStartedAgain_endsInItsWipeWhileNoPinCanBeCounted() {
+        countdownOnAFullDisk()
+        val watchdog = restart()
+        run(120, watchdog) {
+            if (wipes.isEmpty()) assertEquals(AuthPinSubmitDecision.NotCounted, tryPin(right = true))
+            assertFalse("a disarm that is not stored is refused", wipes.isEmpty() && engine(open()).cancelPendingWipe())
+        }
+        assertOneMoreCountdownAndItsWipe()
+    }
+
+    @Test
+    fun aCountdownStartedAgain_endsWithTheRightPin_andTheDisarmHolds() {
+        countdownOnAFullDisk()
+        val watchdog = restart()
+        run(20, watchdog)
+        prefs.failCommits = false
+        assertEquals(AuthPinSubmitDecision.Unlock, tryPin(right = true))
+        assertTrue(engine(open()).cancelPendingWipe())
+        run(20, watchdog)
+        assertEquals("one new countdown", 2, countdowns.size)
+
+        prefs.failCommits = true
+        refusedTry(right = false)
+        open()
+        run(120, restart())
+        assertEquals(SecurityState.ARMED_COMPLIANT, open().getSecurityState())
+        assertEquals("the disarm holds with the storage full again", 2, countdowns.size)
+        assertEquals(emptyList<Long>(), wipes)
+    }
 
     // --- A pause ---
 

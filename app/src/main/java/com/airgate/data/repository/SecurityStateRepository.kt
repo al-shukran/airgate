@@ -465,6 +465,9 @@ class SecurityStateRepository(
     /** Like [getWipeDeadline], but null when it cannot be read now. */
     fun readWipeDeadline(): Long? = enforcementStateStore.readWipeDeadline()
 
+    /** True when the deadline is recorded only outside the file, null when that cannot be read now. */
+    fun isWipeDeadlineOnlyOutside(): Boolean? = readNow { enforcementStateStore.isWipeDeadlineOnlyOutside() }
+
     /** The deadline last read or stored in this process (0: none known), for when [readWipeDeadline] cannot read it. */
     fun lastWipeDeadline(): Long = enforcementStateStore.lastWipeDeadline()
 

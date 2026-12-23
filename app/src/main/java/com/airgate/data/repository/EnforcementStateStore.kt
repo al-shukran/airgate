@@ -340,7 +340,7 @@ internal class EnforcementStateStore(
         val outside = read.getOrNull()
         if (read.isSuccess && outside == null && store.readRawPref(KEY_WIPE_DEADLINE) == null && !store.wasWritten(KEY_WIPE_DEADLINE)) {
             val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
-            if (plain > 0L) setWipeDeadline(plain)
+            if (plain > 0L) movePlainWipeDeadline(plain)
             return@synchronized plain
         }
         val stored = try {
@@ -365,23 +365,34 @@ internal class EnforcementStateStore(
         val outside = store.wipeDeadline()
         if (outside.isFailure || outside.getOrNull() != null || store.wasWritten(KEY_WIPE_DEADLINE)) return@synchronized
         val plain = runCatching { prefs.getLong(KEY_PLAIN_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
-        ProtectedPrefsStore.withoutTamperLatch {
-            if (plain > 0L) {
-                setWipeDeadline(plain)
-            } else if (store.protectedPutString(KEY_WIPE_DEADLINE, "0")) {
-                prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
-            }
-        }
+        ProtectedPrefsStore.withoutTamperLatch { movePlainWipeDeadline(plain) }
+    }
+
+    /** The file first: a refused move leaves no outside record, which would read as a countdown the file lost. */
+    private fun movePlainWipeDeadline(plain: Long) {
+        if (!store.protectedPutString(KEY_WIPE_DEADLINE, plain.toString())) return
+        if (plain > 0L) store.recordWipeDeadline(plain)
+        prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
+    }
+
+    /**
+     * True when a deadline is recorded outside the file and the file does not hold
+     * it: the write of a countdown that started was refused, or the file was changed.
+     */
+    fun isWipeDeadlineOnlyOutside(): Boolean = synchronized(deadlineLock) {
+        val outside = store.wipeDeadline().getOrNull() ?: return@synchronized false
+        store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull() != outside
     }
 
     /**
      * Stores [deadline] (0: none); true when it is stored in the file. A new
-     * deadline is recorded outside the file first; when the file write then
-     * fails, that record is removed again, because an outside record that
-     * differs from the file reads as tampering. A cancel removes the outside
-     * record first, and keeps the stored value when it cannot: the two stay
-     * consistent. A refused deadline, or refused cancel, holds in this process
-     * until [storeUnstored] stores it.
+     * deadline is recorded outside the file first, and that record stays when the
+     * file write then fails: it is all that is left of the countdown when the
+     * process ends before [storeUnstored] stores it, and the next start then
+     * starts a countdown again. A cancel removes the outside record first, and
+     * keeps the stored value when it cannot: the two stay consistent. A refused
+     * deadline, or refused cancel, holds in this process until [storeUnstored]
+     * stores it.
      */
     fun setWipeDeadline(deadline: Long): Boolean = synchronized(deadlineLock) {
         val outside = store.recordWipeDeadline(deadline)
@@ -395,7 +406,6 @@ internal class EnforcementStateStore(
             prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
             return@synchronized true
         }
-        if (outside && deadline > 0L) store.recordWipeDeadline(0L)
         false
     }
 
