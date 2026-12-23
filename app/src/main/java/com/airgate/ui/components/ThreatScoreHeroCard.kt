@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.airgate.ui.theme.ClearAirType
 
+private const val ALARM_PENDING_SENTENCE = "An alarm is pending. Clear it on Home with your Armed PIN."
+
 /** Hero card summarizing the accumulated threat score against the wipe threshold. */
 @Composable
 fun ThreatScoreHeroCard(
@@ -71,6 +73,7 @@ fun ThreatScoreHeroCard(
             }
             Pill(
                 text = when {
+                    alarmPending -> "Alarm Pending"
                     isViolated -> "At Risk"
                     isEnabled -> "All Clear"
                     else -> "Paused"
@@ -98,6 +101,8 @@ fun ThreatScoreHeroCard(
 
         Text(
             text = when {
+                alarmPending && !isEnabled -> "$ALARM_PENDING_SENTENCE Protection is paused."
+                alarmPending -> ALARM_PENDING_SENTENCE
                 isViolated -> "Breach activity has accumulated threat weight. Review the active categories below."
                 isEnabled -> "No active threats. All protection vectors are within safe bounds."
                 else -> "No threat points are recorded. Protection is paused."

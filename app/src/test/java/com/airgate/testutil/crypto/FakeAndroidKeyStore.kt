@@ -22,6 +22,7 @@ import java.security.Key
 import java.security.KeyStore
 import java.security.KeyStoreSpi
 import java.security.Provider
+import java.security.ProviderException
 import java.security.SecureRandom
 import java.security.Security
 import java.security.cert.Certificate
@@ -102,15 +103,51 @@ object FakeAndroidKeyStore {
         /** See [FakeAndroidKeyStore.failLookups]. */
         @Volatile
         var failLookups = false
+
+        /** See [FakeAndroidKeyStore.failLookups]. */
+        @Volatile
+        var silentLookups = false
+
+        /** See [FakeAndroidKeyStore.failKeyUse]. */
+        @Volatile
+        var failKeyUse = false
+
+        /** See [FakeAndroidKeyStore.damage]. */
+        val damaged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     }
 
     /**
-     * Makes every key lookup fail as on a phone (Android 12 and later): the
-     * platform then finds no alias and lists none, and only `getKey` throws.
-     * [AndroidKeyStoreRule] ends it before each test.
+     * Makes every key lookup fail as on a phone: the platform then finds no alias
+     * and lists none, and only `getKey` throws (Android 12 and later) or, when
+     * [silent], finds nothing either (Android 8 to 11). [AndroidKeyStoreRule] ends
+     * it before each test.
      */
-    fun failLookups(failing: Boolean = true) {
+    fun failLookups(failing: Boolean = true, silent: Boolean = false) {
+        Registry.silentLookups = silent
         Registry.failLookups = failing
+    }
+
+    /**
+     * Makes every key read and generation fail while lookups, lists and deletions
+     * work, as on Android 8 and 9 when only the secure hardware behind the
+     * Keystore fails: the aliases are files there. [AndroidKeyStoreRule] ends it
+     * before each test.
+     */
+    fun failKeyUse(failing: Boolean = true) {
+        Registry.failKeyUse = failing
+    }
+
+    /**
+     * Damages the key of [alias] as on Android 12 and later: the alias is still
+     * listed, but not found, and `getKey` throws. Ends when the key is generated
+     * again or deleted, or with [repair].
+     */
+    fun damage(alias: String) {
+        Registry.damaged += alias
+    }
+
+    fun repair(alias: String) {
+        Registry.damaged -= alias
     }
 
     /** Aliases generated since [Registry.generatedOn] was last cleared, by the thread they were generated on. */
@@ -134,15 +171,23 @@ class FakeAndroidKeyStoreSpi : KeyStoreSpi() {
     override fun engineLoad(stream: InputStream?, password: CharArray?) = Unit
     override fun engineStore(stream: OutputStream?, password: CharArray?) = Unit
 
-    override fun engineContainsAlias(alias: String): Boolean = !failing && keys.containsKey(alias)
-    override fun engineIsKeyEntry(alias: String): Boolean = !failing && keys.containsKey(alias)
+    private val damaged = FakeAndroidKeyStore.Registry.damaged
+
+    private fun found(alias: String) = !failing && alias !in damaged && keys.containsKey(alias)
+
+    override fun engineContainsAlias(alias: String): Boolean = found(alias)
+    override fun engineIsKeyEntry(alias: String): Boolean = found(alias)
     override fun engineIsCertificateEntry(alias: String): Boolean = false
-    override fun engineDeleteEntry(alias: String) { keys.remove(alias) }
+    override fun engineDeleteEntry(alias: String) {
+        keys.remove(alias)
+        damaged.remove(alias)
+    }
     override fun engineSize(): Int = keys.size
     override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (failing) emptySet() else keys.keys)
 
     override fun engineGetKey(alias: String, password: CharArray?): Key? {
-        if (failing) throw java.security.UnrecoverableKeyException("Failed to obtain information about key")
+        if (failing && FakeAndroidKeyStore.Registry.silentLookups) return null
+        if (failing || alias in damaged || FakeAndroidKeyStore.Registry.failKeyUse && keys.containsKey(alias)) throw java.security.UnrecoverableKeyException("Failed to obtain information about key")
         return keys[alias]
     }
 
@@ -152,7 +197,7 @@ class FakeAndroidKeyStoreSpi : KeyStoreSpi() {
     override fun engineGetCertificateAlias(cert: Certificate): String? = null
 
     override fun engineGetEntry(alias: String, protParam: KeyStore.ProtectionParameter?): KeyStore.Entry? =
-        keys[alias]?.takeIf { !failing }?.let { KeyStore.SecretKeyEntry(it) }
+        keys[alias]?.takeIf { found(alias) && !FakeAndroidKeyStore.Registry.failKeyUse }?.let { KeyStore.SecretKeyEntry(it) }
 
     override fun engineSetKeyEntry(alias: String, key: Key?, password: CharArray?, chain: Array<out Certificate>?) {
         keys[alias] = key as SecretKey
@@ -186,6 +231,10 @@ abstract class FakeKeyGeneratorSpi(private val algorithm: String) : KeyGenerator
     override fun engineInit(keysize: Int, random: SecureRandom?) { this.random = random ?: SecureRandom() }
 
     override fun engineGenerateKey(): SecretKey {
+        // As on the platform: the old key goes before the new one is made.
+        FakeAndroidKeyStore.Registry.keys.remove(alias)
+        FakeAndroidKeyStore.Registry.damaged.remove(alias)
+        if (FakeAndroidKeyStore.Registry.failKeyUse) throw ProviderException("Keystore operation failed")
         // Ask a real JCE provider, never the fake "AndroidKeyStore" provider: an
         // unqualified lookup would resolve back to this SPI and recurse forever.
         val generator = KeyGenerator.getInstance(algorithm, REAL_JCE_PROVIDER)

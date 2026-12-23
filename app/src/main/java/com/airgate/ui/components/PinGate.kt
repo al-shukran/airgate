@@ -176,7 +176,7 @@ internal fun upgradePinRecord(
     if (!PinManager.needsUpgrade(decision.iterations, decision.algorithm)) return
     runCatching {
         val salt = pinManager.generateSalt()
-        val hash = pinManager.hashNewPin(typedPin, salt)
+        val hash = pinManager.hashNewPin(typedPin, salt, repository::releasePinKey)
         val checked = pinManager.verifyPin(typedPin, salt, hash, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
         if (checked) {
             ProtectedPrefsStore.withoutOutageCount {

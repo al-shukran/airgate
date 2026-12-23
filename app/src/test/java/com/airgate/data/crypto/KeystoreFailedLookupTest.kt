@@ -120,7 +120,7 @@ class KeystoreFailedLookupTest {
     fun `the PIN key`() {
         KeystoreManager()
         assertFalse(PinManager.pinKeyExists())
-        PinManager.ensurePinKey()
+        PinManager.ensurePinKey { true }
 
         assertUnread { PinManager.pinKeyExists() }
 
@@ -135,7 +135,7 @@ class KeystoreFailedLookupTest {
         val live = AppConfig(isEnabled = true, dryRunMode = false)
         val salt = ByteArray(16) { 6 }
         ProtectedPrefsStore.consumeProcessTamperFlag()
-        val hash = PinManager().hashNewPin("135790", salt)
+        val hash = PinManager().hashNewPin("135790", salt) { true }
         assertTrue(open().savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
         assertEquals(live, open().saveConfig(live, armedPinVerified = true))
 
