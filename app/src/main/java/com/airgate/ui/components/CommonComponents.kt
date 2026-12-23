@@ -60,7 +60,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.airgate.R
 import com.airgate.ui.theme.ClearAirType
-import com.airgate.ui.theme.clearAir
 
 /** Eyebrow: the section header used to label cards and groups across screens. */
 @Composable
@@ -171,7 +170,7 @@ private fun capsuleColors(style: CapsuleStyle): ButtonColors {
         containerColor = container,
         contentColor = content,
         disabledContainerColor = scheme.surfaceVariant,
-        disabledContentColor = MaterialTheme.clearAir.ink3
+        disabledContentColor = scheme.onSurfaceVariant
     )
 }
 

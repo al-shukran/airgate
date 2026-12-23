@@ -18,6 +18,7 @@ package com.airgate.ui.alarm
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -30,18 +31,31 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
+import com.airgate.engine.ThreatEngine
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.drainProtectedWrites
+import java.security.Key
+import java.security.Provider
+import java.security.ProviderException
+import java.security.Security
+import java.security.spec.AlgorithmParameterSpec
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.crypto.MacSpi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 
 /**
  * The full-screen alarm's PIN dialog must state only what the PIN really does:
@@ -217,6 +231,209 @@ class AlarmActivityPinDialogTest {
         assertTrue(activity.isFinishing)
     }
 
+    /** A disarm that was not stored leaves the countdown: the recreated alarm stays and says so. */
+    @Test
+    fun aRecreatedAlarmStaysWhileTheStoredStateStillHasACountdown() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            controller.start().resume().visible()
+            landQueuedWrites()
+
+            assertFalse(controller.get().isFinishing)
+            composeRule.onNodeWithText("Wipe Imminent").assertIsDisplayed()
+            assertEquals(ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, ShadowToast.getTextOfLatestToast())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun aRecreatedAlarmStaysWhileARefusedWipeWaitsToRunAgain() {
+        repository().setWipeRetryPending(true)
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            landQueuedWrites()
+            assertFalse(controller.get().isFinishing)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    /** The disarm clears the pending alarm of the breach it answers, so that alarm still closes. */
+    @Test
+    fun aDisarmedAlarmWithAStoredPendingAlarmCloses() {
+        val repository = repository()
+        val pinManager = PinManager()
+        val salt = pinManager.generateSalt()
+        repository.savePin(pinManager.hashPin(PIN, salt), salt, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repository.setPendingAlarm(pendingAlarm())
+        val controller = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = false)).setup()
+        try {
+            composeRule.onNodeWithText("Disarm & Dismiss Alarm").performClick()
+            composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
+            composeRule.onNodeWithText("Disarm").performClick()
+
+            composeRule.waitUntil(15_000) { controller.get().isFinishing }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun aRecreatedPlainAlarmStaysWhenItsDisarmWasNotStored() {
+        setState(SecurityState.ALARM_ACTIVE)
+        repository().setPendingAlarm(pendingAlarm())
+
+        assertStaysAndSaysNotSaved()
+    }
+
+    /** An alarm that adds no point leaves the state armed: only the pending alarm shows it stands. */
+    @Test
+    fun aRecreatedNoPointAlarmStaysWhenItsDisarmWasNotStored() {
+        setState(SecurityState.ARMED_COMPLIANT)
+        repository().setPendingAlarm(pendingAlarm())
+
+        assertStaysAndSaysNotSaved()
+    }
+
+    @Test
+    fun aRecreatedAlarmStaysWhenTheKeystoreFailsAtRecreation() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+
+        withKeystoreDown { assertStaysAndSaysNotSaved() }
+    }
+
+    /** A pending alarm the Keystore cannot read reads as none, beside a cached armed state. */
+    @Test
+    fun aRecreatedAlarmStaysWhenThePendingAlarmCannotBeReadOnceTheWritesLand() {
+        setState(SecurityState.ARMED_COMPLIANT)
+        repository().setPendingAlarm(pendingAlarm())
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            withKeystoreDown { landQueuedWrites() }
+
+            assertFalse(controller.get().isFinishing)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun aDisarmStillQueuedAtRecreationClosesTheRecreatedAlarmOnceItLands() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+        val repository = repository()
+        val release = CountDownLatch(1)
+        SecurityStateRepository.writeAsync {
+            release.await(10, TimeUnit.SECONDS)
+            repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        }
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            controller.start().resume().visible()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(controller.get().isFinishing)
+
+            release.countDown()
+            landQueuedWrites()
+
+            assertTrue(controller.get().isFinishing)
+        } finally {
+            release.countDown()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** The countdown intent names no breach. */
+    @Test
+    fun aRecreatedAlarmKeepsTheBreachThatTheCountdownIntentDoesNotName() {
+        val countdown = Intent(ApplicationProvider.getApplicationContext<Context>(), AlarmActivity::class.java)
+            .putExtra("is_countdown", true)
+        // A configuration change hands the new activity the last intent.
+        val controller = recreatedAfter(later = countdown, handedBack = countdown)
+        try {
+            composeRule.onNodeWithText("Wireless").assertIsDisplayed()
+            composeRule.onNodeWithText("Network connection detected").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** After process death the first intent is handed back: it is older than the saved breach. */
+    @Test
+    fun aRecreatedAlarmShowsTheLaterBreachNotTheLaunchBreach() {
+        val later = alarmIntent(isCountdown = false)
+            .putExtra("breach_category", "USB")
+            .putExtra("breach_description", "USB data session detected")
+        val controller = recreatedAfter(later = later, handedBack = alarmIntent(isCountdown = false))
+        try {
+            composeRule.onNodeWithText("USB").assertIsDisplayed()
+            composeRule.onNodeWithText("USB data session detected").assertIsDisplayed()
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private fun repository() = SecurityStateRepository(ApplicationProvider.getApplicationContext<Context>())
+
+    /** The alarm recreated after the PIN was verified, before the disarm is known to be stored. */
+    private fun recreatedAfterVerifiedDisarm(): ActivityController<AlarmActivity> =
+        Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = true))
+            .create(Bundle().apply { putBoolean("disarm_verified", true) })
+
+    /** The recreated alarm stays, before and after the queued writes land, and reports the disarm. */
+    private fun assertStaysAndSaysNotSaved() {
+        val controller = recreatedAfterVerifiedDisarm()
+        try {
+            assertFalse(controller.get().isFinishing)
+            landQueuedWrites()
+
+            assertFalse(controller.get().isFinishing)
+            assertEquals(ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, ShadowToast.getTextOfLatestToast())
+            val saved = Bundle()
+            controller.saveInstanceState(saved)
+            assertFalse(saved.getBoolean("disarm_verified", true))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    private fun pendingAlarm() = PendingAlarm("Wireless", "Network connection detected", 1L, false)
+
+    /** Every Keystore MAC fails while [block] runs, so no protected value can be read or written. */
+    private fun withKeystoreDown(block: () -> Unit) {
+        val outage = object : Provider("KeystoreDown", 1.0, "every Keystore MAC fails") {
+            init {
+                put("Mac.HmacSHA256", FailingMac::class.java.name)
+            }
+        }
+        Security.insertProviderAt(outage, 1)
+        try {
+            block()
+        } finally {
+            Security.removeProvider(outage.name)
+        }
+    }
+
+    /** A "Wireless" alarm that received [later], was destroyed and then recreated with [handedBack]. */
+    private fun recreatedAfter(later: Intent, handedBack: Intent): ActivityController<AlarmActivity> {
+        val saved = Bundle()
+        val first = Robolectric.buildActivity(AlarmActivity::class.java, alarmIntent(isCountdown = false)).setup()
+        first.newIntent(later)
+        first.saveInstanceState(saved).pause().stop().destroy()
+        return Robolectric.buildActivity(AlarmActivity::class.java, handedBack)
+            .create(saved).start().resume().visible()
+    }
+
+    private fun landQueuedWrites() {
+        drainProtectedWrites()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     private fun launch(isCountdown: Boolean): ActivityScenario<AlarmActivity> =
         ActivityScenario.launch(alarmIntent(isCountdown))
 
@@ -231,4 +448,15 @@ class AlarmActivityPinDialogTest {
     private companion object {
         const val PIN = "246810"
     }
+}
+
+internal class FailingMac : MacSpi() {
+    override fun engineGetMacLength() = 32
+    override fun engineInit(key: Key?, params: AlgorithmParameterSpec?) = Unit
+    override fun engineUpdate(input: Byte) = fail()
+    override fun engineUpdate(input: ByteArray?, offset: Int, len: Int) = fail()
+    override fun engineDoFinal(): ByteArray = fail()
+    override fun engineReset() = Unit
+
+    private fun fail(): Nothing = throw ProviderException("Keystore operation failed")
 }

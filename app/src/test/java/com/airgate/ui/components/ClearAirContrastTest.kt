@@ -38,7 +38,6 @@ import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.ui.screens.DashboardScreen
 import com.airgate.ui.screens.ViolationGuideContent
 import com.airgate.ui.theme.AirgateTheme
-import com.airgate.ui.theme.clearAir
 import com.airgate.ui.theme.scoreColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -162,11 +161,11 @@ class ClearAirContrastTest {
         }
     }
 
-    /** spec.md, "Capsule": disabled is the raised fill with an ink3 label, and no alpha. */
+    /** spec.md, Decision (2026-12-23): disabled is the raised fill with an ink2 label, and no alpha. */
     private fun assertDisabledCapsule(dark: Boolean) {
         var spec = Color.Unspecified to Color.Unspecified
         show(dark) {
-            spec = MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.clearAir.ink3
+            spec = MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
             Home()
         }
 

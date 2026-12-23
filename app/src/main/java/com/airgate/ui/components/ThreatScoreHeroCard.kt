@@ -42,7 +42,8 @@ fun ThreatScoreHeroCard(
     isViolated: Boolean,
     isEnabled: Boolean,
     statusColor: Color,
-    progressFraction: Float
+    progressFraction: Float,
+    alarmPending: Boolean = false
 ) {
     val scheme = MaterialTheme.colorScheme
     Island(modifier = Modifier.fillMaxWidth()) {
@@ -75,6 +76,8 @@ fun ThreatScoreHeroCard(
                     else -> "Paused"
                 },
                 tone = when {
+                    // An alarm that added no point leaves the score clean.
+                    alarmPending -> PillTone.Problem
                     isViolated -> scoreTone(streak, wipeThreshold)
                     isEnabled -> PillTone.Confirmed
                     else -> PillTone.Neutral

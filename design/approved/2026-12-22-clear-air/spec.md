@@ -26,6 +26,8 @@ Frames: `png/<day|night>-<id>.png`, 412 x 915 dp at scale 1.75 (`*-big.png`: 360
 - Decision (2026-12-22): dialog confirm capsules are primary, as the frames draw, except "Yes, Go Live" and "Reset Defaults" (danger). "Acknowledge" and "Disarm" in the Capsule danger list are the alarm banner and alarm screen capsules, not the dialog buttons.
 - Decision (2026-12-22): permission buttons are quiet small capsules whether the permission is granted or missing; the pill carries the state.
 - Decision (2026-12-22): the Switch stays the only click target of its row. "Whole row is toggleable" does not apply; the Switch keeps a 48 dp touch target.
+- Decision (2026-12-23): the disabled Capsule label is `ink2` and the off Switch border and knob are `edge`, not the `ink3` of the Components table, which reaches only 2.99:1 on raised by day.
+- Decision (2026-12-23): while an alarm is pending (`getPendingAlarm() != null`) the Home dial pill and the Security Activity pill are rose, at any score and while paused; their words, the dial digit, the meter and the bar do not change.
 
 ## Frames with older wording
 
@@ -43,7 +45,7 @@ Not drawn, because the code added them later:
 - Security Activity with protection off and below the threshold: pill "Paused", sentence "No threat points are recorded. Protection is paused." (`activity-empty` and `activity-inactive` show the protection-on wording).
 - A disarm that could not be saved: "The wipe was not cancelled: the disarm could not be saved. Enter your Armed PIN again." as a Home snackbar, and as a Toast on the alarm screen (system-drawn).
 
-The wipe actions card is titled "Simulated Destructive Actions" in live mode too: that is current code copy, which the redesign does not change.
+The wipe actions card is titled "Simulated Destructive Actions" in a dry run and "Destructive Actions" for a live wipe.
 
 ## Screens (code to frame ids)
 | Screen | Code | Frame ids |
