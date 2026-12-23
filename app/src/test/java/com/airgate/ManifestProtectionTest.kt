@@ -16,11 +16,14 @@
 
 package com.airgate
 
+import android.Manifest
 import android.app.Activity
+import android.app.admin.DeviceAdminReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -46,6 +49,22 @@ class ManifestProtectionTest {
     @Test
     fun appDataIsExcludedFromBackup() {
         assertEquals(0, context.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+    }
+
+    @Test
+    fun appCannotBeActivatedAsDeviceAdmin() {
+        // Device-owner work goes through Dhizuku, so no receiver of this app may be offered as a device admin.
+        val receivers = context.packageManager
+            .getPackageInfo(context.packageName, PackageManager.GET_RECEIVERS).receivers.orEmpty()
+        assertTrue("the merged manifest's receivers must be visible", receivers.isNotEmpty())
+        assertEquals(
+            emptyList<String>(),
+            receivers.filter { it.permission == Manifest.permission.BIND_DEVICE_ADMIN }.map { it.name }
+        )
+        val listed = context.packageManager.queryBroadcastReceivers(
+            Intent(DeviceAdminReceiver.ACTION_DEVICE_ADMIN_ENABLED).setPackage(context.packageName), 0
+        )
+        assertEquals(emptyList<String>(), listed.map { it.activityInfo.name })
     }
 
     @Test

@@ -109,7 +109,9 @@ internal class DhizukuDpmBridge(
         }
     }
 
+    /** The owner is readable only over a started connection, so every read starts it first. */
     private fun trustedOwner(): ComponentName? {
+        if (!connection.init()) return null
         val ownerPackage = runCatching { ownerResolver.ownerPackageName() }.getOrNull()
         val ownerComponent = runCatching { ownerResolver.ownerComponent() }.getOrNull()
         return ownerComponent.takeIf { identityChecker.isTrusted(ownerPackage, it) }

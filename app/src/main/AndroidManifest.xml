@@ -85,18 +85,6 @@
                 android:value="keeps the progress of a running security countdown until the first unlock after a restart" />
         </service>
 
-        <receiver
-            android:name=".receiver.DeviceAdminReceiver"
-            android:permission="android.permission.BIND_DEVICE_ADMIN"
-            android:exported="true">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin" />
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
-            </intent-filter>
-        </receiver>
-
         <!-- Direct-boot aware, with GraceWipeReceiver: they run a wipe countdown
              before the first unlock after a restart, from device-protected storage. -->
         <receiver
