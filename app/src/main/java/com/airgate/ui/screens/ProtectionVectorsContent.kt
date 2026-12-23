@@ -16,36 +16,35 @@
 
 package com.airgate.ui.screens
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AirplanemodeActive
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.airgate.R
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.policy.ShieldLayerStatus
 import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.policy.ShieldStatusChecker
+import com.airgate.ui.components.HeroIconBadge
+import com.airgate.ui.components.Island
+import com.airgate.ui.components.Pill
+import com.airgate.ui.components.PillTone
 import com.airgate.ui.components.SectionLabel
+import com.airgate.ui.theme.ClearAirType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,7 +61,6 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
     var shieldStatuses by remember { mutableStateOf<List<ShieldLayerStatus>>(emptyList()) }
     // Network breaches are only acted on while protection is enabled.
     val networkMonitored = rememberStoredConfig(repository)?.isEnabled
-    val activeLayers = shieldStatuses.count { it.isOk } + if (networkMonitored == true) 1 else 0
     val shieldScope = rememberCoroutineScope()
 
     // The shield check does several system binder reads; keep it off the main thread.
@@ -83,142 +81,90 @@ fun ProtectionVectorsContent(repository: SecurityStateRepository) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    ProtectionLayers(shieldStatuses, networkMonitored)
+}
+
+/** The tab's content for one reading of the shield layers and of the network monitor. */
+@Composable
+internal fun ProtectionLayers(shieldStatuses: List<ShieldLayerStatus>, networkMonitored: Boolean?) {
+    val scheme = MaterialTheme.colorScheme
+    val activeLayers = shieldStatuses.count { it.isOk } + if (networkMonitored == true) 1 else 0
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(top = 4.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Spacer(modifier = Modifier.height(4.dp))
-
         // Hero Architecture Card
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                SectionLabel("SHIELD ARCHITECTURE")
+        Island(modifier = Modifier.fillMaxWidth()) {
+            val centered = Modifier.align(Alignment.CenterHorizontally)
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Text(
-                    text = "Layered defense against exfiltration",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    text = "Each layer below shows its current state.",
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                ) {
-                    Text(
-                        text = if (shieldStatuses.isEmpty()) {
-                            "Checking…"
-                        } else {
-                            if (activeLayers == 1) "1 Layer Active" else "$activeLayers Layers Active"
-                        },
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+            SectionLabel("SHIELD ARCHITECTURE", centered)
+            HeroIconBadge(ImageVector.vectorResource(R.drawable.ic_shield), centered)
+            Text(
+                text = "Layered defense against exfiltration",
+                style = ClearAirType.titleL,
+                color = scheme.onSurface,
+                textAlign = TextAlign.Center,
+                modifier = centered
+            )
+            Text(
+                text = "Each layer below shows its current state.",
+                style = ClearAirType.body,
+                color = scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = centered
+            )
+            Pill(
+                text = if (shieldStatuses.isEmpty()) {
+                    "Checking…"
+                } else {
+                    if (activeLayers == 1) "1 Layer Active" else "$activeLayers Layers Active"
+                },
+                tone = if (shieldStatuses.isEmpty() || activeLayers == 0) PillTone.Neutral else PillTone.Confirmed,
+                modifier = centered
+            )
         }
 
         // Defense Layers List
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                SectionLabel("DEFENSE LAYERS")
-                Spacer(modifier = Modifier.height(16.dp))
+        Island(modifier = Modifier.fillMaxWidth()) {
+            SectionLabel("DEFENSE LAYERS")
 
-                VectorStatusRow(
-                    icon = Icons.Filled.Wifi,
-                    title = "Network & Connectivity",
-                    explanation = "Monitors real-time network path attempts (Wi-Fi, Mobile Data, VPN, Ethernet) to ensure zero data exfiltration.",
-                    status = resolveNetworkStatus(networkMonitored)
-                )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    modifier = Modifier.padding(vertical = 10.dp)
-                )
-                VectorStatusRow(
-                    icon = Icons.Filled.AirplanemodeActive,
-                    title = "Wireless Transceiver Blockade",
-                    explanation = "Enforces Airplane mode plus Wi-Fi, Bluetooth, Bluetooth-sharing, tethering, mobile-network, and NFC-beam restrictions.",
-                    status = resolveVectorStatus(shieldStatuses, layerIndex = 1)
-                )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    modifier = Modifier.padding(vertical = 10.dp)
-                )
-                VectorStatusRow(
-                    icon = Icons.Filled.Usb,
-                    title = "USB & ADB Prevention",
-                    explanation = "Blocks USB data file transfers and ADB debugging attempts to prevent physical cable extraction.",
-                    status = resolveVectorStatus(shieldStatuses, layerIndex = 2)
-                )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                    modifier = Modifier.padding(vertical = 10.dp)
-                )
-                VectorStatusRow(
-                    icon = Icons.Filled.Shield,
-                    title = "Self-Defense Audit",
-                    explanation = "Verifies Device Owner authority and pins the app's own signature.",
-                    status = resolveVectorStatus(shieldStatuses, layerIndex = 0)
-                )
-            }
+            VectorStatusRow(
+                icon = R.drawable.ic_wifi,
+                title = "Network & Connectivity",
+                explanation = "Monitors real-time network path attempts (Wi-Fi, Mobile Data, VPN, Ethernet) to ensure zero data exfiltration.",
+                status = resolveNetworkStatus(networkMonitored),
+                tone = if (networkMonitored == true) PillTone.Confirmed else PillTone.Neutral
+            )
+            HorizontalDivider(color = scheme.outlineVariant)
+            VectorStatusRow(
+                icon = R.drawable.ic_plane,
+                title = "Wireless Transceiver Blockade",
+                explanation = "Enforces Airplane mode plus Wi-Fi, Bluetooth, Bluetooth-sharing, tethering, mobile-network, and NFC-beam restrictions.",
+                status = resolveVectorStatus(shieldStatuses, layerIndex = 1),
+                tone = vectorTone(shieldStatuses, layerIndex = 1)
+            )
+            HorizontalDivider(color = scheme.outlineVariant)
+            VectorStatusRow(
+                icon = R.drawable.ic_usb,
+                title = "USB & ADB Prevention",
+                explanation = "Blocks USB data file transfers and ADB debugging attempts to prevent physical cable extraction.",
+                status = resolveVectorStatus(shieldStatuses, layerIndex = 2),
+                tone = vectorTone(shieldStatuses, layerIndex = 2)
+            )
+            HorizontalDivider(color = scheme.outlineVariant)
+            VectorStatusRow(
+                icon = R.drawable.ic_shield,
+                title = "Self-Defense Audit",
+                explanation = "Verifies Device Owner authority and pins the app's own signature.",
+                status = resolveVectorStatus(shieldStatuses, layerIndex = 0),
+                tone = vectorTone(shieldStatuses, layerIndex = 0)
+            )
         }
-
-        Spacer(modifier = Modifier.height(20.dp))
     }
 }
 
@@ -236,60 +182,52 @@ internal fun resolveVectorStatus(
     else -> shieldStatuses.getOrNull(layerIndex)?.status ?: "Unknown"
 }
 
+/** The tone Home gives the layer's `isOk`: neutral before the first check, a problem for a missing layer. */
+private fun vectorTone(shieldStatuses: List<ShieldLayerStatus>, layerIndex: Int): PillTone = when {
+    shieldStatuses.isEmpty() -> PillTone.Neutral
+    shieldStatuses.getOrNull(layerIndex)?.isOk == true -> PillTone.Confirmed
+    else -> PillTone.Problem
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VectorStatusRow(
-    icon: ImageVector,
+    @DrawableRes icon: Int,
     title: String,
     explanation: String,
-    status: String
+    status: String,
+    tone: PillTone
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
     ) {
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(scheme.surfaceVariant, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = ImageVector.vectorResource(icon),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                tint = scheme.onSurface,
+                modifier = Modifier.size(24.dp)
             )
         }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = explanation,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.primaryContainer
+        // The pill moves under the text instead of squeezing it until a word breaks.
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = status,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(text = title, style = ClearAirType.rowTitle, color = scheme.onSurface)
+                Text(text = explanation, style = ClearAirType.small, color = scheme.onSurfaceVariant)
+            }
+            Pill(text = status, tone = tone)
         }
     }
 }

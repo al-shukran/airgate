@@ -16,24 +16,39 @@
 
 package com.airgate.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.ui.components.BackNavigationTopAppBar
+import com.airgate.ui.theme.ClearAirType
 
 private enum class GuideTab(val label: String) {
     PROTECTION_VECTORS("Protection Vectors"),
@@ -45,7 +60,6 @@ private enum class GuideTab(val label: String) {
  * single-purpose content composable ([ProtectionVectorsContent], [ViolationGuideContent])
  * so the screen itself stays a thin navigation container.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GuideScreen(
     repository: SecurityStateRepository,
@@ -65,24 +79,50 @@ fun GuideScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            PrimaryTabRow(selectedTabIndex = selectedTab) {
-                GuideTab.entries.forEachIndexed { index, tab ->
-                    Tab(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        text = {
-                            Text(
-                                text = tab.label,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    )
-                }
-            }
+            GuideTabs(selected = selectedTab, onSelect = { selectedTab = it })
             when (GuideTab.entries[selectedTab]) {
                 GuideTab.PROTECTION_VECTORS -> ProtectionVectorsContent(repository)
                 GuideTab.VIOLATIONS -> ViolationGuideContent()
             }
         }
+    }
+}
+
+/** Text tabs over a hairline. A label that does not fit beside the other moves to a new line, uncut. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GuideTabs(selected: Int, onSelect: (Int) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(24.dp)
+        ) {
+            GuideTab.entries.forEachIndexed { index, tab ->
+                val isSelected = selected == index
+                Column(
+                    modifier = Modifier
+                        .width(IntrinsicSize.Max)
+                        .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(index) })
+                ) {
+                    Box(modifier = Modifier.heightIn(min = 46.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = tab.label,
+                            style = ClearAirType.rowTitle,
+                            color = if (isSelected) scheme.onSurface else scheme.onSurfaceVariant
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(if (isSelected) scheme.onSurface else Color.Transparent)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = scheme.outlineVariant)
     }
 }

@@ -19,30 +19,24 @@ package com.airgate.ui.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.airgate.domain.model.SecurityState
+import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.scoreColor
 
-/** Hero threat score card — big, centered, alarm-style meter with wipe progress. */
+/** Hero threat score island: the meter towards the wipe threshold and the security state. */
 @Composable
 fun DashboardThreatScoreCard(
     streak: Int,
@@ -51,89 +45,69 @@ fun DashboardThreatScoreCard(
     isEnabled: Boolean,
     onNavigateToBreaches: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val strokeProgress = (streak.toFloat() / wipeThreshold.toFloat()).coerceIn(0f, 1f)
-    val statusColor = MaterialTheme.colorScheme.scoreColor(
+    val statusColor = scheme.scoreColor(
         score = streak,
         threshold = wipeThreshold,
         wiping = securityState == SecurityState.WIPING
     )
+    // A paused watchdog is not armed; an alarm or countdown still shows.
+    val paused = !isEnabled && securityState == SecurityState.ARMED_COMPLIANT
 
-    ElevatedCard(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 28.dp, horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+    Island(modifier = Modifier.fillMaxWidth()) {
+        val centered = Modifier.align(Alignment.CenterHorizontally)
+
+        SectionLabel("THREAT SCORE", centered)
+
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = centered
+                .size(168.dp)
+                .clickable { onNavigateToBreaches() }
         ) {
-            SectionLabel("THREAT SCORE")
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(168.dp)
-                    .clickable { onNavigateToBreaches() }
-            ) {
-                CircularProgressIndicator(
-                    progress = { 1f },
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                    strokeWidth = 10.dp,
-                    strokeCap = StrokeCap.Round
-                )
-                CircularProgressIndicator(
-                    progress = { strokeProgress },
-                    modifier = Modifier.fillMaxSize(),
-                    color = statusColor,
-                    strokeWidth = 10.dp,
-                    strokeCap = StrokeCap.Round
-                )
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "$streak",
-                        fontSize = 42.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor
-                    )
-                    Text(
-                        text = "of $wipeThreshold points",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = statusColor.copy(alpha = 0.15f),
-                modifier = Modifier.clickable { onNavigateToBreaches() }
-            ) {
-                Text(
-                    // A paused watchdog is not armed; an alarm or countdown still shows.
-                    text = if (!isEnabled && securityState == SecurityState.ARMED_COMPLIANT) "PAUSED"
-                    else securityState.name.replace("_", " "),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = statusColor
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = "Tap the meter to review security activity",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            CircularProgressIndicator(
+                progress = { 1f },
+                modifier = Modifier.fillMaxSize(),
+                color = scheme.outlineVariant,
+                strokeWidth = 10.dp,
+                strokeCap = StrokeCap.Round,
+                trackColor = Color.Transparent
             )
+            CircularProgressIndicator(
+                progress = { strokeProgress },
+                modifier = Modifier.fillMaxSize(),
+                color = statusColor,
+                strokeWidth = 10.dp,
+                strokeCap = StrokeCap.Round,
+                trackColor = Color.Transparent
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(text = "$streak", style = ClearAirType.score, color = statusColor)
+                Text(
+                    text = "of $wipeThreshold points",
+                    style = ClearAirType.small,
+                    color = scheme.onSurfaceVariant
+                )
+            }
         }
+
+        Pill(
+            text = if (paused) "PAUSED" else securityState.name.replace("_", " "),
+            tone = when {
+                paused -> PillTone.Neutral
+                securityState == SecurityState.ARMED_COMPLIANT -> scoreTone(streak, wipeThreshold)
+                else -> PillTone.Problem
+            },
+            modifier = centered.clickable { onNavigateToBreaches() }
+        )
+
+        Text(
+            text = "Tap the meter to review security activity",
+            style = ClearAirType.small,
+            color = scheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = centered
+        )
     }
 }
