@@ -30,6 +30,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -194,6 +195,7 @@ class KeystoreOutageIntegrityTest {
         val first = provision(live)
         engineFor(first).processSelfDefenseBreach("start a countdown")
         assertEquals(SecurityState.COUNTDOWN_WIPE, first.getSecurityState())
+        drainProtectedWrites()
         prefs.edit().remove("security_state").commit()
 
         crypto.down = true
