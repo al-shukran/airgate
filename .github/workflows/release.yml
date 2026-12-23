@@ -28,14 +28,14 @@ jobs:
     environment: release
     permissions:
       contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
 
       - name: Check the tag matches the version and is on master
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           name="$(sed -n 's/^AG_VERSION_NAME=//p' gradle.properties)"
           if [ "v$name" != "$GITHUB_REF_NAME" ]; then
@@ -75,6 +75,8 @@ jobs:
 
       - name: Read the signing certificate of the previous release
         id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 100 \
             --json tagName,createdAt --jq '[.[] | select(.tagName != env.GITHUB_REF_NAME)] | sort_by(.createdAt) | last | .tagName // ""')"
@@ -123,6 +125,7 @@ jobs:
 
       - name: Create a draft release with the APK and checksums
         env:
+          GH_TOKEN: ${{ github.token }}
           CERT: ${{ steps.previous.outputs.cert }}
         run: |
           mkdir "$RUNNER_TEMP/dist"
@@ -147,6 +150,7 @@ jobs:
 
       - name: Verify the uploaded assets, then publish
         env:
+          GH_TOKEN: ${{ github.token }}
           CERT: ${{ steps.previous.outputs.cert }}
         run: |
           mkdir "$RUNNER_TEMP/check"
