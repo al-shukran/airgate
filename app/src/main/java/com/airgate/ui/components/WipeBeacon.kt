@@ -16,6 +16,7 @@
 
 package com.airgate.ui.components
 
+import android.animation.ValueAnimator
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -27,8 +28,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,11 +35,41 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
+import com.airgate.R
 import com.airgate.ui.theme.WipePalette
 
 @Composable
 fun WipeBeacon() {
+    Box(
+        contentAlignment = Alignment.Center,
+        // Room for the resting ring; the pulse draws beyond it.
+        modifier = Modifier.size(120.dp)
+    ) {
+        // With animations removed in system settings there is no pulse at all.
+        if (ValueAnimator.areAnimatorsEnabled()) PulseRing()
+        Box(
+            modifier = Modifier
+                .size(92.dp)
+                .clip(CircleShape)
+                .background(WipePalette.container)
+                .border(2.dp, WipePalette.beacon.copy(alpha = 0.55f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = ImageVector.vectorResource(R.drawable.ic_warn),
+                contentDescription = null,
+                tint = WipePalette.beacon,
+                modifier = Modifier.size(44.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PulseRing() {
     val transition = rememberInfiniteTransition(label = "beaconPulse")
     val ringScale by transition.animateFloat(
         initialValue = 1f,
@@ -62,33 +91,13 @@ fun WipeBeacon() {
     )
 
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.size(180.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(112.dp)
-                .graphicsLayer {
-                    scaleX = ringScale
-                    scaleY = ringScale
-                    alpha = ringAlpha
-                }
-                .border(2.dp, WipePalette.beacon.copy(alpha = 0.5f), CircleShape)
-        )
-        Box(
-            modifier = Modifier
-                .size(92.dp)
-                .clip(CircleShape)
-                .background(WipePalette.container)
-                .border(2.dp, WipePalette.beacon.copy(alpha = 0.55f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Warning,
-                contentDescription = null,
-                tint = WipePalette.beacon,
-                modifier = Modifier.size(42.dp)
-            )
-        }
-    }
+        modifier = Modifier
+            .size(112.dp)
+            .graphicsLayer {
+                scaleX = ringScale
+                scaleY = ringScale
+                alpha = ringAlpha
+            }
+            .border(2.dp, WipePalette.beacon.copy(alpha = 0.5f), CircleShape)
+    )
 }
