@@ -94,6 +94,9 @@ internal class EnforcementStateStore(
          */
         private val unstored = java.util.WeakHashMap<SharedPreferences, MutableMap<String, String>>()
 
+        /** See [wipeWaiting]; by preferences file. */
+        private val waitingWipes = java.util.WeakHashMap<SharedPreferences, Boolean>()
+
         /**
          * The wipe deadline last read or stored, by preferences file: tells a running
          * countdown from none while the stored one cannot be read. Guarded by [deadlineLock].
@@ -237,6 +240,17 @@ internal class EnforcementStateStore(
             return stored
         }
     }
+
+    /**
+     * True while a breach reached the Threat Limit but its wipe could not be decided;
+     * the next audit check decides it. Held in this process only. Read and set
+     * under [SecurityStateRepository.wipeTransitionLock].
+     */
+    var wipeWaiting: Boolean
+        get() = synchronized(waitingWipes) { prefs in waitingWipes }
+        set(waiting) = synchronized(waitingWipes) {
+            if (waiting) waitingWipes[prefs] = true else waitingWipes.remove(prefs)
+        }
 
     fun getStreak(): Int = synchronized(streakLock) {
         val raw = store.readRawPref(KEY_STREAK)

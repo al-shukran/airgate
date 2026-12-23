@@ -478,6 +478,13 @@ class SecurityStateRepository(
         return minOf(remaining, lockedBootCountdown?.remainingOf(deadline) ?: remaining)
     }
 
+    /**
+     * True while a breach reached the Threat Limit but its wipe could not be
+     * decided yet. A stored pause and a PIN disarm clear it. Used under
+     * [wipeTransitionLock].
+     */
+    var wipeWaiting: Boolean by enforcementStateStore::wipeWaiting
+
     fun getStreak(): Int = enforcementStateStore.getStreak()
 
     fun setStreak(streak: Int) = enforcementStateStore.setStreak(streak)
@@ -656,7 +663,11 @@ class SecurityStateRepository(
             enablingNow && !exactAlarmAllowedProvider() -> config.copy(isEnabled = false)
             else -> config
         }
-        if (configStore.saveConfig(effective)) return effective
+        // Under the wipe lock, so no wipe is decided or left waiting while the pause is stored.
+        val saved = synchronized(wipeTransitionLock) {
+            configStore.saveConfig(effective).also { if (it && !effective.isEnabled) wipeWaiting = false }
+        }
+        if (saved) return effective
         // A failed commit leaves the refused values in memory, where every reader
         // of this process finds them: the stored config is put back.
         configStore.saveConfig(stored)

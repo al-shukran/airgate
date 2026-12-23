@@ -197,6 +197,67 @@ class RefusedProtectedWritesTest {
         assertEquals(0L, after.getPinLockoutUntil())
     }
 
+    // --- A wipe that waits for its decision ---
+
+    private fun pause(repository: SecurityStateRepository) =
+        assertFalse(repository.saveConfig(repository.getConfig().copy(isEnabled = false), armedPinVerified = true).isEnabled)
+
+    @Test
+    fun aPauseAndArmingWithinOneAuditCheck_dropsTheWaitingWipe() {
+        val watchdog = breachWithAnUnreadableState()
+        pause(open())
+        assertTrue(open().saveConfig(live.copy(graceWindowSeconds = 0), armedPinVerified = true).isEnabled)
+        run(60, watchdog)
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aPause_dropsTheWaitingWipe() {
+        val watchdog = breachWithAnUnreadableState()
+        pause(open())
+        run(60, watchdog)
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aRefusedPause_keepsTheWaitingWipe() {
+        val watchdog = breachWithAnUnreadableState()
+        prefs.failCommits = true
+        open().saveConfig(live.copy(graceWindowSeconds = 0, isEnabled = false), armedPinVerified = true)
+        prefs.failCommits = false
+        run(10, watchdog)
+        assertEquals(1, wipes.size)
+    }
+
+    @Test
+    fun aPinDisarm_dropsTheWaitingWipe() {
+        val watchdog = breachWithAnUnreadableState()
+        assertTrue(engine(open()).cancelPendingWipe())
+        run(60, watchdog)
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aDisarmDuringABreach_endsTheCountdownThatBreachStarts() {
+        val watchdog = provision()
+        val screen = engine(open())
+        var disarm: Thread? = null
+        // The owner disarms while the breach stores its threat point.
+        crypto.onEncrypt = { key ->
+            if (key == "streak" && disarm == null) {
+                disarm = Thread { screen.cancelPendingWipe() }.also { it.start() }
+                disarm!!.join(1_000)
+            }
+        }
+        breach(watchdog)
+        disarm!!.join(10_000)
+        crypto.onEncrypt = {}
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, open().getSecurityState())
+        run(120, watchdog)
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
     // --- Countdowns ---
 
     private fun outageCountdownWipes(markersOnly: Boolean, outageSeconds: Int) {
