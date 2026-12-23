@@ -437,6 +437,9 @@ class SecurityStateRepository(
     /** Like [getWipeDeadline], but null when it cannot be read now. */
     fun readWipeDeadline(): Long? = enforcementStateStore.readWipeDeadline()
 
+    /** The deadline last read or stored in this process (0: none known), for when [readWipeDeadline] cannot read it. */
+    fun lastWipeDeadline(): Long = enforcementStateStore.lastWipeDeadline()
+
     /** Stores [deadline] (0: none); true when it is stored. */
     fun setWipeDeadline(deadline: Long): Boolean {
         if (deadline > 0L) clock.persistNow()
@@ -511,6 +514,13 @@ class SecurityStateRepository(
         return minOf(remaining, lockedBootCountdown?.remainingOf(deadline) ?: remaining)
     }
 
+    /**
+     * The breach at the Threat Limit whose point could not be stored, or whose wipe
+     * could not be decided, yet. A stored pause, a PIN disarm and a cleared threat
+     * score drop it. Used under [wipeTransitionLock].
+     */
+    var waitingBreach: ViolationType? by enforcementStateStore::waitingBreach
+
     fun getStreak(): Int = enforcementStateStore.getStreak()
 
     fun setStreak(streak: Int) = enforcementStateStore.setStreak(streak)
@@ -527,6 +537,7 @@ class SecurityStateRepository(
         // the write that would then overwrite it.
         synchronized(wipeTransitionLock) {
             enforcementStateStore.setStreak(0)
+            waitingBreach = null
             // A state that cannot be read now may be a countdown: it is kept.
             val wipeDecided = isWipeRetryPending() ||
                 readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } != false
@@ -668,6 +679,9 @@ class SecurityStateRepository(
      * While the Keystore fails, so the PIN could not be checked or the stored
      * config could not be read, nothing is saved: the stored config stays.
      *
+     * The same holds when the store refuses the write: a pause that was not
+     * stored is not returned as one.
+     *
      * Returns the effective config (which may differ from the requested one).
      */
     fun saveConfig(config: AppConfig, armedPinVerified: Boolean = false): AppConfig {
@@ -686,8 +700,18 @@ class SecurityStateRepository(
             enablingNow && !exactAlarmAllowedProvider() -> config.copy(isEnabled = false)
             else -> config
         }
-        configStore.saveConfig(effective)
-        return effective
+        // Under the wipe lock, so no wipe is decided or left waiting while the pause
+        // is stored, and no decision reads a refused one.
+        synchronized(wipeTransitionLock) {
+            if (configStore.saveConfig(effective)) {
+                if (!effective.isEnabled) waitingBreach = null
+                return effective
+            }
+            // A failed commit leaves the refused values in memory, where every reader
+            // of this process finds them: the stored config is put back.
+            configStore.saveConfig(stored)
+        }
+        return readConfig() ?: stored
     }
 
     // --- Violation-type breach scoring ---

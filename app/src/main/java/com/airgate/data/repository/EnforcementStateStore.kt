@@ -21,6 +21,7 @@ import androidx.core.content.edit
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,6 +94,15 @@ internal class EnforcementStateStore(
          * stored yet. Guarded by itself, never held across keystore work.
          */
         private val unstored = java.util.WeakHashMap<SharedPreferences, MutableMap<String, String>>()
+
+        /** See [waitingBreach]; by preferences file. */
+        private val waitingBreaches = java.util.WeakHashMap<SharedPreferences, ViolationType>()
+
+        /**
+         * The wipe deadline last read or stored, by preferences file: tells a running
+         * countdown from none while the stored one cannot be read. Guarded by [deadlineLock].
+         */
+        private val lastDeadline = java.util.WeakHashMap<SharedPreferences, Long>()
 
         /**
          * Process-wide observable mirror of the persisted security state. The
@@ -232,6 +242,17 @@ internal class EnforcementStateStore(
         }
     }
 
+    /**
+     * The breach that reached the Threat Limit while its point could not be stored or
+     * its wipe could not be decided; the next audit check decides it. Held in this
+     * process only. Read and set under [SecurityStateRepository.wipeTransitionLock].
+     */
+    var waitingBreach: ViolationType?
+        get() = synchronized(waitingBreaches) { waitingBreaches[prefs] }
+        set(type) = synchronized(waitingBreaches) {
+            if (type != null) waitingBreaches[prefs] = type else waitingBreaches.remove(prefs)
+        }
+
     fun getStreak(): Int = synchronized(streakLock) {
         val raw = store.readRawPref(KEY_STREAK)
         val cached = streakCache
@@ -306,6 +327,14 @@ internal class EnforcementStateStore(
      * a deadline.
      */
     fun readWipeDeadline(): Long? = synchronized(deadlineLock) {
+        readStoredWipeDeadline()?.also { lastDeadline[prefs] = it }
+    }
+
+    /** The deadline this process last read or stored, or 0 when it knows none. */
+    fun lastWipeDeadline(): Long = synchronized(deadlineLock) { lastDeadline[prefs] ?: 0L }
+
+    /** See [readWipeDeadline]; the caller holds [deadlineLock]. */
+    private fun readStoredWipeDeadline(): Long? = synchronized(deadlineLock) {
         unstored(KEY_WIPE_DEADLINE)?.let { return@synchronized it.toLong() }
         val read = store.wipeDeadline()
         val outside = read.getOrNull()
@@ -362,6 +391,7 @@ internal class EnforcementStateStore(
             return@synchronized false
         }
         if (put(entry)) {
+            lastDeadline[prefs] = deadline
             prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
             return@synchronized true
         }
@@ -371,15 +401,19 @@ internal class EnforcementStateStore(
 
     /**
      * True while a wipe the platform refused is waiting to run again. Protected,
-     * so deleting the marker from the preferences file reads as tampering.
+     * so deleting the marker from the preferences file reads as tampering. A
+     * marker the manifest does not list was removed by this store: it is not pending.
      */
-    fun isWipeRetryPending(): Boolean =
+    fun isWipeRetryPending(): Boolean {
+        unstored(KEY_WIPE_RETRY_PENDING)?.let { return it.toBoolean() }
+        if (!store.wasWritten(KEY_WIPE_RETRY_PENDING)) return false
         // Written but deleted or unreadable (tamper is latched) reads as pending:
         // a refused wipe is never dropped by damaging its marker.
-        (unstored(KEY_WIPE_RETRY_PENDING) ?: store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING))?.toBooleanStrictOrNull()
+        return store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING)?.toBooleanStrictOrNull()
             // Only on a manifest that lists it: an unreadable manifest must not
             // start a wipe that was never decided.
             ?: store.isRecorded(KEY_WIPE_RETRY_PENDING)
+    }
 
     fun setWipeRetryPending(pending: Boolean) = synchronized(securityStateLock) {
         if (pending) {
@@ -387,7 +421,7 @@ internal class EnforcementStateStore(
             return@synchronized
         }
         forgetUnstored(listOf(KEY_WIPE_RETRY_PENDING))
-        if (store.wasWritten(KEY_WIPE_RETRY_PENDING)) store.removeProtected(KEY_WIPE_RETRY_PENDING)
+        store.removeProtected(KEY_WIPE_RETRY_PENDING)
     }
 
     // --- Mode decided for a running countdown ---
