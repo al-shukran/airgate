@@ -177,10 +177,13 @@ class PostureAudit(
     }
 
     private fun processPendingStateTamper(): Boolean {
-        if (!repository.consumeStateTamperFlag()) return false
+        // The latch ends with the process; the mark of a PIN does not.
+        val pinUnanswered = repository.isPinUnanswered()
+        if (!repository.consumeStateTamperFlag() && !pinUnanswered) return false
         threatEngine.processStateTamperBreach(
             reason = "Protected state failed to decrypt (tamper)"
         )
+        if (pinUnanswered) repository.answerUnansweredPin()
         return true
     }
 
@@ -198,7 +201,10 @@ class PostureAudit(
      * did not answer is not a lost PIN: [processKeystoreOutage] counts it.
      */
     private fun checkPinCredentialTamper(): Boolean {
-        if (repository.readPin() !is StoredPin.Lost) return false
+        if (repository.readPin() !is StoredPin.Lost) {
+            repository.endPinLoss()
+            return false
+        }
         // First, so a read on another thread latches nothing after the flag is consumed.
         repository.answerPinLoss()
         repository.consumeStateTamperFlag()
