@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -35,9 +33,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.airgate.R
+import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
 
 @Composable
@@ -50,18 +50,18 @@ fun WipeActionsPanel() {
     )
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
         color = WipePalette.container.copy(alpha = 0.6f),
         border = BorderStroke(1.dp, WipePalette.panelBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             SectionLabel(
                 text = "SIMULATED DESTRUCTIVE ACTIONS",
                 color = WipePalette.detailText
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             actions.forEachIndexed { index, action ->
                 WipeActionRow(text = action)
@@ -83,7 +83,7 @@ private fun WipeActionRow(text: String) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = Icons.Filled.CheckCircle,
+            imageVector = ImageVector.vectorResource(R.drawable.ic_check),
             contentDescription = null,
             tint = WipePalette.beacon,
             modifier = Modifier.size(18.dp)
@@ -92,8 +92,7 @@ private fun WipeActionRow(text: String) {
         Text(
             text = text,
             modifier = Modifier.weight(1f),
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
+            style = ClearAirType.small,
             color = WipePalette.terminalText
         )
     }

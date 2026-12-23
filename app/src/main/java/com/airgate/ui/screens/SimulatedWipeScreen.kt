@@ -16,32 +16,31 @@
 
 package com.airgate.ui.screens
 
+import android.app.Activity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.ui.components.PinVerifyDialog
+import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.ThreatScoreMeter
 import com.airgate.ui.components.WipeActionsPanel
 import com.airgate.ui.components.WipeBeacon
 import com.airgate.ui.components.WipeStatusStrip
 import com.airgate.ui.components.rememberStoredConfig
+import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
 
 @Composable
@@ -58,6 +57,8 @@ fun SimulatedWipeScreen(
     val threshold = config.wipeThreshold.coerceAtLeast(1)
     val progress = (streak.toFloat() / threshold.toFloat()).coerceIn(0f, 1f)
 
+    LightSystemBarIcons()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -72,26 +73,25 @@ fun SimulatedWipeScreen(
                 .fillMaxSize()
                 .systemBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             WipeStatusStrip(dryRun = dryRun)
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             WipeBeacon()
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Text(
                 text = if (dryRun) "SIMULATED WIPE" else "FACTORY RESET PENDING",
+                style = ClearAirType.display,
                 color = WipePalette.headline,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Text(
                 text = if (dryRun) {
@@ -99,91 +99,65 @@ fun SimulatedWipeScreen(
                 } else {
                     "Breach threat threshold reached. A non-recoverable zero-fill factory reset will begin immediately."
                 },
+                style = ClearAirType.body,
                 color = WipePalette.bodyText,
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             ThreatScoreMeter(streak = streak, threshold = threshold, progress = progress)
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             WipeActionsPanel()
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
+            // Amber in a dry run; the light badge with deep red text for a live wipe.
+            val accent = if (dryRun) WipePalette.beacon else WipePalette.badgeText
             Surface(
-                shape = RoundedCornerShape(50),
-                color = if (dryRun) {
-                    WipePalette.beacon.copy(alpha = 0.14f)
-                } else {
-                    MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
-                },
+                shape = CircleShape,
+                color = if (dryRun) WipePalette.beacon.copy(alpha = 0.14f) else WipePalette.badgeSurface,
                 border = BorderStroke(
                     1.dp,
-                    if (dryRun) {
-                        WipePalette.beacon.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                    }
-                )
+                    if (dryRun) WipePalette.beacon.copy(alpha = 0.45f) else WipePalette.detailText
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
                             .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (dryRun) WipePalette.beacon
-                                else MaterialTheme.colorScheme.error
-                            )
+                            .background(accent, CircleShape)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = if (dryRun) "SIMULATION — NO DATA WILL BE DESTROYED"
                         else "LIVE WIPE — THIS DEVICE WILL BE FACTORY-RESET",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.4.sp,
-                        color = if (dryRun) WipePalette.beacon
-                        else MaterialTheme.colorScheme.error
+                        style = ClearAirType.label,
+                        color = accent,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            Button(
+            PrimaryActionButton(
+                text = "Reset Threat Score",
                 onClick = { showPinDialog = true },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp),
-                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = WipePalette.actionSurface,
                     contentColor = WipePalette.actionText
                 )
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.RestartAlt,
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Reset Threat Score",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
+            )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Text(
                 text = if (dryRun) {
@@ -191,9 +165,9 @@ fun SimulatedWipeScreen(
                 } else {
                     "This device will be wiped. Recovery is not possible in live mode."
                 },
-                color = WipePalette.detailText.copy(alpha = 0.75f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
+                style = ClearAirType.small,
+                color = WipePalette.detailText,
+                textAlign = TextAlign.Center
             )
 
             if (showPinDialog) {
@@ -213,6 +187,23 @@ fun SimulatedWipeScreen(
                     }
                 )
             }
+        }
+    }
+}
+
+/** The crimson backdrop needs light system bar icons in both themes; the theme's own return after it. */
+@Composable
+private fun LightSystemBarIcons() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val bars = (view.context as? Activity)?.let { WindowCompat.getInsetsController(it.window, view) }
+        val statusWasLight = bars?.isAppearanceLightStatusBars == true
+        val navigationWasLight = bars?.isAppearanceLightNavigationBars == true
+        bars?.isAppearanceLightStatusBars = false
+        bars?.isAppearanceLightNavigationBars = false
+        onDispose {
+            bars?.isAppearanceLightStatusBars = statusWasLight
+            bars?.isAppearanceLightNavigationBars = navigationWasLight
         }
     }
 }
