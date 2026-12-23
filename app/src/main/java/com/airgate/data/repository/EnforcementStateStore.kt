@@ -371,15 +371,19 @@ internal class EnforcementStateStore(
 
     /**
      * True while a wipe the platform refused is waiting to run again. Protected,
-     * so deleting the marker from the preferences file reads as tampering.
+     * so deleting the marker from the preferences file reads as tampering. A
+     * marker the manifest does not list was removed by this store: it is not pending.
      */
-    fun isWipeRetryPending(): Boolean =
+    fun isWipeRetryPending(): Boolean {
+        unstored(KEY_WIPE_RETRY_PENDING)?.let { return it.toBoolean() }
+        if (!store.wasWritten(KEY_WIPE_RETRY_PENDING)) return false
         // Written but deleted or unreadable (tamper is latched) reads as pending:
         // a refused wipe is never dropped by damaging its marker.
-        (unstored(KEY_WIPE_RETRY_PENDING) ?: store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING))?.toBooleanStrictOrNull()
+        return store.readProtectedValueOrNull(KEY_WIPE_RETRY_PENDING)?.toBooleanStrictOrNull()
             // Only on a manifest that lists it: an unreadable manifest must not
             // start a wipe that was never decided.
             ?: store.isRecorded(KEY_WIPE_RETRY_PENDING)
+    }
 
     fun setWipeRetryPending(pending: Boolean) = synchronized(securityStateLock) {
         if (pending) {
@@ -387,7 +391,7 @@ internal class EnforcementStateStore(
             return@synchronized
         }
         forgetUnstored(listOf(KEY_WIPE_RETRY_PENDING))
-        if (store.wasWritten(KEY_WIPE_RETRY_PENDING)) store.removeProtected(KEY_WIPE_RETRY_PENDING)
+        store.removeProtected(KEY_WIPE_RETRY_PENDING)
     }
 
     // --- Mode decided for a running countdown ---

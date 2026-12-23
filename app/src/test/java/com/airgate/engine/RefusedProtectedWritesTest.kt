@@ -312,6 +312,39 @@ class RefusedProtectedWritesTest {
         assertEquals(0L, open().getWipeDeadline())
     }
 
+    // --- The marker of a refused wipe ---
+
+    @Test
+    fun aRemovedRetryMarkerInTheFile_startsNoWipe_andADisarmIsAccepted() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0))
+        watchdog.setWipeRetryPending(true)
+        val marker = prefs.getString("wipe_retry_pending", null)!!
+        assertTrue(engine(watchdog).cancelPendingWipe())
+        assertFalse(prefs.contains("wipe_retry_pending"))
+
+        prefs.edit().putString("wipe_retry_pending", marker).commit()
+        assertFalse(watchdog.isWipeRetryPending())
+        run(30, watchdog)
+        assertEquals(emptyList<Long>(), wipes)
+        assertTrue(engine(watchdog).cancelPendingWipe())
+        assertFalse("the disarm removes it from the file", prefs.contains("wipe_retry_pending"))
+    }
+
+    @Test
+    fun aRefusedWipe_isStillTriedAgain() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0))
+        watchdog.setWipeRetryPending(true)
+        run(10, watchdog)
+        assertEquals(listOf(10L), wipes)
+    }
+
+    @Test
+    fun aDeletedRetryMarker_stillCountsAsPending() {
+        provision().setWipeRetryPending(true)
+        prefs.edit().remove("wipe_retry_pending").commit()
+        assertTrue(open().isWipeRetryPending())
+    }
+
     // --- Threat points ---
 
     @Test
