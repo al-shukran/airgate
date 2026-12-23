@@ -118,6 +118,26 @@ class AlarmActivityPinDialogTest {
         }
     }
 
+    /**
+     * A countdown whose launch never reached the open alarm, or that a queued disarm hid for a
+     * moment while the alarm was recreated: the stored state still says a wipe is pending.
+     */
+    @Test
+    fun countdownStartingUnderAPlainAlarm_isShownAsACountdown() {
+        setState(SecurityState.ALARM_ACTIVE)
+
+        launch(isCountdown = false).use {
+            composeRule.onNodeWithText("Security Breach").assertIsDisplayed()
+
+            setState(SecurityState.COUNTDOWN_WIPE)
+
+            composeRule.onNodeWithText("Wipe Imminent").assertIsDisplayed()
+            composeRule.onNodeWithText("Disarm & Dismiss Alarm").assertDoesNotExist()
+            composeRule.onNodeWithText("Disarm & Cancel Wipe").performClick()
+            composeRule.onNodeWithText("Cancel Pending Wipe").assertIsDisplayed()
+        }
+    }
+
     /** A later plain alarm must not hide a running countdown. */
     @Test
     fun plainAlarmArrivingOnACountdown_staysACountdown() {
@@ -288,7 +308,7 @@ class AlarmActivityPinDialogTest {
         setState(SecurityState.ALARM_ACTIVE)
         repository().setPendingAlarm(pendingAlarm())
 
-        assertStaysAndSaysNotSaved()
+        assertStaysAndSaysNotSaved(NOT_DISMISSED_MESSAGE)
     }
 
     /** An alarm that adds no point leaves the state armed: only the pending alarm shows it stands. */
@@ -297,14 +317,14 @@ class AlarmActivityPinDialogTest {
         setState(SecurityState.ARMED_COMPLIANT)
         repository().setPendingAlarm(pendingAlarm())
 
-        assertStaysAndSaysNotSaved()
+        assertStaysAndSaysNotSaved(NOT_DISMISSED_MESSAGE)
     }
 
     @Test
     fun aRecreatedAlarmStaysWhenTheKeystoreFailsAtRecreation() {
         setState(SecurityState.COUNTDOWN_WIPE)
 
-        withKeystoreDown { assertStaysAndSaysNotSaved() }
+        withKeystoreDown { assertStaysAndSaysNotSaved(ThreatEngine.CANCEL_NOT_SAVED_MESSAGE) }
     }
 
     /** A pending alarm the Keystore cannot read reads as none, beside a cached armed state. */
@@ -386,14 +406,14 @@ class AlarmActivityPinDialogTest {
             .create(Bundle().apply { putBoolean("disarm_verified", true) })
 
     /** The recreated alarm stays, before and after the queued writes land, and reports the disarm. */
-    private fun assertStaysAndSaysNotSaved() {
+    private fun assertStaysAndSaysNotSaved(message: String) {
         val controller = recreatedAfterVerifiedDisarm()
         try {
             assertFalse(controller.get().isFinishing)
             landQueuedWrites()
 
             assertFalse(controller.get().isFinishing)
-            assertEquals(ThreatEngine.CANCEL_NOT_SAVED_MESSAGE, ShadowToast.getTextOfLatestToast())
+            assertEquals(message, ShadowToast.getTextOfLatestToast())
             val saved = Bundle()
             controller.saveInstanceState(saved)
             assertFalse(saved.getBoolean("disarm_verified", true))
@@ -446,6 +466,7 @@ class AlarmActivityPinDialogTest {
     }
 
     private companion object {
+        const val NOT_DISMISSED_MESSAGE = "The alarm was not dismissed. Enter your Armed PIN again."
         const val PIN = "246810"
     }
 }

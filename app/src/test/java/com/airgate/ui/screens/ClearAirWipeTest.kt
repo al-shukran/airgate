@@ -168,6 +168,29 @@ class ClearAirWipeTest {
         composeRule.onNodeWithText("SIMULATED DESTRUCTIVE ACTIONS").assertExists()
     }
 
+    /** A factory reset formats the data partition; it does not overwrite it with zeroes. */
+    @Test
+    fun theWipeScreen_promisesNoOverwrite() {
+        composeRule.setContent { AirgateTheme { WipeScreen(live = true) } }
+
+        composeRule.onNodeWithText("Factory reset that erases all data in internal storage").assertExists()
+        listOf("zero", "overwrite").forEach {
+            composeRule.onAllNodes(hasText(it, substring = true, ignoreCase = true)).assertCountEquals(0)
+        }
+    }
+
+    /** FRP data is erased only when the owner included it. */
+    @Test
+    fun theFrpRow_isShownOnlyWhenFrpDataIsIncluded() {
+        var included by mutableStateOf(false)
+        composeRule.setContent { AirgateTheme { key(included) { WipeScreen(live = true, includeFrp = included) } } }
+
+        composeRule.onNodeWithText("Factory Reset Protection (FRP) data clear").assertDoesNotExist()
+
+        included = true
+        composeRule.onNodeWithText("Factory Reset Protection (FRP) data clear").assertExists()
+    }
+
     @Test
     fun beacon_pulses() = assertNotEquals(Color.Black, pixelOnThePulseRing(animatorScale = 1f))
 
@@ -191,9 +214,8 @@ class ClearAirWipeTest {
         composeRule.setContent { AirgateTheme { WipeScreen(live = true) } }
 
         listOf(
-            "Full storage partition format & zero-fill overwrite",
+            "Factory reset that erases all data in internal storage",
             "Dhizuku device admin policy enforcement",
-            "Factory Reset Protection (FRP) data clear",
             "User Profile & Master encryption keys purged"
         ).forEach { row ->
             assertEquals(row, WipePalette.headline, drawnPixels(row).maxBy { it.luminance() })
@@ -276,11 +298,11 @@ class ClearAirWipeTest {
         composeRule.activity.window.let { WindowCompat.getInsetsController(it, it.decorView) }
 
     @androidx.compose.runtime.Composable
-    private fun WipeScreen(live: Boolean) {
+    private fun WipeScreen(live: Boolean, includeFrp: Boolean = false) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repository = androidx.compose.runtime.remember {
             SecurityStateRepository(context.getSharedPreferences("clear_air_wipe_test", Context.MODE_PRIVATE))
-                .apply { saveConfig(AppConfig(dryRunMode = !live)) }
+                .apply { saveConfig(AppConfig(dryRunMode = !live, includeFRPData = includeFrp)) }
         }
         SimulatedWipeScreen(repository = repository, onResetStreakRequested = {})
     }

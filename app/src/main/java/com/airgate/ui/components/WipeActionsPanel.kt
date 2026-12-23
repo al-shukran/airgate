@@ -40,12 +40,13 @@ import com.airgate.R
 import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
 
+/** What the wipe does, and no more: a factory reset formats the data partition; FRP data is opt-in. */
 @Composable
-fun WipeActionsPanel(dryRun: Boolean) {
-    val actions = listOf(
-        "Full storage partition format & zero-fill overwrite",
+fun WipeActionsPanel(dryRun: Boolean, includeFrpData: Boolean) {
+    val actions = listOfNotNull(
+        "Factory reset that erases all data in internal storage",
         "Dhizuku device admin policy enforcement",
-        "Factory Reset Protection (FRP) data clear",
+        "Factory Reset Protection (FRP) data clear".takeIf { includeFrpData },
         "User Profile & Master encryption keys purged"
     )
 

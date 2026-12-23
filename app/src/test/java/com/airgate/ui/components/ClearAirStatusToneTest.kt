@@ -197,7 +197,7 @@ class ClearAirStatusToneTest {
                 BreachDetailsScreen(repository = repository, onBack = {}, onNavigateToViolationGuide = {})
             }
         }
-        assertPill("All Clear", PillTone.Problem)
+        assertPill("Alarm Pending", PillTone.Problem)
 
         composeRule.runOnIdle {
             owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -207,6 +207,24 @@ class ClearAirStatusToneTest {
         composeRule.waitForIdle()
 
         assertPill("All Clear", PillTone.Confirmed)
+    }
+
+    /** Armed, at risk or paused: while an alarm is pending no word says that all is clear. */
+    @Test
+    fun activityWords_sayThatAnAlarmIsPendingInEveryMode() {
+        start()
+        val pending = "An alarm is pending. Clear it on Home with your Armed PIN."
+
+        listOf(
+            Triple(0, true, pending),
+            Triple(THRESHOLD - 1, true, pending),
+            Triple(0, false, "$pending Protection is paused.")
+        ).forEach { (streak, enabled, sentence) ->
+            draw { Hero(streak = streak, enabled = enabled, alarmPending = true) }
+            assertPill("Alarm Pending", PillTone.Problem)
+            composeRule.onNodeWithText(sentence).assertExists()
+            listOf("All Clear", "At Risk", "Paused").forEach { composeRule.onNodeWithText(it).assertDoesNotExist() }
+        }
     }
 
     /** Dry-Run is drawn as confirmed, live mode as a problem. */
@@ -254,13 +272,14 @@ class ClearAirStatusToneTest {
     )
 
     @Composable
-    private fun Hero(streak: Int, enabled: Boolean) = ThreatScoreHeroCard(
+    private fun Hero(streak: Int, enabled: Boolean, alarmPending: Boolean = false) = ThreatScoreHeroCard(
         streak = streak,
         wipeThreshold = THRESHOLD,
         isViolated = streak > 0,
         isEnabled = enabled,
         statusColor = MaterialTheme.colorScheme.scoreColor(streak, THRESHOLD),
-        progressFraction = streak.toFloat() / THRESHOLD
+        progressFraction = streak.toFloat() / THRESHOLD,
+        alarmPending = alarmPending
     )
 
     private fun layers(vararg words: Pair<String, Boolean>) =

@@ -99,7 +99,7 @@ fun SimulatedWipeScreen(
                 text = if (dryRun) {
                     "Breach threat threshold reached. This simulation demonstrates the airgap wipe without destroying any data."
                 } else {
-                    "Breach threat threshold reached. A non-recoverable zero-fill factory reset will begin immediately."
+                    "Breach threat threshold reached. A non-recoverable factory reset will begin immediately."
                 },
                 style = ClearAirType.body,
                 color = WipePalette.bodyText,
@@ -112,7 +112,7 @@ fun SimulatedWipeScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            WipeActionsPanel(dryRun = dryRun)
+            WipeActionsPanel(dryRun = dryRun, includeFrpData = config.includeFRPData)
 
             Spacer(modifier = Modifier.height(16.dp))
 

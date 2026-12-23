@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -52,6 +55,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -230,6 +234,47 @@ class ClearAirDialogTest {
         assertTrue(ink(region.captureToImage(), viewport - 4, viewport) > 0.9f)
     }
 
+    /** Every dialog title of the app, on the narrowest screen at the largest font. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun noDialogTitleEndsALineInsideAWordAt200Percent() {
+        RuntimeEnvironment.setFontScale(2f)
+
+        val cut = titleLayouts().mapNotNull { (title, layout) ->
+            (0 until layout.lineCount - 1)
+                .map { layout.getLineEnd(it) }
+                .firstOrNull { !title[it - 1].isWhitespace() && title[it - 1] != '-' && !title[it].isWhitespace() }
+                ?.let { title.substring(0, it) + "|" + title.substring(it) }
+        }
+
+        assertEquals(emptyList<String>(), cut)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun everyDialogTitleKeepsItsSizeAtTheDefaultFont() {
+        titleLayouts().forEach { (title, layout) ->
+            // The layout names the style the title was given, not the size it chose, so the
+            // lines are compared with the same title measured in that style.
+            val input = layout.layoutInput
+            val unshrunk = TextMeasurer(input.fontFamilyResolver, input.density, input.layoutDirection)
+                .measure(input.text, input.style, constraints = input.constraints)
+            assertEquals(title, unshrunk.lineWidths(), layout.lineWidths())
+        }
+    }
+
+    private fun TextLayoutResult.lineWidths() = (0 until lineCount).map { getLineRight(it) - getLineLeft(it) }
+
+    private fun titleLayouts(): List<Pair<String, TextLayoutResult>> {
+        var title by mutableStateOf(DIALOG_TITLES.first())
+        show { ClearAirDialog(title = title, body = "Body.", confirmLabel = "OK", onConfirm = {}, onDismiss = {}) }
+        return DIALOG_TITLES.map { next ->
+            composeRule.runOnIdle { title = next }
+            composeRule.waitForIdle()
+            next to layoutOf(next)
+        }
+    }
+
     @Test
     fun theDangerDialogHasARoseCapsule() {
         show {
@@ -342,6 +387,23 @@ class ClearAirDialogTest {
     }
 
     private companion object {
+        val DIALOG_TITLES = listOf(
+            "Acknowledge Security Alarm",
+            "Allow Debugging",
+            "Armed PIN Required",
+            "Bluetooth Detection Required",
+            "Cancel Pending Wipe",
+            "Clear Threat Streak",
+            "Current PIN",
+            "Disarm & Dismiss Alarm",
+            "Exact Alarms Required",
+            "Notifications Required",
+            "Pause Protection",
+            "Reset Threat Score",
+            "Reset to Default Settings?",
+            "Turn OFF Dry-Run Mode?",
+            "Weaken Protection"
+        )
         const val DRY_RUN_BODY = "With dry-run OFF, the app will perform a REAL factory reset (or user removal) " +
             "the moment the threat threshold is reached. A wipe is unrecoverable — there is no undo. " +
             "Are you sure you want to go live?"
