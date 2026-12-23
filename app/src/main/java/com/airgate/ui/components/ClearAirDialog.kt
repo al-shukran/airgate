@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -69,7 +70,6 @@ fun ClearAirDialog(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    onDismissRequest: () -> Unit = onDismiss,
     danger: Boolean = false,
     confirmEnabled: Boolean = true,
     dismissEnabled: Boolean = true,
@@ -82,11 +82,12 @@ fun ClearAirDialog(
     var bodyHeight by remember { mutableIntStateOf(0) }
 
     AlertDialog(
-        onDismissRequest = onDismissRequest,
+        // Back and a tap beside the panel cancel, so they wait while Cancel does.
+        onDismissRequest = { if (dismissEnabled) onDismiss() },
         // The dialog keeps itself clear of the system bars and the keyboard. Left to
         // the window, the keyboard covers the actions of a tall dialog.
-        properties = DialogProperties(decorFitsSystemWindows = false),
-        modifier = Modifier.safeDrawingPadding().border(1.dp, scheme.outlineVariant, shape),
+        properties = DialogProperties(decorFitsSystemWindows = false, usePlatformDefaultWidth = false),
+        modifier = Modifier.safeDrawingPadding().dialogWidth().border(1.dp, scheme.outlineVariant, shape),
         shape = shape,
         containerColor = container,
         tonalElevation = 0.dp,
@@ -125,6 +126,16 @@ fun ClearAirDialog(
             }
         }
     )
+}
+
+/**
+ * 24 dp from each side of the screen, up to Material's 560 dp. The panel itself takes
+ * the width rather than padding around it, so a tap beside it is still outside the dialog.
+ */
+private fun Modifier.dialogWidth() = layout { measurable, constraints ->
+    val width = minOf(constraints.maxWidth - 48.dp.roundToPx(), 560.dp.roundToPx()).coerceAtLeast(constraints.minWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
 /** AlertDialog does not read the scheme's scrim, so the dim is set on the dialog's window. */

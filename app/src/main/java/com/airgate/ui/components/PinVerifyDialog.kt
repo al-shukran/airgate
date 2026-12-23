@@ -121,7 +121,6 @@ fun PinVerifyDialog(
             }
         },
         onDismiss = onDismiss,
-        onDismissRequest = { if (!isVerifying) onDismiss() },
         confirmEnabled = !isLocked && !isVerifying,
         dismissEnabled = !isVerifying
     ) {

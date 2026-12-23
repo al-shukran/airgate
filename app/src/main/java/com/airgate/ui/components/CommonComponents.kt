@@ -57,7 +57,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.airgate.R
 import com.airgate.ui.theme.ClearAirType
@@ -247,12 +246,11 @@ fun BackNavigationTopAppBar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    titleFontSize: TextUnit = TextUnit.Unspecified,
     contentDescription: String = "Back"
 ) {
     TopAppBar(
         modifier = modifier,
-        title = { Text(title, fontSize = titleFontSize) },
+        title = { Text(title) },
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(
