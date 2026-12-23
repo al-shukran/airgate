@@ -55,6 +55,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -66,7 +67,6 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.ui.theme.AirgateTheme
-import com.airgate.ui.theme.ClearAirType
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -254,9 +254,16 @@ class ClearAirDialogTest {
     @Config(qualifiers = "w320dp-h640dp-xhdpi")
     fun everyDialogTitleKeepsItsSizeAtTheDefaultFont() {
         titleLayouts().forEach { (title, layout) ->
-            assertEquals(title, ClearAirType.titleL.fontSize, layout.layoutInput.style.fontSize)
+            // The layout names the style the title was given, not the size it chose, so the
+            // lines are compared with the same title measured in that style.
+            val input = layout.layoutInput
+            val unshrunk = TextMeasurer(input.fontFamilyResolver, input.density, input.layoutDirection)
+                .measure(input.text, input.style, constraints = input.constraints)
+            assertEquals(title, unshrunk.lineWidths(), layout.lineWidths())
         }
     }
+
+    private fun TextLayoutResult.lineWidths() = (0 until lineCount).map { getLineRight(it) - getLineLeft(it) }
 
     private fun titleLayouts(): List<Pair<String, TextLayoutResult>> {
         var title by mutableStateOf(DIALOG_TITLES.first())
