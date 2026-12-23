@@ -190,9 +190,12 @@ while IFS= read -r job; do
   fi
   steps=".jobs[strenv(job)].steps[] | $sure"
   previous="$(job="$job" yq "$steps | select(.id == \"previous\") | .run // \"\"" "$release")"
-  audit="$(job="$job" yq "$steps | select(.env.EXPECTED_CERT_SHA256 == \"\${{ steps.previous.outputs.cert }}\") |
-    .run // \"\"" "$release")"
-  if ! grep -Eq '^ *gh release download "\$prev" ' <<<"$previous" ||
+  reads_cert=".env.EXPECTED_CERT_SHA256 == \"\${{ steps.previous.outputs.cert }}\""
+  audit="$(job="$job" yq "$steps | select($reads_cert) | .run // \"\"" "$release")"
+  # A step output is empty until that step has run, so "previous" must be the first of the two.
+  order="$(job="$job" yq "$steps | select(.id == \"previous\" or $reads_cert) | .id // \"\"" "$release")"
+  if [[ "${order%%$'\n'*}" != previous ]] ||
+    ! grep -Eq '^ *gh release download "\$prev" ' <<<"$previous" ||
     ! grep -Fxq 'echo "cert=$certs" >>"$GITHUB_OUTPUT"' <<<"$previous" ||
     ! grep -Fxq 'make verify-release SDK="$ANDROID_HOME" BUILD_TOOLS="$BUILD_TOOLS" EXPECTED_CERT_SHA256="$EXPECTED_CERT_SHA256"' <<<"$audit"; then
     echo "release.yml: job $job does not run make verify-release against the previous release certificate"

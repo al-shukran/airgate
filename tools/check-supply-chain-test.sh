@@ -121,6 +121,7 @@ d="$(copy)"; sed -i.bak 's#run: make verify-release .*#run: make release#' "$d/.
 d="$(copy)"; yq -i '(.jobs.release.steps[] | select(.env | has("EXPECTED_CERT_SHA256"))).env.EXPECTED_CERT_SHA256 = ""' "$d/.github/workflows/release.yml"; expect_fail "release audit without a certificate" "$d"
 d="$(copy)"; sed -i.bak '/gh release download "$prev"/d' "$d/.github/workflows/release.yml"; expect_fail "certificate not read from the previous release" "$d"
 d="$(copy)"; yq -i '(.jobs.release.steps[] | select(.id == "previous")).if = "false"' "$d/.github/workflows/release.yml"; expect_fail "previous certificate step skipped" "$d"
+d="$(copy)"; yq -i '.jobs.release.steps |= (filter(.id != "previous") + filter(.id == "previous"))' "$d/.github/workflows/release.yml"; expect_fail "previous certificate read after the audit" "$d"
 d="$(copy)"; yq -i 'del(.jobs.release.environment)' "$d/.github/workflows/release.yml"; expect_fail "no release environment" "$d"
 
 # CodeQL needs a trigger that reaches master: a schedule or a push.
