@@ -460,7 +460,8 @@ class ThreatEngine(
             if (state == null && !outage) return waitForCountdown(graceElapsed)
             // A countdown whose deadline passed during the failure does not wait for its end.
             if (outage && (state == null || (state == SecurityState.COUNTDOWN_WIPE && !graceElapsed))) {
-                val deadline = repository.readWipeDeadline() ?: 0L
+                // An unreadable deadline is no missing one: a countdown known here keeps its own.
+                val deadline = repository.readWipeDeadline() ?: repository.lastWipeDeadline()
                 if (deadline > 0L && repository.getWipeRemainingMs(deadline) > 0L) return true
                 elapsed = deadline > 0L
                 state = if (elapsed) SecurityState.COUNTDOWN_WIPE else state ?: SecurityState.ALARM_ACTIVE

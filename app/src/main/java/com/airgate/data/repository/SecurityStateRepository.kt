@@ -401,6 +401,9 @@ class SecurityStateRepository(
     /** Like [getWipeDeadline], but null when it cannot be read now. */
     fun readWipeDeadline(): Long? = enforcementStateStore.readWipeDeadline()
 
+    /** The deadline last read or stored in this process (0: none known), for when [readWipeDeadline] cannot read it. */
+    fun lastWipeDeadline(): Long = enforcementStateStore.lastWipeDeadline()
+
     /** Stores [deadline] (0: none); true when it is stored. */
     fun setWipeDeadline(deadline: Long): Boolean {
         if (deadline > 0L) clock.persistNow()

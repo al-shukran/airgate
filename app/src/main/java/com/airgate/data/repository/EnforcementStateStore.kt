@@ -95,6 +95,12 @@ internal class EnforcementStateStore(
         private val unstored = java.util.WeakHashMap<SharedPreferences, MutableMap<String, String>>()
 
         /**
+         * The wipe deadline last read or stored, by preferences file: tells a running
+         * countdown from none while the stored one cannot be read. Guarded by [deadlineLock].
+         */
+        private val lastDeadline = java.util.WeakHashMap<SharedPreferences, Long>()
+
+        /**
          * Process-wide observable mirror of the persisted security state. The
          * repository is constructed independently by several components that run
          * concurrently (the watchdog service, the audit loop, schedulers, broadcast
@@ -306,6 +312,14 @@ internal class EnforcementStateStore(
      * a deadline.
      */
     fun readWipeDeadline(): Long? = synchronized(deadlineLock) {
+        readStoredWipeDeadline()?.also { lastDeadline[prefs] = it }
+    }
+
+    /** The deadline this process last read or stored, or 0 when it knows none. */
+    fun lastWipeDeadline(): Long = synchronized(deadlineLock) { lastDeadline[prefs] ?: 0L }
+
+    /** See [readWipeDeadline]; the caller holds [deadlineLock]. */
+    private fun readStoredWipeDeadline(): Long? = synchronized(deadlineLock) {
         unstored(KEY_WIPE_DEADLINE)?.let { return@synchronized it.toLong() }
         val read = store.wipeDeadline()
         val outside = read.getOrNull()
@@ -362,6 +376,7 @@ internal class EnforcementStateStore(
             return@synchronized false
         }
         if (put(entry)) {
+            lastDeadline[prefs] = deadline
             prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
             return@synchronized true
         }

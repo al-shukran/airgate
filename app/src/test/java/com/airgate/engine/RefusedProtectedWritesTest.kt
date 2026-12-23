@@ -312,6 +312,24 @@ class RefusedProtectedWritesTest {
         assertEquals(0L, open().getWipeDeadline())
     }
 
+    private fun outageDuringACountdown(outageSeconds: Int) {
+        val watchdog = provision()
+        engine(open()).processSelfDefenseBreach("start a countdown")
+        failKeystore(markersOnly = false)
+        run(outageSeconds, watchdog)
+        failKeystore(markersOnly = false, failing = false)
+        run(300, watchdog)
+
+        assertEquals("the countdown is not started again", listOf(0L), countdowns)
+        assertEquals("the wipe comes at the first deadline", listOf(60L), wipes)
+    }
+
+    @Test
+    fun aDeadlineThatCannotBeRead_keepsTheRunningCountdown() = outageDuringACountdown(outageSeconds = 30)
+
+    @Test
+    fun aDeadlineThatCannotBeRead_stillEndsInTheWipe() = outageDuringACountdown(outageSeconds = 120)
+
     // --- The marker of a refused wipe ---
 
     @Test
