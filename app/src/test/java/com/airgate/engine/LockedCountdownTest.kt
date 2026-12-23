@@ -71,7 +71,7 @@ class LockedCountdownTest {
 
     @Test
     fun timeLeftAfterARestart_isSetAgainForExactlyThatTime() {
-        countdown().record(remainingMs = 120_000L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 120_000L, live = true, includeFrp = false)
         elapsed += 30_000L
         countdown().checkpoint()
         restart(bootTimeMs = 20_000L)
@@ -85,7 +85,7 @@ class LockedCountdownTest {
 
     @Test
     fun repeatedRestarts_keepTheTimeOfEachLockedBoot() {
-        countdown().record(remainingMs = 60_000L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 60_000L, live = true, includeFrp = false)
         restart(bootTimeMs = 20_000L)
         run()
         restart(bootTimeMs = 20_000L)
@@ -95,8 +95,24 @@ class LockedCountdownTest {
     }
 
     @Test
+    fun recordingTheSameCountdownAgain_neverExtendsIt() {
+        countdown().record(wipeDeadline = 1L, remainingMs = 60_000L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 90_000L, live = true, includeFrp = false)
+
+        assertEquals(60_000L, countdown().pending()?.remainingMs)
+    }
+
+    @Test
+    fun recordingAnotherCountdown_replacesTheOldOne() {
+        countdown().record(wipeDeadline = 1L, remainingMs = 5_000L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 2L, remainingMs = 90_000L, live = true, includeFrp = false)
+
+        assertEquals(90_000L, countdown().pending()?.remainingMs)
+    }
+
+    @Test
     fun aPassedDeadline_runsTheRealWipeWithTheRecordedScope() {
-        countdown().record(remainingMs = 10_000L, live = true, includeFrp = true)
+        countdown().record(wipeDeadline = 1L, remainingMs = 10_000L, live = true, includeFrp = true)
         restart(bootTimeMs = 25_000L)
 
         run()
@@ -109,7 +125,7 @@ class LockedCountdownTest {
 
     @Test
     fun aSimulatedCountdown_runsNoWipe() {
-        countdown().record(remainingMs = 10_000L, live = false, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 10_000L, live = false, includeFrp = false)
         restart(bootTimeMs = 25_000L)
 
         run()
@@ -120,7 +136,7 @@ class LockedCountdownTest {
 
     @Test
     fun aRefusedWipe_isTriedAgainLater() {
-        countdown().record(remainingMs = 0L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 0L, live = true, includeFrp = false)
         result = WipeResult.REJECTED
 
         run()
@@ -131,7 +147,7 @@ class LockedCountdownTest {
 
     @Test
     fun aClearedRecord_isGone() {
-        countdown().record(remainingMs = 10_000L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 10_000L, live = true, includeFrp = false)
         countdown().clear()
 
         assertNull(countdown().pending())

@@ -20,6 +20,7 @@ import android.content.pm.ComponentInfo
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.service.LockedCountdownService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,8 +28,8 @@ import org.junit.runner.RunWith
 
 /**
  * After a restart, Android starts only direct-boot-aware components until the
- * first unlock. The two receivers that run a wipe countdown then are direct-boot
- * aware, and the boot receiver gets LOCKED_BOOT_COMPLETED; every other component
+ * first unlock. The two receivers and the service that run a wipe countdown then
+ * are direct-boot aware, and the boot receiver gets LOCKED_BOOT_COMPLETED; every other component
  * reads credential-encrypted storage and stays direct-boot unaware, so Android
  * never starts it before that storage can be read.
  */
@@ -40,7 +41,8 @@ class DirectBootManifestTest {
 
     private val expectedDirectBootAware = setOf(
         BootReceiver::class.java.name,
-        GraceWipeReceiver::class.java.name
+        GraceWipeReceiver::class.java.name,
+        LockedCountdownService::class.java.name
     )
 
     @Suppress("DEPRECATION")
@@ -55,10 +57,10 @@ class DirectBootManifestTest {
     }
 
     @Test
-    fun onlyTheCountdownReceiversAreDirectBootAware() {
+    fun onlyTheCountdownComponentsAreDirectBootAware() {
         val all = components()
-        // The 8 components the manifest declares: 2 activities, the watchdog service and 5 receivers.
-        assertEquals(all.map { it.name }.toString(), 8, all.size)
+        // The 9 components the manifest declares: 2 activities, 2 services and 5 receivers.
+        assertEquals(all.map { it.name }.toString(), 9, all.size)
         assertEquals(expectedDirectBootAware, all.filter { it.directBootAware }.map { it.name }.toSet())
     }
 

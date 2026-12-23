@@ -62,7 +62,21 @@ class LockedBootSyncTest {
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val prefs = InMemorySharedPreferences()
-    private val lockedPrefs = InMemorySharedPreferences()
+
+    /** Like a full disk while [failCommits] is set: the change is made in memory, and the commit fails. */
+    private class FailingCommits(private val inner: SharedPreferences) : SharedPreferences by inner {
+        var failCommits = false
+        override fun edit(): SharedPreferences.Editor {
+            val editor = inner.edit()
+            return object : SharedPreferences.Editor by editor {
+                override fun remove(key: String?): SharedPreferences.Editor { editor.remove(key); return this }
+                override fun commit(): Boolean = editor.commit() && !failCommits
+            }
+        }
+    }
+
+    private val lockedPrefs = FailingCommits(InMemorySharedPreferences())
+
     /** Fails, like a Keystore error, to encrypt the security state while [failState] is set. */
     private class StateWriteFails(private val d: PrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by d {
         var failState = false
@@ -76,12 +90,15 @@ class LockedBootSyncTest {
 
     private val crypto = StateWriteFails()
     private var elapsed = 1_000_000L
-    private val countdown get() = LockedBootCountdown(lockedPrefs, { 1 }, { elapsed })
+    private var boot = 1
+    private val countdown get() = LockedBootCountdown(lockedPrefs, { boot }, { elapsed }) { "boot-$boot" }
+    private val delays = mutableListOf<Long>()
     private lateinit var repository: SecurityStateRepository
 
     private fun repository(withRecord: Boolean = true) = SecurityStateRepository(
         prefs, crypto,
-        bootCountProvider = { 1 },
+        bootCountProvider = { boot },
+        bootIdProvider = { "boot-$boot" },
         elapsedRealtimeProvider = { elapsed },
         lockedBootCountdown = if (withRecord) countdown else null
     )
@@ -96,7 +113,10 @@ class LockedBootSyncTest {
         graceWipeScheduler = object : GraceWipeScheduler(context, { elapsed }) {
             override fun canScheduleExactAlarms() = true
             override fun schedule(config: AppConfig) = WipeScheduleResult.EXACT_SCHEDULED
-            override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED
+            override fun scheduleDelay(delayMs: Long): WipeScheduleResult {
+                delays += delayMs
+                return WipeScheduleResult.EXACT_SCHEDULED
+            }
             override fun cancel() = Unit
         }
     )
@@ -163,6 +183,60 @@ class LockedBootSyncTest {
     }
 
     @Test
+    fun aRecordThatCannotBeCleared_refusesTheDisarmAndKeepsTheCountdown() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+        unlock()
+        lockedPrefs.failCommits = true
+
+        repeat(2) { assertEquals(false, engine().cancelPendingWipe()) }
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(50_000L, repository.getWipeRemainingMs())
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+
+        lockedPrefs.failCommits = false
+        assertEquals(true, engine().cancelPendingWipe())
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertNull(countdown.pending())
+    }
+
+    @Test
+    fun aRecordThatCannotBeCleared_blocksNeitherTheWipeNorAnAlarm() {
+        engine().executeWipeState()
+        lockedPrefs.failCommits = true
+        elapsed += 120_000L
+
+        engine().reconcilePendingWipe()
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+
+        assertEquals("an alarm state is stored", true, repository.setSecurityState(SecurityState.ALARM_ACTIVE))
+        assertEquals(SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+    }
+
+    @Test
+    fun aFailedClear_isReportedAndTheNextOneClearsTheFile() {
+        val name = "locked_clear"
+        val stored = LockedBootCountdown(context.getSharedPreferences(name, Context.MODE_PRIVATE), { boot }, { elapsed })
+        stored.record(wipeDeadline = 1L, remainingMs = 60_000L, live = true, includeFrp = false)
+        val dir = java.io.File(context.dataDir, "shared_prefs")
+        fun inFile() = java.io.File(dir, "$name.xml").readText().contains("countdown_deadline")
+        assertEquals(true, inFile())
+
+        dir.setWritable(false)
+        try {
+            assertEquals(false, stored.clear())
+            assertEquals("still in the file", true, inFile())
+        } finally {
+            dir.setWritable(true)
+        }
+
+        assertEquals(true, stored.clear())
+        assertEquals(false, inFile())
+    }
+
+    @Test
     fun anExecutedWipe_dropsTheRecord() {
         engine().executeWipeState()
         elapsed += 120_000L
@@ -224,7 +298,8 @@ class LockedBootSyncTest {
         val dying = DiesAfterStateWrite(prefs)
         repository = SecurityStateRepository(
             dying, crypto,
-            bootCountProvider = { 1 },
+            bootCountProvider = { boot },
+            bootIdProvider = { "boot-$boot" },
             elapsedRealtimeProvider = { elapsed },
             lockedBootCountdown = countdown
         )
@@ -239,10 +314,101 @@ class LockedBootSyncTest {
 
     @Test
     fun aStaleRecord_isDroppedAtTheNextWatchdogStart() {
-        countdown.record(remainingMs = 0L, live = true, includeFrp = false)
+        countdown.record(wipeDeadline = 1L, remainingMs = 0L, live = true, includeFrp = false)
 
         engine().reconcilePendingWipe()
 
         assertNull(countdown.pending())
+    }
+
+    /** A restart: [bootMs] after it started, the phone is still locked and the record's clock is saved. */
+    private fun restartLocked(bootMs: Long) {
+        boot++
+        elapsed = bootMs
+        countdown.pending()
+    }
+
+    /** The first unlock: the watchdog starts with a new repository and reconciles the countdown. */
+    private fun unlock() {
+        repository = repository()
+        engine().reconcilePendingWipe()
+    }
+
+    @Test
+    fun theFirstUnlock_keepsTheTimeOfTheLockedBootsBefore() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+
+        unlock()
+
+        assertEquals("120 s - 40 s - 30 s", listOf(50_000L), delays)
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+    }
+
+    @Test
+    fun aDisarmThatWasNotStored_keepsTheTimeOfTheLockedBootsBefore() {
+        engine().executeWipeState()
+        restartLocked(bootMs = 40_000L)
+        restartLocked(bootMs = 30_000L)
+        unlock()
+        crypto.failState = true
+
+        repeat(2) { assertEquals(false, engine().cancelPendingWipe()) }
+
+        crypto.failState = false
+        assertEquals(50_000L, repository.getWipeRemainingMs())
+        assertEquals(50_000L, countdown.pending()?.remainingMs)
+        assertEquals("a stored disarm still drops the record", true, engine().cancelPendingWipe())
+        assertNull(countdown.pending())
+    }
+
+    @Test
+    fun repeatedUnlocksAndRestarts_neverExtendTheCountdown() {
+        arm(dryRun = false)
+        engine().executeWipeState()
+        var left = 120_000L
+        repeat(3) {
+            restartLocked(bootMs = 15_000L)
+            restartLocked(bootMs = 15_000L)
+            left -= 30_000L
+            unlock()
+            unlock()
+            assertEquals(left, repository.getWipeRemainingMs())
+            assertEquals(left, countdown.pending()?.remainingMs)
+        }
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        restartLocked(bootMs = 30_000L)
+        unlock()
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+    }
+
+    @Test
+    fun aRecordLeftFromAnEarlierCountdown_neverShortensANewOne() {
+        engine().executeWipeState()
+        val earlier = lockedPrefs.all.toMap()
+        engine().cancelPendingWipe()
+        elapsed += 110_000L
+        engine().executeWipeState()
+        // The record of the first countdown, with 10 s left, is back in the file.
+        lockedPrefs.edit().clear().apply()
+        lockedPrefs.edit().apply {
+            earlier.forEach { (key, value) ->
+                when (value) {
+                    is Long -> putLong(key, value)
+                    is Int -> putInt(key, value)
+                    is Boolean -> putBoolean(key, value)
+                    is String -> putString(key, value)
+                }
+            }
+        }.apply()
+        assertEquals(10_000L, countdown.pending()?.remainingMs)
+
+        unlock()
+
+        assertEquals(listOf(120_000L), delays)
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals(120_000L, countdown.pending()?.remainingMs)
     }
 }

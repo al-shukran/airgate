@@ -31,6 +31,7 @@ import com.airgate.detector.UsbDetector
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.destroyAndWait
 import com.airgate.testutil.drainProtectedWrites
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
@@ -151,7 +152,7 @@ class PausedSessionReplayTest {
 
             assertEquals(1, count(ViolationType.USB_FUNCTION_NOT_NONE))
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 
@@ -171,7 +172,7 @@ class PausedSessionReplayTest {
 
             assertEquals(1, count(ViolationType.VALIDATED_NETWORK))
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 
@@ -187,7 +188,7 @@ class PausedSessionReplayTest {
             assertEquals(0, count(ViolationType.USB_FUNCTION_NOT_NONE))
             assertEquals(0, count(ViolationType.VALIDATED_NETWORK))
         } finally {
-            controller.destroy()
+            controller.destroyAndWait()
         }
     }
 }
