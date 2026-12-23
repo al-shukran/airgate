@@ -136,7 +136,8 @@ internal class ProtectedPrefsStore(
         /** How often [replaceLostKeys] ran: a store drops the keys it cached before. */
         private val keyReplacements = java.util.concurrent.atomic.AtomicInteger(0)
 
-        private val operationalFailureSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+        /** Set by a counted failure on this thread; per thread, so an audit tick counts only its own work. */
+        private val operationalFailureSeen = ThreadLocal.withInitial { false }
         private val operationalFailureTicks = java.util.concurrent.atomic.AtomicInteger(0)
         private val operationalFailureCount = java.util.concurrent.atomic.AtomicLong(0)
 
@@ -161,17 +162,24 @@ internal class ProtectedPrefsStore(
          */
         fun operationalFailures(): Long = operationalFailureCount.get()
 
-        /** True while a crypto-provider failure is recorded and not yet counted by an audit tick. */
-        fun isOperationalFailurePending(): Boolean = operationalFailureSeen.get()
+        /** True while a crypto-provider failure on this thread is recorded and not yet counted by an audit tick. */
+        fun isOperationalFailurePending(): Boolean = operationalFailureSeen.get()!!
+
+        /** Called when an audit tick starts: a failure from before it does not count for it. */
+        fun startAuditTick() = operationalFailureSeen.set(false)
 
         /**
-         * Called once per audit tick: true when a crypto-provider failure was seen
-         * in each of the last [OPERATIONAL_FAILURE_TICKS] ticks, so a Keystore
-         * outage that lasts still ends in the tamper response. A tick with no such
-         * failure resets the count.
+         * Called once per audit tick, after its other work and on its thread: true
+         * when that work met a crypto-provider failure in each of the last
+         * [OPERATIONAL_FAILURE_TICKS] ticks, so a Keystore outage that lasts still
+         * ends in the tamper response: every tick reads the wipe deadline, and the PIN
+         * record when a PIN is set, through the Keystore and never from a cache. A tick
+         * with no such failure resets the count; a failure outside a tick changes nothing.
          */
         fun consumeOperationalFailureStreak(): Boolean {
-            if (!operationalFailureSeen.getAndSet(false)) {
+            val failed = isOperationalFailurePending()
+            operationalFailureSeen.set(false)
+            if (!failed) {
                 operationalFailureTicks.set(0)
                 return false
             }

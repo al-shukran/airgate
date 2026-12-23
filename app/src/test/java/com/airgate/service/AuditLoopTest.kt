@@ -61,11 +61,11 @@ class AuditLoopTest {
             replayDroppedState = { order += "replay"; throw RuntimeException("replay failed") }
         )
 
-        assertEquals(listOf("registration", "replay", "wifi", "radio", "settings", "tamper", "checkpoint"), order)
+        assertEquals(listOf("registration", "replay", "wifi", "radio", "settings", "checkpoint", "tamper"), order)
     }
 
     @Test
-    fun `the clock checkpoint runs last, even when the tamper check throws`() {
+    fun `the tamper check runs last, even when the clock checkpoint throws`() {
         val order = mutableListOf<String>()
 
         AuditLoop.tick(
@@ -73,11 +73,11 @@ class AuditLoopTest {
             checkWifiRadioState = { order += "wifi" },
             checkRadioState = { order += "radio" },
             checkSettingsState = { order += "settings" },
-            checkTamperOnly = { order += "tamper"; throw RuntimeException("tamper check failed") },
-            checkpointClock = { order += "checkpoint" }
+            checkTamperOnly = { order += "tamper"; true },
+            checkpointClock = { order += "checkpoint"; throw RuntimeException("checkpoint failed") }
         )
 
-        assertEquals(listOf("registration", "wifi", "radio", "settings", "tamper", "checkpoint"), order)
+        assertEquals(listOf("registration", "wifi", "radio", "settings", "checkpoint", "tamper"), order)
     }
 
     @Test

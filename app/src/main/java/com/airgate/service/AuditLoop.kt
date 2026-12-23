@@ -16,14 +16,17 @@
 
 package com.airgate.service
 
+import com.airgate.data.repository.ProtectedPrefsStore
+
 /**
  * The composition of one periodic audit tick: which monitors run every cycle.
  *
  * [tick] re-arms the network-callback registration, reports the network and
  * USB state the detectors dropped while the watchdog was paused, then runs the
  * Wi-Fi radio-state poll, the radio-state poll (Bluetooth, airplane mode, hotspot, NFC), the
- * system-settings poll, and the tamper-only check, in that order, then checkpoints the monotonic
- * clock so a reboot loses little countdown or scoring time. Every step is isolated so a
+ * system-settings poll, the checkpoint of the monotonic clock (so a reboot loses little countdown
+ * or scoring time), and the tamper-only check, in that order. The tamper check is last because it
+ * counts the tick as failed when the Keystore failed in any step of it. Every step is isolated so a
  * failing monitor — including one that throws an [Error] rather than an
  * [Exception] — never takes the rest of the tick down: a flaky Wi-Fi read must
  * not starve the settings poll, and neither may starve the security-critical
@@ -42,13 +45,14 @@ internal object AuditLoop {
         checkpointClock: () -> Unit = {},
         replayDroppedState: () -> Unit = {}
     ) {
+        ProtectedPrefsStore.startAuditTick()
         runIsolated { ensureNetworkRegistration() }
         runIsolated { replayDroppedState() }
         runIsolated { checkWifiRadioState() }
         runIsolated { checkRadioState() }
         runIsolated { checkSettingsState() }
-        runIsolated { checkTamperOnly() }
         runIsolated { checkpointClock() }
+        runIsolated { checkTamperOnly() }
     }
 
     private fun runIsolated(step: () -> Unit) {
