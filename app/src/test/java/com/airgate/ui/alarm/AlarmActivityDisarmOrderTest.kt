@@ -28,10 +28,15 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,9 +44,9 @@ import org.robolectric.Robolectric
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * What happens between a stored disarm and the close of the alarm. The v2 rule queues the
- * continuation as the main thread does; the older rule would run it on the write thread the
- * moment the write ends, before anything queued behind it.
+ * What the alarm reads between a disarm and its close. The v2 rule queues the continuation as the
+ * main thread does; the older rule would run it on the write thread the moment the write ends,
+ * before anything queued behind it.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -54,7 +59,51 @@ class AlarmActivityDisarmOrderTest {
     val composeRule = createEmptyComposeRule()
 
     @Test
-    fun aCountdownStartedRightAfterTheDisarmKeepsTheAlarmOpen() {
+    fun aCountdownStartedRightAfterTheDisarmKeepsTheAlarmOpen() =
+        assertStaysAfterTheDisarm { setSecurityState(SecurityState.COUNTDOWN_WIPE) }
+
+    @Test
+    fun aBreachRaisedRightAfterTheDisarmKeepsTheAlarmOpen() =
+        assertStaysAfterTheDisarm { setPendingAlarm(PendingAlarm("USB", "USB data session detected", 1L, false)) }
+
+    /** A disarm that cannot be stored shows the disarmed state before it puts the countdown back. */
+    @Test
+    fun aRecreatedAlarmDecidesUnderTheWipeLock() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repository = SecurityStateRepository(context)
+        val alarm = Thread.currentThread()
+        val disarmedShown = CountDownLatch(1)
+        val recreated = CountDownLatch(1)
+        val disarm = thread {
+            synchronized(SecurityStateRepository.wipeTransitionLock) {
+                repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+                disarmedShown.countDown()
+                // Until the alarm waits for the lock, or has decided without it.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (!alarm.waitsInAlarmActivity() && System.nanoTime() < deadline &&
+                    !recreated.await(10, TimeUnit.MILLISECONDS)
+                ) Unit
+                repository.setSecurityState(SecurityState.COUNTDOWN_WIPE)
+            }
+        }
+        assertTrue(disarmedShown.await(10, TimeUnit.SECONDS))
+        val countdown = Intent(context, AlarmActivity::class.java).putExtra("is_countdown", true)
+        val controller = Robolectric.buildActivity(AlarmActivity::class.java, countdown)
+            .create(Bundle().apply { putBoolean("disarm_verified", true) })
+        recreated.countDown()
+        disarm.join()
+        try {
+            assertFalse(controller.get().isFinishing)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    private fun Thread.waitsInAlarmActivity() =
+        state == Thread.State.BLOCKED && stackTrace.firstOrNull()?.className == AlarmActivity::class.java.name
+
+    /** Disarms a countdown with [next] queued right behind the disarm. */
+    private fun assertStaysAfterTheDisarm(next: SecurityStateRepository.() -> Unit) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repository = SecurityStateRepository(context)
         val pinManager = PinManager()
@@ -67,14 +116,14 @@ class AlarmActivityDisarmOrderTest {
             composeRule.onNodeWithText("Disarm & Cancel Wipe").performClick()
             composeRule.onNode(hasSetTextAction()).performTextReplacement(PIN)
             // The disarm waits for the wipe lock, so the next breach is queued behind it.
-            val nextCountdown = synchronized(SecurityStateRepository.wipeTransitionLock) {
+            val nextBreach = synchronized(SecurityStateRepository.wipeTransitionLock) {
                 composeRule.onNodeWithText("Cancel Wipe").performClick()
                 composeRule.waitUntil(15_000) {
                     composeRule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty()
                 }
-                SecurityStateRepository.writeAsync { repository.setSecurityState(SecurityState.COUNTDOWN_WIPE) }
+                SecurityStateRepository.writeAsync { repository.next() }
             }
-            runBlocking { nextCountdown.await() }
+            runBlocking { nextBreach.await() }
             composeRule.waitForIdle()
 
             assertFalse(controller.get().isFinishing)

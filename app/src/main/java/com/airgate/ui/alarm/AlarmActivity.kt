@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.airgate.R
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.SecurityState
@@ -75,7 +76,7 @@ class AlarmActivity : ComponentActivity() {
     private var breachDescription by mutableStateOf("Unauthorized activity detected")
     private var isCountdown by mutableStateOf(false)
     // The PIN was verified and the disarm is queued: an activity recreated before it closes
-    // (rotation) stays only while a wipe is still pending.
+    // (rotation) closes only once the disarm is stored.
     private var disarmVerified = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,7 +104,7 @@ class AlarmActivity : ComponentActivity() {
             return
         }
         disarmVerified = savedInstanceState?.getBoolean(STATE_DISARM_VERIFIED) == true
-        if (disarmVerified && !isWipePending()) {
+        if (disarmVerified && isDisarmStored()) {
             finish()
             return
         }
@@ -120,7 +121,7 @@ class AlarmActivity : ComponentActivity() {
         if (disarmVerified) {
             SecurityStateRepository.afterWrites {
                 if (isDestroyed) return@afterWrites
-                if (isWipePending()) showDisarmNotSaved() else closeAlarm()
+                if (isDisarmStored()) closeAlarm() else showDisarmNotSaved()
             }
         }
 
@@ -168,8 +169,8 @@ class AlarmActivity : ComponentActivity() {
                                 if (!disarmed.await()) {
                                     // The disarm was not stored: the countdown runs on.
                                     showDisarmNotSaved()
-                                } else if (isWipePending()) {
-                                    // A countdown that started right after the disarm keeps the alarm.
+                                } else if (!isDisarmStored()) {
+                                    // A countdown or a breach that followed the disarm keeps the alarm.
                                     disarmVerified = false
                                 } else {
                                     closeAlarm()
@@ -205,11 +206,16 @@ class AlarmActivity : ComponentActivity() {
     }
 
     /**
-     * A running countdown, or a refused wipe waiting to run again. Under the wipe lock: a disarm that
-     * cannot be stored shows the disarmed state before it puts the countdown back.
+     * Armed and compliant, no refused wipe waiting to run again and no pending alarm, all read without
+     * a Keystore failure: a failed read can look like nothing pending. Under the wipe lock: a disarm
+     * that cannot be stored shows the disarmed state before it puts the countdown back.
      */
-    private fun isWipePending(): Boolean = synchronized(SecurityStateRepository.wipeTransitionLock) {
-        repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE || repository.isWipeRetryPending()
+    private fun isDisarmStored(): Boolean = synchronized(SecurityStateRepository.wipeTransitionLock) {
+        val failures = ProtectedPrefsStore.operationalFailures()
+        repository.getSecurityState() == SecurityState.ARMED_COMPLIANT &&
+            !repository.isWipeRetryPending() &&
+            repository.getPendingAlarm() == null &&
+            ProtectedPrefsStore.operationalFailures() == failures
     }
 
     private fun closeAlarm() {
