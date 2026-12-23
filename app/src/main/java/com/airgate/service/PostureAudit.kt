@@ -181,6 +181,7 @@ class PostureAudit(
         threatEngine.processStateTamperBreach(
             reason = "Protected state failed to decrypt (tamper)"
         )
+        repository.answerPinSet()
         return true
     }
 
@@ -198,13 +199,17 @@ class PostureAudit(
      * did not answer is not a lost PIN: [processKeystoreOutage] counts it.
      */
     private fun checkPinCredentialTamper(): Boolean {
-        if (repository.readPin() !is StoredPin.Lost) return false
+        if (repository.readPin() !is StoredPin.Lost) {
+            repository.endPinLoss()
+            return false
+        }
         // First, so a read on another thread latches nothing after the flag is consumed.
         repository.answerPinLoss()
         repository.consumeStateTamperFlag()
         threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"
         )
+        repository.answerPinSet()
         return true
     }
 }

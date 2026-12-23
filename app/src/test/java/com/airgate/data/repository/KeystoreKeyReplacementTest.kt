@@ -282,7 +282,7 @@ class KeystoreKeyReplacementTest {
     }
 
     @Test
-    fun `a damaged PIN key of the stored PIN is deleted when the tamper response starts`() {
+    fun `a damaged PIN key of the stored PIN counts as lost when the tamper response starts`() {
         val repository = SecurityStateRepository(prefs)
         storePin(repository, PinManager.KEYED_ALGORITHM)
         val before = keys[PIN_KEY]
