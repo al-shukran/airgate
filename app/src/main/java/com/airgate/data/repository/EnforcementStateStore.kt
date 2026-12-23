@@ -21,6 +21,7 @@ import androidx.core.content.edit
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,8 +95,8 @@ internal class EnforcementStateStore(
          */
         private val unstored = java.util.WeakHashMap<SharedPreferences, MutableMap<String, String>>()
 
-        /** See [wipeWaiting]; by preferences file. */
-        private val waitingWipes = java.util.WeakHashMap<SharedPreferences, Boolean>()
+        /** See [waitingBreach]; by preferences file. */
+        private val waitingBreaches = java.util.WeakHashMap<SharedPreferences, ViolationType>()
 
         /**
          * The wipe deadline last read or stored, by preferences file: tells a running
@@ -242,14 +243,14 @@ internal class EnforcementStateStore(
     }
 
     /**
-     * True while a breach reached the Threat Limit but its wipe could not be decided;
-     * the next audit check decides it. Held in this process only. Read and set
-     * under [SecurityStateRepository.wipeTransitionLock].
+     * The breach that reached the Threat Limit while its point could not be stored or
+     * its wipe could not be decided; the next audit check decides it. Held in this
+     * process only. Read and set under [SecurityStateRepository.wipeTransitionLock].
      */
-    var wipeWaiting: Boolean
-        get() = synchronized(waitingWipes) { prefs in waitingWipes }
-        set(waiting) = synchronized(waitingWipes) {
-            if (waiting) waitingWipes[prefs] = true else waitingWipes.remove(prefs)
+    var waitingBreach: ViolationType?
+        get() = synchronized(waitingBreaches) { waitingBreaches[prefs] }
+        set(type) = synchronized(waitingBreaches) {
+            if (type != null) waitingBreaches[prefs] = type else waitingBreaches.remove(prefs)
         }
 
     fun getStreak(): Int = synchronized(streakLock) {

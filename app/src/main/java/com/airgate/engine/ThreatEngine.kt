@@ -156,12 +156,18 @@ class ThreatEngine(
                 // before it or after it, and the wipe left waiting is dropped with it.
                 synchronized(wipeTransitionLock) {
                     if (!origin.bypassEnabledGate && repository.readConfig()?.isEnabled == false) return true
-                    val newStreak = if (decisionConfig != null) countPoint(event) else null
+                    val newStreak = if (decisionConfig != null) countPoint(event.violationType) else null
                     if (newStreak != null && newStreak >= config.wipeThreshold) {
                         val decided = wipeOrAlarm(event, outage, canLaunchAlert)
                         // A tamper response stays latched and an outage is counted again by the audit.
-                        if (!decided && origin == BreachOrigin.ORDINARY) repository.wipeWaiting = true
+                        if (!decided && origin == BreachOrigin.ORDINARY) repository.waitingBreach = event.violationType
                         return decided
+                    }
+                    // The point that reaches the limit was not stored: the next audit check counts it again.
+                    if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
+                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } == true
+                    ) {
+                        repository.waitingBreach = event.violationType
                     }
                     // A running countdown ends only at its deadline or a PIN-verified
                     // disarm, and an executed wipe is final: neither becomes a plain alarm.
@@ -185,17 +191,17 @@ class ThreatEngine(
     }
 
     /**
-     * The streak after this event, or null when it cannot be read or the point
+     * The streak after a breach of [type], or null when it cannot be read or the point
      * cannot be stored now. Only an ALARM_STREAK event may consume the group's
      * daily point: the first such claim in a window advances the streak, while
      * repeated claims (and claims from other tiers) leave it untouched.
      */
-    private fun countPoint(event: BreachEvent): Int? {
+    private fun countPoint(type: ViolationType): Int? {
         return repository.readNow {
             if (customWindowMs != null) {
-                repository.countScoringGroupPoint(event.violationType, customWindowMs)
+                repository.countScoringGroupPoint(type, customWindowMs)
             } else {
-                repository.countScoringGroupPoint(event.violationType)
+                repository.countScoringGroupPoint(type)
             }
         }
     }
@@ -315,7 +321,7 @@ class ThreatEngine(
                 return false
             }
             repository.setWipeRetryPending(false)
-            repository.wipeWaiting = false
+            repository.waitingBreach = null
             graceWipeScheduler.cancel()
             // A retry marker that could not be removed would run the wipe again.
             if (repository.isWipeRetryPending()) return false
@@ -420,11 +426,11 @@ class ThreatEngine(
     /** Dropped when the watchdog was paused or the streak cleared (both need the PIN) since the breach. */
     private fun decideWaitingWipe() {
         synchronized(wipeTransitionLock) {
-            if (!repository.wipeWaiting) return
+            val breach = repository.waitingBreach ?: return
             val config = repository.readConfig() ?: return
-            val streak = repository.readNow { repository.getStreak() } ?: return
-            val due = config.isEnabled && streak >= config.wipeThreshold
-            if (!due || executeWipeState()) repository.wipeWaiting = false
+            // Counts the point when it was not stored; a stored one is not counted twice in its window.
+            val due = config.isEnabled && (countPoint(breach) ?: return) >= config.wipeThreshold
+            if (!due || executeWipeState()) repository.waitingBreach = null
         }
     }
 

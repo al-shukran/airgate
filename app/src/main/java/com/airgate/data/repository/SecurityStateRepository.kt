@@ -479,11 +479,11 @@ class SecurityStateRepository(
     }
 
     /**
-     * True while a breach reached the Threat Limit but its wipe could not be
-     * decided yet. A stored pause and a PIN disarm clear it. Used under
-     * [wipeTransitionLock].
+     * The breach at the Threat Limit whose point could not be stored, or whose wipe
+     * could not be decided, yet. A stored pause, a PIN disarm and a cleared threat
+     * score drop it. Used under [wipeTransitionLock].
      */
-    var wipeWaiting: Boolean by enforcementStateStore::wipeWaiting
+    var waitingBreach: ViolationType? by enforcementStateStore::waitingBreach
 
     fun getStreak(): Int = enforcementStateStore.getStreak()
 
@@ -501,6 +501,7 @@ class SecurityStateRepository(
         // the write that would then overwrite it.
         synchronized(wipeTransitionLock) {
             enforcementStateStore.setStreak(0)
+            waitingBreach = null
             // A state that cannot be read now may be a countdown: it is kept.
             val wipeDecided = isWipeRetryPending() ||
                 readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } != false
@@ -665,7 +666,7 @@ class SecurityStateRepository(
         }
         // Under the wipe lock, so no wipe is decided or left waiting while the pause is stored.
         val saved = synchronized(wipeTransitionLock) {
-            configStore.saveConfig(effective).also { if (it && !effective.isEnabled) wipeWaiting = false }
+            configStore.saveConfig(effective).also { if (it && !effective.isEnabled) waitingBreach = null }
         }
         if (saved) return effective
         // A failed commit leaves the refused values in memory, where every reader

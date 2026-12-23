@@ -450,6 +450,46 @@ class RefusedProtectedWritesTest {
     // --- Threat points ---
 
     @Test
+    fun aPointAtTheLimitThatCannotBeEncrypted_isDecidedAtALaterAuditCheck() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0, wipeThreshold = 2))
+        watchdog.setStreak(1)
+        crypto.failEncryptFor += "streak"
+        breach(watchdog)
+        run(20, watchdog)
+        assertEquals("the alarm is raised, nothing is decided yet", 1, alarms)
+        assertEquals(emptyList<Long>(), wipes)
+        crypto.failEncryptFor.clear()
+        run(60, watchdog)
+
+        assertEquals("decided at the next audit check", listOf(30L), wipes)
+        assertEquals(2, restarted().getStreak())
+    }
+
+    @Test
+    fun aPointAtTheLimitOnAFullDisk_isDecidedAtALaterAuditCheck() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0))
+        prefs.failCommits = true
+        breach(watchdog)
+        prefs.failCommits = false
+        assertEquals(1, alarms)
+        assertEquals(emptyList<Long>(), wipes)
+
+        run(300, watchdog)
+        assertEquals(listOf(10L), wipes)
+    }
+
+    @Test
+    fun aPointBelowTheLimitThatCannotBeStored_isNotCountedLater() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0, wipeThreshold = 3))
+        crypto.failEncryptFor += "streak"
+        breach(watchdog)
+        crypto.failEncryptFor.clear()
+        run(60, watchdog)
+        assertEquals(0, watchdog.getStreak())
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
+    @Test
     fun aPointThatCannotBeStored_doesNotUseUpTheDay() {
         val watchdog = provision(live.copy(graceWindowSeconds = 0))
         crypto.failEncryptFor += "streak"
