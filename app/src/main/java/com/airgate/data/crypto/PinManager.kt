@@ -72,7 +72,7 @@ class PinManager(
          * that no stored PIN can read as made with it: a PIN checked under
          * another key is always wrong. So a key replaced here is one that no
          * stored PIN needs, and the keystore is not asked to prove itself first as
-         * in [deleteDamagedPinKey]. Synchronized: two first uses must not each
+         * in [isPinKeyDamaged]. Synchronized: two first uses must not each
          * create a key and leave a record hashed under the replaced one.
          */
         @Synchronized
@@ -110,19 +110,20 @@ class PinManager(
         }
 
         /**
-         * Deletes a damaged PIN key, so the PIN that used it reads as lost and can
-         * be set again. Only for a keystore failure that lasted: one failed read
-         * says nothing about the key. Throws, and deletes nothing, unless the
-         * keystore proves first that it works ([aliasesOnceProven]).
+         * True when the PIN key is listed but cannot be read. Only for a keystore
+         * failure that lasted: one failed read says nothing about the key. Throws
+         * unless the keystore proves first that it works ([aliasesOnceProven]). The
+         * key is kept: only a new PIN replaces it ([ensurePinKey]).
          */
         @Synchronized
-        fun deleteDamagedPinKey() {
+        fun isPinKeyDamaged(): Boolean {
             val keyStore = keyStore()
-            if (PIN_KEY_ALIAS !in keyStore.aliasesOnceProven(::generatePinKey) { mac(it, ByteArray(1)) }) return
-            try {
+            if (PIN_KEY_ALIAS !in keyStore.aliasesOnceProven(::generatePinKey) { mac(it, ByteArray(1)) }) return false
+            return try {
                 keyStore.getKey(PIN_KEY_ALIAS, null)
+                false
             } catch (e: UnrecoverableKeyException) {
-                keyStore.deleteEntry(PIN_KEY_ALIAS)
+                true
             }
         }
 

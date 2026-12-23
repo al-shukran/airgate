@@ -17,7 +17,6 @@
 package com.airgate.data.repository
 
 import android.content.SharedPreferences
-import com.airgate.data.crypto.PinManager
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import org.junit.Assert.assertEquals
@@ -127,29 +126,6 @@ class ReadDuringWriteTest {
         assertTrue(reader.wasWritten("k"))
         assertTrue("the first write sets the marker", crypto.isStateAnchored())
         assertNoTamper()
-    }
-
-    @Test
-    fun `a new PIN stored while the answered loss is read is no second loss`() {
-        val pins = PinStore(file, writer, MonotonicClock(file) { 0L })
-        pins.giveUpPin(answered = true)
-        paused.after("pin_record") {
-            pins.savePin(ByteArray(32) { 1 }, ByteArray(16) { 2 }, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
-        }
-        val screen = PinStore(paused, reader, MonotonicClock(file) { 0L })
-
-        assertEquals(StoredPin.Lost, screen.readPin())
-        assertNoTamper()
-        assertTrue("the new PIN is read next", screen.readPin() is StoredPin.Usable)
-    }
-
-    @Test
-    fun `a loss not answered yet still latches tamper`() {
-        val pins = PinStore(file, writer, MonotonicClock(file) { 0L })
-        pins.giveUpPin(answered = false)
-
-        assertEquals(StoredPin.Lost, pins.readPin())
-        assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test

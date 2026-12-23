@@ -40,7 +40,7 @@ class KeystoreKeyReplacementInstrumentedTest {
             assertArrayEquals(byteArrayOf(7), open().decrypt(ciphertext, iv, aad))
             assertArrayEquals(mac, open().hmac(aad))
             PinManager.ensurePinKey { true }
-            PinManager.deleteDamagedPinKey()
+            assertFalse("a healthy PIN key is not damaged", PinManager.isPinKeyDamaged())
             assertTrue("a healthy PIN key is kept", PinManager.pinKeyExists())
             assertFalse("the spare key is deleted", "AirgateKeystoreProbe" in keyStore.aliases().toList())
         } finally {

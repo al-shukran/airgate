@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A lost Armed PIN key starts the tamper response even when a new PIN is set before the next audit check.
 - A Keystore key is deleted or created again only when the failure lasted three audit checks and the Keystore then proved that it works, by creating, reading, using and deleting a spare key. A Keystore that fails no longer costs a healthy key, and with it the stored PIN and settings. Keys that are really lost, also all of them at once, are created again, so a new PIN can be set.
 - A new Armed PIN that could not be saved after the old one was lost no longer leaves a PIN that every try gets wrong. A disarm with the new PIN is no longer followed by a second tamper response for the same loss.
+- An Armed PIN whose Keystore key was missing or damaged works again once the key can be read again. The PIN key is replaced only when a new PIN is set.
+- A PIN set without the old one, or before an audit check saw that the old one was lost, stays marked until an audit check has answered it, also after a restart.
 - A stored value that cannot be read because the Keystore fails is no longer replaced by a default: nothing is stored from it, and no wipe or countdown starts or is cancelled because of it. The Armed PIN is then not treated as lost, and the screens offer to try again.
 - A PIN try is counted before the PIN is checked. While the count cannot be saved, no PIN is checked and the screen says so. A refused try never starts the response to a failing Keystore.
 - A wipe countdown that cannot be stored still ends in its wipe or in a disarm with the Armed PIN while the app runs, and is stored once storage works again. A threat point is stored together with its daily limit, so a point that could not be stored can be counted again the same day. A disarm that cannot clear the old deadline is refused, so that deadline cannot shorten a later grace window.
@@ -21,7 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A stored value read at the moment it is written for the first time, or again after it was cleared, is returned as written and no longer counts as removed. A value that was removed or changed outside the app still starts the tamper response.
-- An Armed PIN set while the lost one is being read no longer counts as a second loss.
 - A wipe countdown whose deadline could not be stored no longer stays stuck after a restart: it starts a full grace window again.
 - A PIN-verified wipe cancel that could not be stored says so and keeps the countdown, instead of showing the wipe as cancelled.
 - The marker of a refused wipe counts only while the app has it recorded. A marker that was removed starts no wipe and does not keep the alarm open after a disarm.
