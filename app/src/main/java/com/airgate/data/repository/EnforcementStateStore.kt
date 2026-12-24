@@ -311,6 +311,13 @@ internal class EnforcementStateStore(
             if (type != null) waitingBreaches[prefs] = type else waitingBreaches.remove(prefs)
         }
 
+    /** [stored]: false for a score whose write was refused, which only this instance goes on with. */
+    private fun cacheStreak(streak: Int, raw: String?, stored: Boolean = true) {
+        streakCache = streak
+        streakRawCache = raw
+        if (stored) synchronized(lastStreak) { lastStreak[prefs] = KnownStreak(streak, raw) }
+    }
+
     /**
      * False only when nothing says that a countdown runs. The flow alone does not tell: a
      * repository that reads the state after its key was replaced sets it to alarm active.
@@ -356,25 +363,15 @@ internal class EnforcementStateStore(
         }
         // That limit is not cached: after a transient keystore error the stored
         // score is read again instead of staying at the limit.
-        if (read != null && (stored != null || streak == 0)) {
-            streakCache = streak
-            streakRawCache = raw
-            synchronized(lastStreak) { lastStreak[prefs] = KnownStreak(streak, raw) }
-        }
+        if (read != null && (stored != null || streak == 0)) cacheStreak(streak, raw)
         streak
     }
 
     fun setStreak(streak: Int) {
         synchronized(streakLock) {
             val clamped = streak.coerceAtLeast(0)
-            if (store.protectedPutInt(KEY_STREAK, clamped)) {
-                // Read back: a key replaced since the write may have stored another score.
-                getStreak()
-            } else {
-                // Refused: only this instance goes on with it.
-                streakCache = clamped
-                streakRawCache = store.readRawPref(KEY_STREAK)
-            }
+            val stored = store.protectedPutInt(KEY_STREAK, clamped)
+            cacheStreak(clamped, store.readRawPref(KEY_STREAK), stored)
         }
     }
 
@@ -393,8 +390,8 @@ internal class EnforcementStateStore(
         val current = ProtectedPrefsStore.readNow { getStreak() } ?: return@synchronized getStreak()
         val clamped = (current + byWeight).coerceAtLeast(0)
         if (!write(KEY_STREAK to clamped.toString())) return@synchronized current
-        // Read back, as in [setStreak].
-        getStreak()
+        // Not read back: a failed read would make the caller take the stored point for uncounted.
+        cacheStreak(clamped, store.readRawPref(KEY_STREAK))
         clamped
     }
 

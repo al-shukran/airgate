@@ -302,6 +302,18 @@ class RefusedProtectedWritesTest {
 
     // --- Countdowns ---
 
+    @Test
+    fun aStoredPointThatReachesTheLimit_startsTheCountdown_whenTheScoreCannotBeReadAfterTheWrite() {
+        val watchdog = provision()
+        crypto.onEncrypt = { key -> if (key == "streak") crypto.failDecryptFor += key }
+        breach(watchdog)
+        crypto.onEncrypt = {}
+        assertTrue("the point was not stored", crypto.failDecryptFor.remove("streak"))
+
+        assertEquals("one countdown, at once", listOf(0L), countdowns)
+        assertEquals(1, restarted().getStreak())
+    }
+
     private fun outageCountdownWipes(markersOnly: Boolean, outageSeconds: Int) {
         var watchdog = provision()
         failKeystore(markersOnly)

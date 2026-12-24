@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- A Keystore key that is replaced after three failed audit checks starts one tamper response. The threat score, the violation records and the other values lost with the key no longer start it again when they are read after a disarm or a restart, and the settings and the threat score the running app had read stay in force. With Alarm + Streak the loss then adds at most one point to that score; a score the app had not read still counts as the highest Threat Limit. A later change of a stored value still starts the response.
+- A Keystore key that is replaced after three failed audit checks starts one tamper response. The threat score, the violation records and the other values lost with the key no longer start it again when they are read after a disarm or a restart, and the settings and the threat score the running app had read stay in force. With Alarm + Streak the loss then adds one point to that score; a score the app had not read still counts as the highest Threat Limit. A later change of a stored value still starts the response.
 - The proof that the Keystore works and the read of the key run twice before a key is replaced or an Armed PIN counts as lost because of a damaged key. One failed read right after the proof no longer costs a healthy key.
 - An Armed PIN that could not be saved is no longer in force while the app keeps running. After a failed change the old PIN still unlocks and the new one does not. When the first save of a new PIN fails, after a lost PIN or on a new install, saving it again starts no tamper response, so a disarm with the new PIN is not followed by a second response to the same loss in that case either.
 

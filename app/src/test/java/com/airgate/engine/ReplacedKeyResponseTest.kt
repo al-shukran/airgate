@@ -686,6 +686,19 @@ class ReplacedKeyResponseTest {
     }
 
     @Test
+    fun `each loss adds its point also when one was counted that day, and later checks add none`() {
+        armedWithStreak(60)
+        for (loss in 1..2) {
+            lose(MAC_KEY)
+            auditChecks(3)
+            assertEquals("loss $loss", loss + 1, open().getStreak())
+            auditChecks(30)
+            assertEquals("5 minutes after loss $loss", loss + 1, open().getStreak())
+        }
+        assertResponses(1, "at the Threat Limit")
+    }
+
+    @Test
     fun `a cleared score that could not be stored is not kept as the stored one`() {
         armedWithStreak(60)
         // Only a repository opened now meets the failure: the others hold their keys.
