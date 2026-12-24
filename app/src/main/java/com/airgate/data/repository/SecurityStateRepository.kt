@@ -553,6 +553,12 @@ class SecurityStateRepository(
     }
 
     /**
+     * True when the countdown of the current deadline is recorded only outside the file, null when that
+     * cannot be read now. Unlike [readUnresumedDeadline] it does not need the state.
+     */
+    fun isCountdownOnlyOutside(): Boolean? = readNow { enforcementStateStore.deadlineOnlyOutside() > 0L }
+
+    /**
      * Removes the deadline's record outside the file, before the file is changed: for a
      * deadline that must not be resumed. False when that failed.
      */
