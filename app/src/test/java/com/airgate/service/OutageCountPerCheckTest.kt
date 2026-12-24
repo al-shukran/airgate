@@ -170,6 +170,9 @@ class OutageCountPerCheckTest {
     fun twoFailedChecksTwice_startNothing() = assertResponseAt(null, responseAt(3, 4, 6, 7))
 
     @Test
+    fun everyOtherCheckFailing_startsNothing() = assertResponseAt(null, responseAt(3, 5, 7, 9))
+
+    @Test
     fun threeFailedChecksInARow_startTheResponseAtTheThird() = assertResponseAt(5, responseAt(3, 4, 5))
 
     @Test
@@ -187,6 +190,33 @@ class OutageCountPerCheckTest {
         crypto.failAll()
         assertNull(open().readConfig())
         crypto.failAll(false)
+    }
+
+    /** The clock save outside any tick, while the Keystore fails. */
+    private fun Watchdog.failedClockSave() {
+        val failures = ProtectedPrefsStore.operationalFailures()
+        crypto.failAll()
+        repo.checkpointClock()
+        crypto.failAll(false)
+        assertTrue("the clock save met no failure", ProtectedPrefsStore.operationalFailures() > failures)
+    }
+
+    @Test
+    fun aFailedClockSaveAfterTwoFailedChecks_doesNotCount() {
+        val responded = listOf(0, 60).map { grace ->
+            clearProcessState()
+            val watchdog = Watchdog(grace)
+            // The Keystore fails during a poll only, so the clock save of the same tick works.
+            val failedCheck = { watchdog.check(poll = { watchdog.failedRead() }) }
+            repeat(2) { failedCheck() }
+            watchdog.failedClockSave()
+            watchdog.check()
+            val afterTwo = watchdog.responded()
+            repeat(3) { failedCheck() }
+            assertEquals("such checks count: three in a row respond, grace $grace", true, watchdog.responded())
+            afterTwo
+        }
+        assertEquals("grace 0, grace 60", listOf(false, false), responded)
     }
 
     @Test
