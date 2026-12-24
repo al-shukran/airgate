@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-24
+
 ### Added
 
 - The Wi-Fi hotspot and NFC are monitored like Bluetooth: either one that is on raises an alarm and adds a Wireless threat point, also when it was already on at the start, and shows in the wireless row of Shield Status. After an update from an earlier version, NFC or a hotspot that is already on raises an alarm at every start, whatever the alert limits, and adds no point until it read as off for about two minutes in a row, so a restart of the NFC service or a slow start of it adds none. Turned on again after that, it adds a point, and at Threat Limit 1 that starts the wipe. An NFC restart that sends no off broadcast while NFC stays on is not a new episode: it raises no second alarm and adds no point. NFC that announced a start and was not on for about two minutes, read as off or not readable, is a new episode when it is on again.
@@ -127,7 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/heyaibi/airgate/releases/tag/v0.1.4
 [0.1.3]: https://github.com/heyaibi/airgate/releases/tag/v0.1.3
 [0.1.2]: https://github.com/heyaibi/airgate/releases/tag/v0.1.2
 [0.1.1]: https://github.com/heyaibi/airgate/releases/tag/v0.1.1
