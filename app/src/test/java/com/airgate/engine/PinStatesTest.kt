@@ -33,6 +33,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
+import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
@@ -43,6 +44,7 @@ import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.decideAuthPinSubmit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -231,6 +233,113 @@ class PinStatesTest {
         app = open()
         setNewPin()
         check!!.join()
+        assertResponses(1)
+        assertResponsesAfterDisarm(1)
+    }
+
+    // --- The save of a new PIN is refused ---
+
+    /** As the PIN screens do it, with the storage refusing the record of the new PIN: "Could not save PIN". */
+    private fun refusedNewPin(verified: Boolean = false, hash: ByteArray = ByteArray(32) { 3 }) {
+        PinManager.ensurePinKey(app::releasePinKey)
+        val disk = prefs as FailingCommits
+        disk.failCommits = true
+        assertFalse(app.savePin(hash, SALT, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM, verified))
+        disk.failCommits = false
+    }
+
+    /** One answered loss, a first save refused by [refuse], a second one stored, a disarm: nothing follows. */
+    private fun refusedSaveAfterALoss(lose: () -> Unit, refuse: () -> Unit) {
+        for (graceSeconds in listOf(60, 0)) {
+            prefs = FailingCommits()
+            responses = 0
+            armed(graceSeconds)
+            lose()
+            auditChecks()
+            assertResponses(1)
+            refuse()
+            setNewPin()
+            assertResponsesAfterDisarm(1)
+            assertTrue(app.isPinUsable())
+        }
+    }
+
+    @Test
+    fun `a refused save of a new PIN after a missing key starts no second response`() =
+        refusedSaveAfterALoss(::keyGone) { refusedNewPin() }
+
+    @Test
+    fun `a refused save of a new PIN after a damaged record starts no second response`() =
+        refusedSaveAfterALoss(::damageRecord) { refusedNewPin() }
+
+    @Test
+    fun `a storage that refuses every write of the first save starts no second response`() =
+        refusedSaveAfterALoss(::keyGone) {
+            val disk = prefs as FailingCommits
+            disk.failCommits = true
+            // As on the PIN screens: without a PIN key there is no hash to save.
+            if (runCatching { PinManager.ensurePinKey(app::releasePinKey) }.isSuccess) refusedNewPin()
+            disk.failCommits = false
+        }
+
+    @Test
+    fun `a refused save does not hide a loss no audit check saw`() {
+        for (lose in listOf(::keyGone, ::damageRecord)) {
+            prefs = FailingCommits()
+            responses = 0
+            armed()
+            lose()
+            assertLost()
+            refusedNewPin()
+            assertLost()
+            setNewPin()
+            restart()
+            auditChecks()
+            assertResponses(1)
+            assertResponsesAfterDisarm(1)
+        }
+    }
+
+    @Test
+    fun `a refused save of the first PIN leaves no PIN and starts no response`() {
+        prefs = FailingCommits()
+        watchdog = open()
+        app = open()
+        refusedNewPin()
+        assertEquals(StoredPin.NotSet, app.readPin())
+        assertFalse(app.isPinSet())
+        setNewPin()
+        assertFalse("latched", app.consumeStateTamperFlag())
+        auditChecks(3)
+        assertResponses(0)
+        assertEquals(SecurityState.ARMED_COMPLIANT, app.getSecurityState())
+    }
+
+    @Test
+    fun `a refused change of the PIN keeps the old PIN, also after the next write and a restart`() {
+        prefs = FailingCommits()
+        armed()
+        val hash = PinManager().hashPin(NEW_PIN, SALT, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        refusedNewPin(verified = true, hash)
+        repeat(2) {
+            assertNotEquals(AuthPinSubmitDecision.Unlock, decideAuthPinSubmit(app, PinManager()::checkPin, NEW_PIN))
+            assertOldPinWorks()
+            restart()
+        }
+        auditChecks(3)
+        assertResponses(0)
+    }
+
+    @Test
+    fun `a PIN set without the old one after a refused save starts one response`() {
+        prefs = FailingCommits()
+        armed()
+        refusedNewPin()
+        assertOldPinWorks()
+        auditChecks()
+        assertResponses(0)
+        setNewPin()
+        auditChecks()
         assertResponses(1)
         assertResponsesAfterDisarm(1)
     }
@@ -645,6 +754,7 @@ class PinStatesTest {
     private companion object {
         const val PIN_KEY = "AirgatePinKey"
         const val OLD_PIN = "135790"
+        const val NEW_PIN = "246810"
         val KEY = SecretKeySpec(ByteArray(32) { 7 }, "HmacSHA256")
         val SALT = ByteArray(16) { 2 }
 

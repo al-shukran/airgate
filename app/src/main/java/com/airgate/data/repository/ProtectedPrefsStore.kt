@@ -527,8 +527,15 @@ internal class ProtectedPrefsStore(
      * success signal, unlike [protectedPutString] whose asynchronous apply()
      * cannot report disk failures. A refused or failed commit is recorded as an
      * operational failure ([markOperationalFailure]). [keyLost]: see [recordWritten].
+     * A failed commit still changes the values in memory, where every reader of this
+     * process finds them and the next write stores them; [undoRefused] puts the
+     * earlier ones back, exactly as they were.
      */
-    fun protectedPutAll(entries: List<Pair<String, String>>, keyLost: Boolean = false): Boolean {
+    fun protectedPutAll(
+        entries: List<Pair<String, String>>,
+        keyLost: Boolean = false,
+        undoRefused: Boolean = false
+    ): Boolean {
         // Encrypted under the lock too, as in [protectedPutString].
         synchronized(manifestLock) {
             val protected = try {
@@ -546,8 +553,12 @@ internal class ProtectedPrefsStore(
             } catch (e: IllegalStateException) {
                 return false
             }
+            val before = (protected.map { it.first } + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
             val committed = editor.commit()
             if (!committed) markOperationalFailure()
+            if (!committed && undoRefused) {
+                prefs.edit().also { undo -> before.forEach { (key, stored) -> undo.putString(key, stored) } }.commit()
+            }
             if (committed && created) anchor()
             if (committed) recordGeneration(generation)
             return committed
