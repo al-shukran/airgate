@@ -105,6 +105,7 @@ class UpdatedInstallRadioTest {
     private var crypto = RecordRefusingCrypto(JvmPrefsCrypto())
     private var binder = Binder()
     private val alarms = mutableListOf<ViolationType>()
+    private var elapsed = 0L
 
     /** Runs when the detector reports, before the engine handles it. */
     private var onReport: () -> Unit = {}
@@ -136,7 +137,7 @@ class UpdatedInstallRadioTest {
 
     /** A process start: a new store, engine and detector over the same stored state. */
     private fun start(updated: Boolean) {
-        repository = SecurityStateRepository(prefs, crypto, updatedInstallProvider = { updated }) { 0L }
+        repository = SecurityStateRepository(prefs, crypto, updatedInstallProvider = { updated }) { elapsed }
         val engine = ThreatEngine(
             context, repository, DhizukuManager(context, binder),
             alarmNotifier = object : AlarmNotifier(context) {
@@ -564,6 +565,80 @@ class UpdatedInstallRadioTest {
 
         restartNfcWithoutOffBroadcast()
 
+        assertEquals(listOf(NFC, NFC), alarms)
+    }
+
+    /** NFC on, more than a day, then [restart] and NFC on again; returns the points before and after. */
+    private fun pointsAcrossRestart(restart: () -> Unit): List<Int> {
+        nfc.setEnabled(true)
+        poll()
+        val before = repository.getStreak()
+        elapsed += 25 * 60 * 60 * 1000L
+        restart()
+        nfc.setEnabled(true)
+        nfcBroadcast(NfcAdapter.STATE_ON)
+        poll()
+        return listOf(before, repository.getStreak())
+    }
+
+    /** The NFC process restarts while NFC stays on: a start is announced, and [offReads] polls meet it before it is up. */
+    private fun restartNfcThatStaysOn(offReads: Int) {
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        nfc.setEnabled(offReads == 0)
+        poll(times = maxOf(offReads, 1))
+    }
+
+    @Test
+    fun `a scored NFC that stays on through a restart without an off broadcast is still in its episode`() {
+        for (offReads in listOf(0, 1, RadioStateDetector.OFF_POLLS_TO_SETTLE - 1)) {
+            prefs = InMemorySharedPreferences()
+            alarms.clear()
+            start(updated = false)
+            arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+
+            assertEquals("$offReads off reads", listOf(1, 1), pointsAcrossRestart { restartNfcThatStaysOn(offReads) })
+            assertEquals("$offReads off reads", listOf(NFC), alarms)
+        }
+    }
+
+    @Test
+    fun `an exempt NFC that stays on through a restart without an off broadcast is still in its episode`() {
+        start(updated = true)
+        arm(paranoid)
+
+        assertEquals(listOf(0, 0), pointsAcrossRestart { restartNfcThatStaysOn(offReads = 1) })
+
+        assertEquals(listOf(NFC), alarms)
+        assertTrue(repository.isExemptAfterUpdate(NFC))
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a scored NFC that restarts with an off broadcast starts a new episode`() {
+        start(updated = false)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+
+        val points = pointsAcrossRestart {
+            nfcBroadcast(NfcAdapter.STATE_OFF)
+            nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        }
+
+        assertEquals(listOf(1, 2), points)
+        assertEquals(listOf(NFC, NFC), alarms)
+    }
+
+    @Test
+    fun `a scored NFC off without a broadcast adds a point after a start that never ended`() {
+        start(updated = false)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+
+        val points = pointsAcrossRestart {
+            nfc.setEnabled(false)
+            nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+            poll(times = 360)
+        }
+
+        assertEquals(listOf(1, 2), points)
         assertEquals(listOf(NFC, NFC), alarms)
     }
 

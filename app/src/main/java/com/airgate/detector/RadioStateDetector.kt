@@ -76,8 +76,8 @@ class RadioStateDetector(
     /**
      * NFC announced that it turns on and was not on since. A start that is slow or
      * tried again reads as off for minutes, so off readings do not count toward the
-     * exemption until then. The announcement itself ends the alarm episode. Kept
-     * while paused, like [hotspotAnnouncedOn].
+     * exemption until then; settled ones still end the alarm episode. Kept while
+     * paused, like [hotspotAnnouncedOn].
      */
     private var nfcStarting = false
     private var shuttingDown = false
@@ -86,23 +86,26 @@ class RadioStateDetector(
      * The on episode of the hotspot or NFC, reported once. The radio counts as
      * seen off only when [OFF_POLLS_TO_SETTLE] polls in a row read it as off, which
      * also ends the episode. Fewer are no proof: NFC also reads as off while its
-     * service starts, restarts or does not answer. An off broadcast, or NFC
-     * announcing that it turns on, ends the episode alone, because a restart of NFC
-     * sends them too: the next on raises the alarm again. Every call holds
-     * [radioLatchLock].
+     * service starts, restarts or does not answer. An off broadcast ends the episode
+     * alone, because a restart of NFC sends it too: the next on raises the alarm
+     * again. NFC announcing that it turns on ends nothing: a restart can send that
+     * without an off broadcast while NFC stays on. Every call holds [radioLatchLock].
      */
     private inner class SwitchEpisode(private val type: ViolationType) {
         private var reported = false
         private var offPolls = 0
 
-        /** One live reading, null when unreadable or in transition. True when a new episode starts. */
-        fun onPoll(on: Boolean?): Boolean {
+        /**
+         * One live reading, null when unreadable or in transition. While the radio is
+         * [starting], settled off readings end the episode only. True when a new episode starts.
+         */
+        fun onPoll(on: Boolean?, starting: Boolean = false): Boolean {
             offPolls = if (on == false) minOf(offPolls + 1, OFF_POLLS_TO_SETTLE) else 0
             if (offPolls == OFF_POLLS_TO_SETTLE) {
                 reported = false
                 // Android 8 turns NFC off while the phone shuts down, and it is on
                 // again after the restart: that says nothing about the owner's choice.
-                if (!shuttingDown) onSeenOff(type)
+                if (!shuttingDown && !starting) onSeenOff(type)
             }
             return on == true && report()
         }
@@ -215,7 +218,7 @@ class RadioStateDetector(
         synchronized(radioLatchLock) {
             val on = readNfcEnabled(context)
             if (on == true) nfcStarting = false
-            if (nfc.onPoll(on.takeUnless { it == false && nfcStarting })) listener.onBreachDetected(nfcPollBreach())
+            if (nfc.onPoll(on, starting = nfcStarting)) listener.onBreachDetected(nfcPollBreach())
         }
     }
 
@@ -384,10 +387,9 @@ class RadioStateDetector(
             else -> null
         }
 
-        // An announced start is not on: an off may have passed without a broadcast.
         private fun isNfcOn(state: Int): Boolean? = when (state) {
             NfcAdapter.STATE_ON -> true
-            NfcAdapter.STATE_OFF, NfcAdapter.STATE_TURNING_ON -> false
+            NfcAdapter.STATE_OFF -> false
             else -> null
         }
 
