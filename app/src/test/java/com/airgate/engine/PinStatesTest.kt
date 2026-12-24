@@ -591,7 +591,7 @@ class PinStatesTest {
         watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
         drainProtectedWrites()
         crypto!!.failMacOnceFor += "protected_key_manifest"
-        watchdog.answerPin()
+        watchdog.answerTamper()
         drainProtectedWrites()
         assertTrue("the read did not fail", crypto!!.failMacOnceFor.isEmpty())
         assertEquals(StoredPin.NotSet, watchdog.readPin())
