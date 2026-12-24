@@ -17,6 +17,7 @@
 package com.airgate.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PinManager
 import com.airgate.domain.model.AppConfig
@@ -27,6 +28,7 @@ import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import com.airgate.testutil.crypto.FakeAndroidKeyStore.SpareKeyStep
 import com.airgate.ui.components.PinGateDecision
 import com.airgate.ui.components.resolvePinGate
 import org.junit.Assert.assertEquals
@@ -299,6 +301,57 @@ class KeystoreKeyReplacementTest {
 
     @Test
     fun `a Keystore that does not answer and gives no error keeps every key`() = unansweredLookupsKeepEveryKey(silent = true)
+
+    /** The keys look damaged or missing, and one step of the proof with the spare key fails. */
+    private fun aFailedStepKeepsEveryKey(step: SpareKeyStep) {
+        val stored = SecurityStateRepository(prefs)
+        stored.saveConfig(CONFIG)
+        setPin(stored, save = true)
+        val before = appKeys()
+        try {
+            for (alias in listOf(MASTER_KEY, MAC_KEY, PIN_KEY)) {
+                FakeAndroidKeyStore.failSpareKey(step)
+                FakeAndroidKeyStore.damage(alias)
+                assertThrows("$alias", Exception::class.java) {
+                    if (alias == PIN_KEY) PinManager.isPinKeyDamaged() else KeystoreManager(creation = KeyCreation.REPLACE)
+                }
+                assertEquals(alias, before, appKeys())
+                FakeAndroidKeyStore.repair(alias)
+            }
+        } finally {
+            FakeAndroidKeyStore.failSpareKey(null)
+        }
+        assertEquals(CONFIG, storedConfig())
+        assertTrue(SecurityStateRepository(prefs).isPinUsable())
+    }
+
+    @Test
+    fun `a spare key that cannot be created keeps every key`() = aFailedStepKeepsEveryKey(SpareKeyStep.CREATE)
+
+    @Test
+    fun `a spare key that is not listed keeps every key`() = aFailedStepKeepsEveryKey(SpareKeyStep.LIST)
+
+    @Test
+    fun `a spare key that cannot be read keeps every key`() = aFailedStepKeepsEveryKey(SpareKeyStep.READ)
+
+    @Test
+    fun `a spare key that cannot be used keeps every key`() = aFailedStepKeepsEveryKey(SpareKeyStep.USE)
+
+    @Test
+    fun `a spare key that cannot be deleted keeps every key`() = aFailedStepKeepsEveryKey(SpareKeyStep.DELETE)
+
+    @Test
+    fun `one failed read right after the proof keeps every key`() {
+        createPinKey()
+        val before = appKeys()
+        for (alias in listOf(MASTER_KEY, MAC_KEY)) {
+            FakeAndroidKeyStore.failNextRead(alias)
+            KeystoreManager(creation = KeyCreation.REPLACE)
+            assertEquals(alias, before, appKeys())
+        }
+        FakeAndroidKeyStore.failNextRead(PIN_KEY)
+        assertFalse(PinManager.isPinKeyDamaged())
+    }
 
     @Test
     fun `the first run creates the keys in an empty Keystore`() {
