@@ -29,6 +29,7 @@ import com.airgate.dhizuku.DhizukuBinderWrapper
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
@@ -41,11 +42,13 @@ import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.concurrent.thread
 
 /**
  * A settings key or MAC key that is replaced at the third failed audit check starts
@@ -108,7 +111,10 @@ class ReplacedKeyResponseTest {
     )
 
     private fun config(graceSeconds: Int) =
-        AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds, wipeThreshold = 3)
+        AppConfig(
+            isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds, wipeThreshold = 3,
+            selfTamperTier = ResponseTier.INSTANT_WIPE
+        )
 
     /** An armed, live phone with a threat score and violation records. */
     private fun armed(graceSeconds: Int, storage: SharedPreferences = InMemorySharedPreferences()) {
@@ -235,6 +241,43 @@ class ReplacedKeyResponseTest {
             assertResponses(1)
             assertNoOtherResponse("all keys", graceSeconds)
         }
+    }
+
+    @Test
+    fun `a restart right after the response finds nothing else`() {
+        armed(60)
+        // Writes the watchdog has not seen when it stores the loss.
+        repeat(3) { app.setClockBaseline("baseline $it") }
+        lose(MAC_KEY)
+        auditChecks(3)
+        assertResponses(1)
+        restart()
+        readEverything()
+        assertFalse(watchdog.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun `a lost value read while the loss is stored starts no second response`() {
+        val disk = InMemorySharedPreferences()
+        var onEdit: () -> Unit = {}
+        armed(0, object : SharedPreferences by disk {
+            override fun edit() = disk.edit().also { onEdit() }
+        })
+        lose(MAC_KEY)
+        auditChecks(2)
+        var latched = false
+        onEdit = {
+            onEdit = {}
+            thread { app.getVtReason(TYPE) }.join(1_000)
+            latched = ProtectedPrefsStore.consumeProcessTamperFlag()
+            thread { app.getVtReason(TYPE) }.join(1_000)
+        }
+        auditChecks()
+        assertTrue("the read latched no tamper", latched)
+        assertResponses(1)
+        disarmWithANewPin()
+        auditChecks(3)
+        assertResponses(1)
     }
 
     @Test
