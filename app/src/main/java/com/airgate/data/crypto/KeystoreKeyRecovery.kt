@@ -38,8 +38,9 @@ enum class KeyCreation {
  * the [UnrecoverableKeyException] a damaged key gives. One failure therefore says
  * nothing about the key: it is thrown, and no key is created or deleted. For
  * [KeyCreation.REPLACE], [isListed] throws unless the keystore just proved that it
- * works ([aliasesOnceProven]), and the key is read again after that. Values
- * protected with a replaced key can no longer be verified and fail closed at the
+ * works ([aliasesOnceProven]), and the key is read again after that. Both run
+ * twice before a key is deleted or created, so one failed read right after the
+ * proof changes nothing. Values protected with a replaced key can no longer be verified and fail closed at the
  * store layer.
  *
  * Pure and JVM-testable: the keystore operations are injected as lambdas.
@@ -50,17 +51,23 @@ internal class KeystoreKeyRecovery(
     private val deleteAlias: (String) -> Unit,
     private val generateKey: (String) -> Unit
 ) {
-    fun ensureKey(alias: String, creation: KeyCreation): SecretKey {
+    fun ensureKey(alias: String, creation: KeyCreation): SecretKey =
+        ensureKey(alias, creation, confirmed = creation != KeyCreation.REPLACE)
+
+    /** [confirmed]: a loss seen now is acted on, else everything is asked once more first. */
+    private fun ensureKey(alias: String, creation: KeyCreation, confirmed: Boolean): SecretKey {
         val listed = isListed(alias)
         try {
             readSecretKey(alias)?.let { return it }
         } catch (e: UnrecoverableKeyException) {
             // Listed by a keystore that works, so the key itself is damaged.
             if (creation != KeyCreation.REPLACE || !listed) throw e
+            if (!confirmed) return ensureKey(alias, creation, confirmed = true)
             deleteAlias(alias)
             return create(alias)
         }
         if (listed || creation == KeyCreation.NEVER) throw UnrecoverableKeyException("the key $alias could not be read")
+        if (!confirmed) return ensureKey(alias, creation, confirmed = true)
         return create(alias)
     }
 

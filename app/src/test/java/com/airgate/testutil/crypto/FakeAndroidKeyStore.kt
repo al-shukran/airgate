@@ -16,10 +16,12 @@
 
 package com.airgate.testutil.crypto
 
+import com.airgate.testutil.crypto.FakeAndroidKeyStore.SpareKeyStep
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.Key
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.ProviderException
@@ -112,6 +114,13 @@ object FakeAndroidKeyStore {
         @Volatile
         var failKeyUse = false
 
+        /** See [FakeAndroidKeyStore.failSpareKey]. */
+        @Volatile
+        var failedStep: SpareKeyStep? = null
+
+        /** See [FakeAndroidKeyStore.failNextRead]. */
+        val failNextRead: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
         /** See [FakeAndroidKeyStore.damage]. */
         val damaged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     }
@@ -150,6 +159,28 @@ object FakeAndroidKeyStore {
         Registry.damaged -= alias
     }
 
+    /** Makes only the next read of the key of [alias] fail, as a damaged key does. */
+    fun failNextRead(alias: String) {
+        Registry.failNextRead += alias
+    }
+
+    /** What the app does with the spare key that proves the Keystore works. */
+    enum class SpareKeyStep { CREATE, LIST, READ, USE, DELETE }
+
+    /**
+     * Makes one [step] with the spare key fail and every other one work; null ends
+     * it. A failed [SpareKeyStep.CREATE] leaves the key that was there, as on
+     * Android 12 and later. A failed [SpareKeyStep.LIST] lists no alias, and a
+     * [damage]d key is then not found without an error, as on Android 8 to 11.
+     */
+    fun failSpareKey(step: SpareKeyStep?) {
+        Registry.failedStep = step
+    }
+
+    internal fun failsSpareKey(alias: String, step: SpareKeyStep) = alias == SPARE_KEY && Registry.failedStep == step
+
+    private const val SPARE_KEY = "AirgateKeystoreProbe"
+
     /** Aliases generated since [Registry.generatedOn] was last cleared, by the thread they were generated on. */
     fun generatedOn(): Map<String, Thread> = HashMap(Registry.generatedOn)
 
@@ -172,6 +203,7 @@ class FakeAndroidKeyStoreSpi : KeyStoreSpi() {
     override fun engineStore(stream: OutputStream?, password: CharArray?) = Unit
 
     private val damaged = FakeAndroidKeyStore.Registry.damaged
+    private val failedStep get() = FakeAndroidKeyStore.Registry.failedStep
 
     private fun found(alias: String) = !failing && alias !in damaged && keys.containsKey(alias)
 
@@ -179,14 +211,20 @@ class FakeAndroidKeyStoreSpi : KeyStoreSpi() {
     override fun engineIsKeyEntry(alias: String): Boolean = found(alias)
     override fun engineIsCertificateEntry(alias: String): Boolean = false
     override fun engineDeleteEntry(alias: String) {
+        if (FakeAndroidKeyStore.failsSpareKey(alias, SpareKeyStep.DELETE)) throw KeyStoreException("Failed to delete entry")
         keys.remove(alias)
         damaged.remove(alias)
     }
     override fun engineSize(): Int = keys.size
-    override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (failing) emptySet() else keys.keys)
+    override fun engineAliases(): Enumeration<String> = Collections.enumeration(if (failing || failedStep == SpareKeyStep.LIST) emptySet() else keys.keys)
 
     override fun engineGetKey(alias: String, password: CharArray?): Key? {
         if (failing && FakeAndroidKeyStore.Registry.silentLookups) return null
+        if (alias in damaged && failedStep == SpareKeyStep.LIST) return null
+        if (FakeAndroidKeyStore.Registry.failNextRead.remove(alias) || FakeAndroidKeyStore.failsSpareKey(alias, SpareKeyStep.READ)) {
+            throw java.security.UnrecoverableKeyException("Failed to obtain information about key")
+        }
+        if (FakeAndroidKeyStore.failsSpareKey(alias, SpareKeyStep.USE)) return UnusableKey
         if (failing || alias in damaged || FakeAndroidKeyStore.Registry.failKeyUse && keys.containsKey(alias)) throw java.security.UnrecoverableKeyException("Failed to obtain information about key")
         return keys[alias]
     }
@@ -210,6 +248,13 @@ class FakeAndroidKeyStoreSpi : KeyStoreSpi() {
         throw UnsupportedOperationException("certificate entries are not supported by the fake keystore")
 }
 
+/** A key every cipher and MAC refuses. */
+private object UnusableKey : SecretKey {
+    override fun getAlgorithm() = "AES"
+    override fun getFormat(): String? = null
+    override fun getEncoded(): ByteArray? = null
+}
+
 /**
  * Delegating [KeyGeneratorSpi]: generates a real key of [algorithm] on the JVM
  * and stores it in the fake keystore's registry under the alias carried by the
@@ -231,6 +276,7 @@ abstract class FakeKeyGeneratorSpi(private val algorithm: String) : KeyGenerator
     override fun engineInit(keysize: Int, random: SecureRandom?) { this.random = random ?: SecureRandom() }
 
     override fun engineGenerateKey(): SecretKey {
+        if (FakeAndroidKeyStore.failsSpareKey(alias, SpareKeyStep.CREATE)) throw ProviderException("Keystore operation failed")
         // As on the platform: the old key goes before the new one is made.
         FakeAndroidKeyStore.Registry.keys.remove(alias)
         FakeAndroidKeyStore.Registry.damaged.remove(alias)

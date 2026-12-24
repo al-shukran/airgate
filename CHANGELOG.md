@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The proof that the Keystore works and the read of the key run twice before a key is replaced or an Armed PIN counts as lost because of a damaged key. One failed read right after the proof no longer costs a healthy key.
+
 ## [0.1.4] - 2026-12-24
 
 ### Added
