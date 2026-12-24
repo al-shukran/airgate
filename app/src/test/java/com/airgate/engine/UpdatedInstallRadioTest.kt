@@ -534,6 +534,39 @@ class UpdatedInstallRadioTest {
         assertNoPointAndNoWipe()
     }
 
+    /** On, then off without a broadcast, then a start that reads as off for longer than the off count, then on. */
+    private fun restartNfcWithoutOffBroadcast() {
+        nfc.setEnabled(true)
+        poll()
+        nfc.setEnabled(false)
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        poll(times = 2 * RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        nfc.setEnabled(true)
+        poll()
+    }
+
+    @Test
+    fun `an exempt NFC that announces a start alarms again when on, and stays exempt`() {
+        start(updated = true)
+        arm(paranoid)
+
+        restartNfcWithoutOffBroadcast()
+
+        assertEquals(listOf(NFC, NFC), alarms)
+        assertTrue(repository.isExemptAfterUpdate(NFC))
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a scored NFC that announces a start alarms again when on`() {
+        start(updated = false)
+        arm(live.copy(notificationsPerBreach = 2))
+
+        restartNfcWithoutOffBroadcast()
+
+        assertEquals(listOf(NFC, NFC), alarms)
+    }
+
     @Test
     fun `a first start while paused keeps the exemption for the first armed one`() {
         start(updated = true)

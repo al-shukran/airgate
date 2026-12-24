@@ -75,8 +75,9 @@ class RadioStateDetector(
 
     /**
      * NFC announced that it turns on and was not on since. A start that is slow or
-     * tried again reads as off for minutes, so an off reading says nothing until then.
-     * Kept while paused, like [hotspotAnnouncedOn].
+     * tried again reads as off for minutes, so off readings do not count toward the
+     * exemption until then. The announcement itself ends the alarm episode. Kept
+     * while paused, like [hotspotAnnouncedOn].
      */
     private var nfcStarting = false
     private var shuttingDown = false
@@ -85,9 +86,10 @@ class RadioStateDetector(
      * The on episode of the hotspot or NFC, reported once. The radio counts as
      * seen off only when [OFF_POLLS_TO_SETTLE] polls in a row read it as off, which
      * also ends the episode. Fewer are no proof: NFC also reads as off while its
-     * service starts, restarts or does not answer. An off broadcast ends the episode
-     * alone, because a restart of NFC sends one too: the next on raises the alarm
-     * again. Every call holds [radioLatchLock].
+     * service starts, restarts or does not answer. An off broadcast, or NFC
+     * announcing that it turns on, ends the episode alone, because a restart of NFC
+     * sends them too: the next on raises the alarm again. Every call holds
+     * [radioLatchLock].
      */
     private inner class SwitchEpisode(private val type: ViolationType) {
         private var reported = false
@@ -382,9 +384,10 @@ class RadioStateDetector(
             else -> null
         }
 
+        // An announced start is not on: an off may have passed without a broadcast.
         private fun isNfcOn(state: Int): Boolean? = when (state) {
             NfcAdapter.STATE_ON -> true
-            NfcAdapter.STATE_OFF -> false
+            NfcAdapter.STATE_OFF, NfcAdapter.STATE_TURNING_ON -> false
             else -> null
         }
 
