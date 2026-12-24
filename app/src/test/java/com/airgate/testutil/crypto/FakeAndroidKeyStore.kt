@@ -114,6 +114,10 @@ object FakeAndroidKeyStore {
         @Volatile
         var failKeyUse = false
 
+        /** Runs before a key is generated, with its alias. [AndroidKeyStoreRule] ends it before each test. */
+        @Volatile
+        var onGenerate: (String) -> Unit = {}
+
         /** See [FakeAndroidKeyStore.failSpareKey]. */
         @Volatile
         var failedStep: SpareKeyStep? = null
@@ -276,6 +280,7 @@ abstract class FakeKeyGeneratorSpi(private val algorithm: String) : KeyGenerator
     override fun engineInit(keysize: Int, random: SecureRandom?) { this.random = random ?: SecureRandom() }
 
     override fun engineGenerateKey(): SecretKey {
+        FakeAndroidKeyStore.Registry.onGenerate(alias)
         // As on the platform: the old key goes before the new one is made.
         FakeAndroidKeyStore.Registry.keys.remove(alias)
         FakeAndroidKeyStore.Registry.damaged.remove(alias)

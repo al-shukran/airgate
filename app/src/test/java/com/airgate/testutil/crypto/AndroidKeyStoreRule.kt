@@ -38,22 +38,7 @@ class AndroidKeyStoreRule : TestRule {
     override fun apply(base: Statement, description: Description): Statement =
         object : Statement() {
             override fun evaluate() {
-                // A write an earlier test left on the write thread lands before the keystore is reset.
-                drainProtectedWrites()
-                FakeAndroidKeyStore.install()
-                FakeAndroidKeyStore.failLookups(false)
-                FakeAndroidKeyStore.failKeyUse(false)
-                FakeAndroidKeyStore.Registry.damaged.clear()
-                FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
-                // The PIN key goes with the PIN record, as on a device whose app data is cleared.
-                FakeAndroidKeyStore.Registry.keys.remove("AirgatePinKey")
-                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
-                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
-                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
-                FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockFloor.") }
-                // The app's own keys exist before any screen runs.
-                KeystoreManager()
-                FakeAndroidKeyStore.clearGeneratedOn()
+                reset()
                 try {
                     base.evaluate()
                 } finally {
@@ -61,4 +46,26 @@ class AndroidKeyStoreRule : TestRule {
                 }
             }
         }
+
+    /** The keystore of a new install; also for a test that goes through several. */
+    fun reset() {
+        // A write an earlier test left on the write thread lands before the keystore is reset.
+        drainProtectedWrites()
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.failLookups(false)
+        FakeAndroidKeyStore.failKeyUse(false)
+        FakeAndroidKeyStore.Registry.damaged.clear()
+        FakeAndroidKeyStore.Registry.onGenerate = {}
+        KeystoreManager.keyReplaced.set(false)
+        FakeAndroidKeyStore.Registry.keys.remove("AirgateStateAnchor")
+        // The PIN key goes with the PIN record, as on a device whose app data is cleared.
+        FakeAndroidKeyStore.Registry.keys.remove("AirgatePinKey")
+        FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateLiveArmed") }
+        FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
+        FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
+        FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockFloor.") }
+        // The app's own keys exist before any screen runs.
+        KeystoreManager()
+        FakeAndroidKeyStore.clearGeneratedOn()
+    }
 }
