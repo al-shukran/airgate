@@ -105,12 +105,13 @@ class LostPinDisarmTest {
         drainProtectedWrites()
     }
 
-    /** As the PIN screens do it. */
-    private fun setPin(repository: SecurityStateRepository, pin: String) {
+    /** As the PIN screens do it; [cutOff]: the app ends right after the save. */
+    private fun setPin(repository: SecurityStateRepository, pin: String, cutOff: Boolean = false) {
         val manager = PinManager()
         val salt = manager.generateSalt()
         val hash = manager.hashNewPin(pin, salt, repository::releasePinKey)
         assertTrue(repository.savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+        if (!cutOff) repository.clearPinFailures()
     }
 
     /** The watchdog's repository of an armed, live phone. */
@@ -184,8 +185,7 @@ class LostPinDisarmTest {
     @Test
     fun `a damaged PIN record, no grace`() = disarmEndsTheResponse(0, lose = damageRecord)
 
-    @Test
-    fun `all keys lost, a new PIN disarms`() {
+    private fun allKeysLostANewPinDisarms(cutOff: Boolean) {
         armed(60)
         FakeAndroidKeyStore.Registry.keys.clear()
         val watchdog = open()
@@ -194,16 +194,24 @@ class LostPinDisarmTest {
 
         val screen = open()
         assertEquals(StoredPin.Lost, screen.readPin())
-        setPin(screen, "246810")
-        // The PIN lockout was kept under the lost keys: the first try starts its first step, 30 seconds.
+        setPin(screen, "246810", cutOff)
         fun tryPin() = decideAuthPinSubmit(screen, PinManager()::checkPin, "246810")
-        assertEquals(AuthPinSubmitDecision.Locked(elapsed + 30_000), tryPin())
-        elapsed += 31_000
+        if (cutOff) {
+            // The PIN lockout was kept under the lost keys: the first try starts its first step, 30 seconds.
+            assertEquals(AuthPinSubmitDecision.Locked(elapsed + 30_000), tryPin())
+            elapsed += 31_000
+        }
         assertEquals(AuthPinSubmitDecision.Unlock, tryPin())
         assertTrue(engine(screen).cancelPendingWipe())
         assertEquals(SecurityState.ARMED_COMPLIANT, open().getSecurityState())
         assertTrue(open().isPinUsable())
     }
+
+    @Test
+    fun `all keys lost, the first try with a new PIN disarms`() = allKeysLostANewPinDisarms(cutOff = false)
+
+    @Test
+    fun `all keys lost, the app ends before the old failed tries are cleared`() = allKeysLostANewPinDisarms(cutOff = true)
 
     @Test
     fun `a PIN set before the first audit check does not hide the loss`() {
