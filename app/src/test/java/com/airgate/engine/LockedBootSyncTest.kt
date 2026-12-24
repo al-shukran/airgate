@@ -35,6 +35,7 @@ import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.drainProtectedWrites
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -461,6 +462,8 @@ class LockedBootSyncTest {
     }
 
     private fun startAgain() {
+        // A write still queued would belong to the process that ended.
+        drainProtectedWrites()
         prefs = prefs.afterRestart()
         repository = repository()
     }
