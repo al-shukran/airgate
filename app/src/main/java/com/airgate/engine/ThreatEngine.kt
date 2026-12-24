@@ -389,8 +389,12 @@ class ThreatEngine(
      * ([reconcileUnreadCountdown]).
      */
     fun reconcilePendingWipe() {
+        synchronized(wipeTransitionLock) { reconcileCountdown(resumeRecordedCountdown()) }
+    }
+
+    /** [resumed] is the answer of [resumeRecordedCountdown], called just before. See [reconcilePendingWipe]. */
+    private fun reconcileCountdown(resumed: Boolean?) {
         synchronized(wipeTransitionLock) {
-            val resumed = resumeRecordedCountdown()
             // A running countdown is a wipe already decided: pausing the watchdog
             // does not stop it. Only a PIN-verified disarm (cancelPendingWipe)
             // moves the state out of COUNTDOWN_WIPE.
@@ -438,12 +442,13 @@ class ThreatEngine(
      * state goes back to the countdown, with that deadline and never a new window, in the
      * mode the device-protected record of the same countdown holds. The settings in force
      * now decide only when that mode is not recorded. False when there is none, null when
-     * that cannot be read now. The caller holds [wipeTransitionLock] and sets the alarm.
+     * that cannot be read now ([outage]: see [decisionConfig]). The caller holds
+     * [wipeTransitionLock] and sets the alarm.
      */
-    private fun resumeRecordedCountdown(): Boolean? {
+    private fun resumeRecordedCountdown(outage: Boolean = false): Boolean? {
         val deadline = repository.readUnresumedDeadline() ?: return null
         if (deadline <= 0L) return false
-        val config = repository.readConfig() ?: return null
+        val config = decisionConfig(outage) ?: return null
         val live = repository.lockedBootCountdownOf(deadline)?.live ?: !config.dryRunMode
         repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, deadline, live)
         raiseCountdownAlarm()
@@ -504,6 +509,10 @@ class ThreatEngine(
      * decision depends on; a countdown that is due is then tried again. When the
      * failure lasted ([outage]) an unreadable state no longer holds the response
      * back, but a recorded deadline still counts as a running countdown.
+     *
+     * A countdown not taken up yet is taken up before any setting is read, and then
+     * decided like a running one: its deadline stands, or, without a grace window or
+     * exact alarms now, the wipe runs at once in the mode the countdown started in.
      */
     fun executeWipeState(
         graceElapsed: Boolean = false,
@@ -525,6 +534,19 @@ class ThreatEngine(
             // A wipe that already executed is final: a later breach or audit tick
             // must not start another countdown or run the wipe again.
             if (state == SecurityState.WIPING) return true
+            var resumed: Boolean? = false
+            if (state != SecurityState.COUNTDOWN_WIPE && !elapsed) {
+                resumed = resumeRecordedCountdown(outage)
+                if (resumed == null && !outage) return waitForCountdown(graceElapsed)
+                if (resumed == true) {
+                    state = SecurityState.COUNTDOWN_WIPE
+                    // As above: while the failure lasts, the deadline stands whatever the settings say.
+                    if (outage) {
+                        reconcileCountdown(resumed)
+                        return true
+                    }
+                }
+            }
             val config = decisionConfig(outage) ?: return waitForCountdown(graceElapsed)
             val countdownWanted = !elapsed && config.graceWindowSeconds > 0
             if (countdownWanted && graceWipeScheduler.canScheduleExactAlarms()) {
@@ -532,12 +554,9 @@ class ThreatEngine(
                 // must not re-arm it. The absolute wipe deadline stands, so repeated
                 // breaches cannot postpone the wipe indefinitely. Only the deadline
                 // reaching or the owner disarming moves the state.
-                if (state == SecurityState.COUNTDOWN_WIPE) return true
-                // The same for a countdown the start could not take up yet.
-                val unresumed = repository.readUnresumedDeadline()
-                if (unresumed == null && !outage) return waitForCountdown(graceElapsed)
-                if (unresumed != null && unresumed > 0L) {
-                    reconcilePendingWipe()
+                if (state == SecurityState.COUNTDOWN_WIPE) {
+                    // One taken up just now still needs its alarm.
+                    if (resumed == true) reconcileCountdown(resumed)
                     return true
                 }
                 // The countdown runs in the mode in force now: a later settings
