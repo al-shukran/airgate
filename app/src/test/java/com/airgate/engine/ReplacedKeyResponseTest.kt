@@ -1,0 +1,359 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.engine
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.ProtectedPrefsStore
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ScoringGroup
+import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
+import com.airgate.service.AuditLoop
+import com.airgate.service.PostureAudit
+import com.airgate.testutil.FailingCommits
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import com.airgate.testutil.drainProtectedWrites
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * A settings key or MAC key that is replaced at the third failed audit check starts
+ * one tamper response: the values lost with it start no other one when they are
+ * read, and a later change of a stored value still does.
+ */
+@RunWith(AndroidJUnit4::class)
+class ReplacedKeyResponseTest {
+
+    @get:Rule
+    val keyStoreRule = AndroidKeyStoreRule()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val keys get() = FakeAndroidKeyStore.Registry.keys
+    private var prefs: SharedPreferences = InMemorySharedPreferences()
+    private var elapsed = 5_000L
+
+    /** New countdowns and wipe requests. */
+    private var responses = 0
+
+    /** The watchdog and the app each open their own repository. */
+    private lateinit var watchdog: SecurityStateRepository
+    private lateinit var app: SecurityStateRepository
+
+    private val dhizuku = DhizukuManager(context, object : DhizukuBinderWrapper {
+        override fun isPermissionGranted() = true
+        override fun bindUserService(componentName: ComponentName, connection: Any) = true
+        override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
+        override fun addUserRestriction(admin: ComponentName, key: String) = true
+        override fun clearUserRestriction(admin: ComponentName, key: String) = true
+        override fun wipeDevice(flags: Int): Boolean { responses++; return true }
+    })
+
+    private val notifier = object : AlarmNotifier(context) {
+        override fun launch(event: BreachEvent) {}
+        override fun launchCountdown() {}
+        override fun launchWipeFailure() {}
+    }
+
+    private val scheduler = object : GraceWipeScheduler(ContextWrapper(null), { 0L }) {
+        override fun canScheduleExactAlarms() = true
+        override fun schedule(config: AppConfig): WipeScheduleResult { responses++; return WipeScheduleResult.EXACT_SCHEDULED }
+        override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED
+        override fun cancel() {}
+    }
+
+    @Before
+    fun clearLatches() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+    }
+
+    private fun open() = SecurityStateRepository(prefs, elapsedRealtimeProvider = { elapsed })
+
+    private fun engine(repository: SecurityStateRepository) =
+        ThreatEngine(context, repository, dhizuku, alarmNotifier = notifier, graceWipeScheduler = scheduler)
+
+    private fun savePin(repository: SecurityStateRepository) = assertTrue(
+        repository.savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+    )
+
+    private fun config(graceSeconds: Int) =
+        AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds, wipeThreshold = 3)
+
+    /** An armed, live phone with a threat score and violation records. */
+    private fun armed(graceSeconds: Int, storage: SharedPreferences = InMemorySharedPreferences()) {
+        keyStoreRule.reset()
+        clearLatches()
+        prefs = storage
+        responses = 0
+        watchdog = open()
+        savePin(watchdog)
+        assertEquals(config(graceSeconds), watchdog.saveConfig(config(graceSeconds), armedPinVerified = true))
+        watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        app = open()
+        // Written by another repository than the one that meets the loss.
+        app.countScoringGroupPoint(TYPE)
+        app.recordVtBreach(TYPE)
+        app.recordVtReason(TYPE, "Bluetooth was turned on")
+        app.shouldTriggerAlarmAlert(TYPE, 5, 10)
+        app.incrementDhizukuFailures()
+        app.setClockBaseline("baseline")
+        auditChecks()
+        assertResponses(0)
+    }
+
+    /** One audit check as the watchdog runs it. */
+    private fun auditChecks(times: Int = 1) = repeat(times) {
+        elapsed += 10_000L
+        AuditLoop.tick(
+            ensureNetworkRegistration = {}, checkWifiRadioState = {}, checkRadioState = {}, checkSettingsState = {},
+            checkTamperOnly = { PostureAudit(context, watchdog, dhizuku, engine(watchdog), expectedSignatureHash = "x").checkTamperOnly() },
+            checkpointClock = { watchdog.checkpointClock() }
+        )
+        drainProtectedWrites()
+    }
+
+    private fun restart() {
+        prefs = (prefs as? FailingCommits)?.afterRestart() ?: prefs.afterRestart()
+        clearLatches()
+        watchdog = open()
+        app = open()
+    }
+
+    /** The key of every open repository is gone, as on a phone; what they read before stays cached. */
+    private fun lose(vararg aliases: String, how: (String) -> Unit = { keys.remove(it) }) {
+        // On the JVM a key outlives its alias: three failures make the stores ask for the healthy keys again.
+        repeat(3) {
+            ProtectedPrefsStore.markOperationalFailure()
+            app.consumeKeystoreOutage()
+        }
+        aliases.forEach(how)
+    }
+
+    /** Every stored value, as the screens and the detectors read them. */
+    private fun readEverything() {
+        app = open()
+        app.readConfig()
+        app.getStreak()
+        app.getSecurityState()
+        app.getAllVtCounts()
+        ViolationType.values().forEach { app.getVtReason(it) }
+        ScoringGroup.values().forEach { app.isScoringGroupClaimedToday(it) }
+        app.shouldTriggerAlarmAlert(TYPE, 5, 10)
+        app.getClockBaseline()
+        app.getDhizukuConsecutiveFailures()
+        app.getPinFailedAttempts()
+        app.readPinLockoutUntil()
+        app.isPinSet()
+        app.getPendingAlarm()
+        app.isWipeRetryPending()
+        app.getCountdownLive()
+        app.getWipeRanLive()
+        app.getMonotonicNow()
+        drainProtectedWrites()
+    }
+
+    private fun assertResponses(expected: Int, message: String = "") = assertEquals("responses $message", expected, responses)
+
+    private fun disarmWithANewPin() {
+        savePin(app)
+        assertTrue(engine(app).cancelPendingWipe())
+    }
+
+    /** A disarm, saved settings, every value read, 5 minutes of audit checks, and all of it after a restart. */
+    private fun assertNoOtherResponse(case: String, graceSeconds: Int) {
+        readEverything()
+        disarmWithANewPin()
+        readEverything()
+        auditChecks()
+        assertResponses(1, "$case, before the settings are saved")
+        app.saveConfig(config(graceSeconds), armedPinVerified = true)
+        assertEquals(config(graceSeconds), open().readConfig())
+        for (restarted in listOf(false, true)) {
+            if (restarted) restart()
+            readEverything()
+            auditChecks(30)
+            assertResponses(1, "$case, restarted: $restarted")
+            assertEquals(SecurityState.ARMED_COMPLIANT, open().getSecurityState())
+        }
+    }
+
+    private fun forEachLoss(test: (case: String, graceSeconds: Int) -> Unit) {
+        val ways = mapOf<String, (String) -> Unit>("missing" to { keys.remove(it) }, "damaged" to { FakeAndroidKeyStore.damage(it) })
+        for (graceSeconds in listOf(60, 0)) for (alias in listOf(MASTER_KEY, MAC_KEY)) for ((name, way) in ways) for (restarted in listOf(false, true)) {
+            armed(graceSeconds)
+            lose(alias, how = way)
+            if (restarted) restart()
+            val case = "$alias $name, grace $graceSeconds, restarted before the third check: $restarted"
+            auditChecks(2)
+            assertResponses(0, case)
+            auditChecks()
+            assertResponses(1, case)
+            test(case, graceSeconds)
+        }
+    }
+
+    @Test
+    fun `one replaced key starts one response`() = forEachLoss(::assertNoOtherResponse)
+
+    @Test
+    fun `all keys lost at once start one response`() {
+        for (graceSeconds in listOf(60, 0)) {
+            armed(graceSeconds)
+            lose(*keys.keys.toTypedArray())
+            auditChecks(3)
+            assertResponses(1)
+            assertNoOtherResponse("all keys", graceSeconds)
+        }
+    }
+
+    @Test
+    fun `settings the watchdog had read are kept, and a grace window with them`() {
+        armed(60)
+        lose(MASTER_KEY)
+        auditChecks(3)
+        assertEquals(SecurityState.COUNTDOWN_WIPE, watchdog.getSecurityState())
+        assertEquals(60_000L, watchdog.getWipeRemainingMs())
+        assertEquals(config(60), open().readConfig())
+    }
+
+    @Test
+    fun `lost values read as the strictest ones, never as none`() {
+        armed(60)
+        lose(MAC_KEY)
+        restart()
+        auditChecks(3)
+        val reader = open()
+        assertEquals(AppConfig.MAX_WIPE_THRESHOLD, reader.getStreak())
+        assertEquals(1, reader.readConfig()!!.wipeThreshold)
+        assertEquals(null, reader.getVtReason(TYPE))
+    }
+
+    @Test
+    fun `a later change of a stored value starts its own response`() {
+        val changes = mapOf<String, (String) -> String?>(
+            "edited" to { "enc:" + it.removePrefix("enc:").reversed() },
+            "deleted" to { null },
+            "the value from before the loss" to { before.getValue(it) }
+        )
+        for (key in listOf("streak", "security_state", "config_wipe_threshold", "protected_vt_count_${TYPE.name}")) for ((name, change) in changes) {
+            armed(60)
+            before = prefs.all.filterValues { it is String }.mapValues { it.value as String }
+            lose(MAC_KEY)
+            auditChecks(3)
+            assertResponses(1)
+            disarmWithANewPin()
+            auditChecks()
+            assertResponses(1)
+
+            val value = if (name.startsWith("the value")) change(key) else change(prefs.getString(key, null)!!)
+            prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.commit()
+            readEverything()
+            auditChecks()
+            assertResponses(2, "$key $name")
+        }
+    }
+
+    private var before = emptyMap<String, String>()
+
+    @Test
+    fun `a second replaced key starts its own response`() {
+        armed(60)
+        lose(MAC_KEY)
+        auditChecks(3)
+        disarmWithANewPin()
+        auditChecks()
+        lose(MASTER_KEY)
+        auditChecks(3)
+        assertResponses(2)
+        disarmWithANewPin()
+        readEverything()
+        auditChecks(30)
+        assertResponses(2)
+    }
+
+    /** A countdown that runs when the key is lost. */
+    private fun startedCountdown(): Long {
+        armed(60)
+        engine(watchdog).processSelfDefenseBreach("start a countdown")
+        assertResponses(1)
+        return watchdog.getWipeDeadline()
+    }
+
+    @Test
+    fun `a running countdown keeps its deadline and ends in its wipe`() {
+        for (alias in listOf(MASTER_KEY, MAC_KEY)) {
+            val deadline = startedCountdown()
+            lose(alias)
+            auditChecks(4)
+            assertResponses(1, alias)
+            for (repository in listOf(watchdog, open())) {
+                assertEquals(alias, SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+                assertEquals(alias, deadline, repository.getWipeDeadline())
+            }
+            elapsed += 60_000L
+            engine(open()).executeWipeState(graceElapsed = true)
+            assertResponses(2, "$alias: the wipe")
+        }
+    }
+
+    @Test
+    fun `a countdown whose deadline is lost with all keys is not forgotten`() {
+        startedCountdown()
+        lose(*keys.keys.toTypedArray())
+        auditChecks(3)
+        val reader = open()
+        assertEquals(SecurityState.COUNTDOWN_WIPE, reader.getSecurityState())
+        assertTrue(reader.getWipeRemainingMs() in 1L..60_000L)
+    }
+
+    @Test
+    fun `a storage that refuses the write at the third check leads to one response`() {
+        val disk = FailingCommits()
+        armed(60, disk)
+        lose(MAC_KEY)
+        auditChecks(2)
+        disk.failCommits = true
+        auditChecks()
+        assertResponses(1)
+        disk.failCommits = false
+        auditChecks()
+        assertNoOtherResponse("refused write", 60)
+    }
+
+    private companion object {
+        const val MASTER_KEY = "AirgateMasterKey"
+        const val MAC_KEY = "AirgateHmacKey"
+        val TYPE = ViolationType.BLUETOOTH_ACTIVITY
+    }
+}

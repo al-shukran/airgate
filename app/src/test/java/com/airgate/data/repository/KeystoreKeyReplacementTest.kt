@@ -23,6 +23,7 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.ui.components.PinGateDecision
@@ -132,12 +133,62 @@ class KeystoreKeyReplacementTest {
             assertTrue(failedCheck(repository))
 
             assertNotSame(before, keys[alias])
-            ProtectedPrefsStore.consumeProcessTamperFlag()
-            repository.readConfig()
-            assertTrue("values kept under the lost key read as damaged", ProtectedPrefsStore.consumeProcessTamperFlag())
+            assertEquals("values kept under the lost key read as damaged", 1, repository.readConfig()!!.wipeThreshold)
+            assertFalse("but latch no tamper of their own", ProtectedPrefsStore.consumeProcessTamperFlag())
+            assertTrue("the loss waits for its response", repository.consumeStateTamperFlag())
+            repository.answerTamper()
+            assertFalse(repository.consumeStateTamperFlag())
             repository.saveConfig(CONFIG)
             assertEquals("values can be stored again", CONFIG, storedConfig())
         }
+    }
+
+    @Test
+    fun `a loss whose response was not decided is still answered after a restart, once`() {
+        SecurityStateRepository(prefs).saveConfig(CONFIG)
+        keys.remove(MAC_KEY)
+        val repository = SecurityStateRepository(prefs)
+        repeat(3) { failedCheck(repository) }
+
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        val restarted = SecurityStateRepository(prefs.afterRestart())
+        repeat(2) { assertTrue(restarted.consumeStateTamperFlag()) }
+        restarted.answerTamper()
+        assertFalse(restarted.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun `an answer the Keystore refuses is kept and stored later`() {
+        val crypto = FailingReadsCrypto()
+        val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED
+        val store = ProtectedPrefsStore(prefs, crypto)
+        val state = EnforcementStateStore(prefs, store)
+        store.protectedPutString(mark, "true")
+        assertTrue(state.isKeyLossUnanswered())
+        crypto.failAll()
+        state.answerKeyLoss()
+        crypto.failAll(false)
+        assertFalse(state.isKeyLossUnanswered())
+        assertEquals("true", store.readProtectedValue(mark))
+
+        state.storeUnstored()
+        assertEquals("false", store.readProtectedValue(mark))
+    }
+
+    @Test
+    fun `an earlier answer still to be stored does not hide a new loss`() {
+        val crypto = FailingReadsCrypto()
+        val store = ProtectedPrefsStore(prefs, crypto)
+        val state = EnforcementStateStore(prefs, store)
+        crypto.failAll()
+        state.answerKeyLoss()
+        crypto.failAll(false)
+        store.protectedPutString(EnforcementStateStore.KEY_LOSS_UNANSWERED, "true")
+        state.forgetEarlierKeyLossAnswer()
+
+        assertTrue(state.isKeyLossUnanswered())
+        state.storeUnstored()
+        assertTrue(state.isKeyLossUnanswered())
     }
 
     private fun unansweredLookupsKeepEveryKey(silent: Boolean) {

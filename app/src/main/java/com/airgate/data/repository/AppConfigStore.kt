@@ -205,6 +205,26 @@ internal class AppConfigStore(
         )
     }
 
+    private fun entriesOf(config: AppConfig): List<Pair<String, String>> = listOf(
+        KEY_IS_ENABLED to config.isEnabled.toString(),
+        KEY_WIPE_THRESHOLD to config.wipeThreshold.toString(),
+        KEY_NOTIF_PER_BREACH to config.notificationsPerBreach.toString(),
+        KEY_NOTIF_TAIL_MINS to config.notificationTailMinutes.toString(),
+        KEY_GRACE_WINDOW_SECS to config.graceWindowSeconds.toString(),
+        KEY_SAFETY_NET_MINS to config.safetyNetIntervalMinutes.toString(),
+        KEY_CLOCK_SKEW_MINS to config.clockSkewToleranceMinutes.toString(),
+        KEY_INCLUDE_FRP to config.includeFRPData.toString(),
+        KEY_AGGRESSIVE_MODE to config.aggressiveMode.toString(),
+        KEY_DRY_RUN_MODE to config.dryRunMode.toString(),
+        KEY_SELF_TAMPER_TIER to config.selfTamperTier.name,
+        KEY_DEVICE_PROTECTION_ALARM to config.deviceProtectionAlarmEnabled.toString(),
+        KEY_BLOCK_DEBUGGING_FEATURES to config.blockDebuggingFeatures.toString()
+    )
+
+    /** The stored values this process already read, by key; empty when it did not, or the file changed since. */
+    fun knownValues(): Map<String, String> =
+        configCache?.takeIf { it.raw == rawConfig() }?.let { entriesOf(it.config).toMap() }.orEmpty()
+
     /** Stores [config]; true when it was stored and reads back. */
     fun saveConfig(config: AppConfig): Boolean = synchronized(markerLock) {
         // The marker is cleared before a non-live config is written, and a
@@ -216,23 +236,7 @@ internal class AppConfigStore(
             configCache = null
             return false
         }
-        val committed = store.protectedPutAll(
-            listOf(
-                KEY_IS_ENABLED to config.isEnabled.toString(),
-                KEY_WIPE_THRESHOLD to config.wipeThreshold.toString(),
-                KEY_NOTIF_PER_BREACH to config.notificationsPerBreach.toString(),
-                KEY_NOTIF_TAIL_MINS to config.notificationTailMinutes.toString(),
-                KEY_GRACE_WINDOW_SECS to config.graceWindowSeconds.toString(),
-                KEY_SAFETY_NET_MINS to config.safetyNetIntervalMinutes.toString(),
-                KEY_CLOCK_SKEW_MINS to config.clockSkewToleranceMinutes.toString(),
-                KEY_INCLUDE_FRP to config.includeFRPData.toString(),
-                KEY_AGGRESSIVE_MODE to config.aggressiveMode.toString(),
-                KEY_DRY_RUN_MODE to config.dryRunMode.toString(),
-                KEY_SELF_TAMPER_TIER to config.selfTamperTier.name,
-                KEY_DEVICE_PROTECTION_ALARM to config.deviceProtectionAlarmEnabled.toString(),
-                KEY_BLOCK_DEBUGGING_FEATURES to config.blockDebuggingFeatures.toString()
-            )
-        )
+        val committed = store.protectedPutAll(entriesOf(config))
         // Purge the removed setting's legacy persisted value (a no-op on fresh
         // installs). The legacy purge is best-effort: it is a cleanup of a dead
         // key and must not gate the cache update.

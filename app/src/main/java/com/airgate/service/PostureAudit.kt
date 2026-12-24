@@ -144,7 +144,7 @@ class PostureAudit(
             reason = "The Android Keystore kept failing, so protected state could not be verified",
             keystoreOutage = true
         )
-        if (decided) repository.answerPin()
+        if (decided) repository.answerTamper()
         return true
     }
 
@@ -182,7 +182,7 @@ class PostureAudit(
         val decided = threatEngine.processStateTamperBreach(
             reason = "Protected state failed to decrypt (tamper)"
         )
-        if (decided) repository.answerPin()
+        if (decided) repository.answerTamper()
         return true
     }
 
@@ -214,7 +214,7 @@ class PostureAudit(
         val decided = threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"
         )
-        if (decided) repository.answerPin()
+        if (decided) repository.answerTamper()
         return true
     }
 }

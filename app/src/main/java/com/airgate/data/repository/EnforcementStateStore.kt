@@ -64,6 +64,9 @@ internal class EnforcementStateStore(
         private const val KEY_COUNTDOWN_LIVE = "countdown_live"
         private const val KEY_WIPE_RAN_LIVE = "wipe_ran_live"
 
+        /** "true" from the replacement of a Keystore key until the tamper response to it was decided. */
+        const val KEY_LOSS_UNANSWERED = "key_loss_unanswered"
+
         /**
          * Process-wide monitor serializing the streak's read-modify-write across
          * all store instances. Held for the entire read -> compute -> write so
@@ -476,6 +479,25 @@ internal class EnforcementStateStore(
 
     fun setWipeRanLive(live: Boolean) {
         synchronized(securityStateLock) { put(listOf(KEY_WIPE_RAN_LIVE to live.toString())) }
+    }
+
+    // --- Loss of a replaced Keystore key ---
+
+    /** A new loss was just stored: an answer to an earlier one that is still to be stored does not hide it. */
+    fun forgetEarlierKeyLossAnswer() = forgetUnstored(listOf(KEY_LOSS_UNANSWERED))
+
+    /** True while no audit check has answered the loss; false too while that cannot be read. */
+    fun isKeyLossUnanswered(): Boolean = get(KEY_LOSS_UNANSWERED, "false").toBoolean()
+
+    /**
+     * The tamper response was decided. Also written when the mark cannot be read now
+     * or is damaged, and tried again until it is stored ([put]).
+     */
+    fun answerKeyLoss() {
+        val mark = ProtectedPrefsStore.withoutTamperLatch {
+            ProtectedPrefsStore.readNow { get(KEY_LOSS_UNANSWERED, if (store.wasWritten(KEY_LOSS_UNANSWERED)) "" else "false") }
+        }
+        if (mark != "false") synchronized(securityStateLock) { put(listOf(KEY_LOSS_UNANSWERED to "false")) }
     }
 
     // --- Acknowledged-pending-alarm marker ---

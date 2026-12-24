@@ -87,6 +87,9 @@ internal class ProtectedPrefsStore(
         private const val KEY_GENERATION = "protected_state_generation"
         private const val MANIFEST_SEPARATOR = ","
         private const val GENERATION_SEPARATOR = "|"
+
+        /** Stored in place of a value lost with its key: reads as a damaged one, without latching tamper. */
+        private const val LOST = "lost with its key"
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
 
         /**
@@ -259,11 +262,33 @@ internal class ProtectedPrefsStore(
      * stored again; the values kept under them then fail verification. Only for a
      * Keystore failure that lasted ([consumeOperationalFailureStreak]). A Keystore
      * that cannot create, read and use a spare key keeps its keys.
+     *
+     * When a key was replaced, every value lost with it is stored again under the
+     * new one: as [known] holds it, else as [LOST]. So its reads start no further
+     * response, and a later change of it does. The same write sets [unanswered], which
+     * the caller keeps until the response to the loss was decided. True when all of it
+     * is stored; otherwise the lost values latch tamper when they are read.
      */
-    fun replaceLostKeys() {
-        if (injectedCrypto != null) return
+    fun replaceLostKeys(known: Map<String, String>, unanswered: String): Boolean {
+        if (injectedCrypto != null) return false
         cryptoFactory(KeyCreation.REPLACE)
         keyReplacements.incrementAndGet()
+        if (!KeystoreManager.keyReplaced.get()) return false
+        // Quiet: the manifest and the generation are lost too, and [unanswered] stands for all of it.
+        val stored = withoutTamperLatch { storeLostValues(known, unanswered) }
+        if (stored) KeystoreManager.keyReplaced.set(false)
+        return stored
+    }
+
+    private fun storeLostValues(known: Map<String, String>, unanswered: String): Boolean = synchronized(manifestLock) {
+        val lost = try {
+            protectedValues().filter { (key, stored) -> key != KEY_MANIFEST && tryUnprotect(key, stored) == null }.keys
+        } catch (e: CryptoUnavailableException) {
+            return false
+        }
+        // The generation in the file is lost: the next one follows the one outside it, read again now.
+        generationUnchecked = true
+        protectedPutAll(lost.map { it to (known[it] ?: LOST) } + (unanswered to "true"))
     }
 
     /** Set once the outside-the-file marker is known to exist; it is never removed. */
@@ -353,11 +378,13 @@ internal class ProtectedPrefsStore(
 
     /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
-     * verification. Throws [CryptoUnavailableException] when the Keystore failed.
+     * verification. Null too, latching nothing, for a value lost with its key
+     * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed.
      */
-    fun unprotectOrThrow(key: String, stored: String): String? = tryUnprotect(key, stored) ?: run {
-        markTampered()
-        null
+    fun unprotectOrThrow(key: String, stored: String): String? {
+        val value = tryUnprotect(key, stored)
+        if (value == null) markTampered()
+        return value.takeIf { it != LOST }
     }
 
     /**
