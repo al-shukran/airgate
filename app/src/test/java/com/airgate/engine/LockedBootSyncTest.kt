@@ -28,7 +28,9 @@ import com.airgate.dhizuku.DhizukuBinderWrapper
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
@@ -56,13 +58,15 @@ class LockedBootSyncTest {
     @get:Rule
     val keyStoreRule = AndroidKeyStoreRule()
 
-    private class Binder : DhizukuBinderWrapper {
+    private var wipes = 0
+
+    private inner class Binder : DhizukuBinderWrapper {
         override fun isPermissionGranted(): Boolean = true
         override fun bindUserService(componentName: android.content.ComponentName, connection: Any): Boolean = true
         override fun setGlobalSetting(admin: android.content.ComponentName, key: String, value: String): Boolean = true
         override fun addUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
         override fun clearUserRestriction(admin: android.content.ComponentName, key: String): Boolean = true
-        override fun wipeDevice(flags: Int): Boolean = true
+        override fun wipeDevice(flags: Int): Boolean { wipes++; return true }
     }
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
@@ -126,6 +130,7 @@ class LockedBootSyncTest {
     fun clearTamperLatch() {
         ProtectedPrefsStore.consumeProcessTamperFlag()
         repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+        ThreatEngine.countdownUnread.set(false)
     }
 
     private fun arm(dryRun: Boolean, includeFrp: Boolean = false) {
@@ -442,6 +447,147 @@ class LockedBootSyncTest {
 
     @Test
     fun aRealCountdownThatWasNotStored_isTakenUpAsReal_whenDryRunIsOnNow() = takenUpAfterAModeChange(dryRun = false)
+
+    /** A countdown in the mode [dryRun] whose write was refused, 20 s old; then the other mode is set and the app starts again. */
+    private fun notTakenUpYet(dryRun: Boolean) {
+        arm(dryRun = dryRun)
+        crypto.failEncryptFor += STATE
+        engine().executeWipeState()
+        crypto.failEncryptFor.clear()
+        arm(dryRun = !dryRun)
+        elapsed += 20_000L
+        startAgain()
+        assertEquals("not stored", SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+    }
+
+    private fun startAgain() {
+        prefs = prefs.afterRestart()
+        repository = repository()
+    }
+
+    /** One breach below the Threat Limit. */
+    private fun breach() {
+        engine().processBreach(BreachEvent("id", 1L, ViolationType.BLUETOOTH_ACTIVITY, ResponseTier.ALARM_STREAK, 1))
+        assertEquals("a plain alarm", SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+    }
+
+    /** Takes the countdown up after [before] stored another state: it keeps its mode and time, and ends in one wipe. */
+    private fun keepsItsModeAndTime(dryRun: Boolean, before: () -> Unit = ::breach) {
+        notTakenUpYet(dryRun)
+        before()
+        engine().reconcilePendingWipe()
+        if (crypto.failWipeDeadline) {
+            assertEquals("nothing is decided", emptyList<Long>(), delays)
+            crypto.failWipeDeadline = false
+            engine().reconcileUnreadCountdown()
+        }
+
+        assertEquals("taken up", SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals("the recorded mode", !dryRun, repository.getCountdownLive())
+        assertEquals("the time left", listOf(100_000L), delays)
+        elapsed += 100_000L
+        repeat(2) { engine().reconcilePendingWipe() }
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("the wipe that ran", !dryRun, repository.getWipeRanLive())
+        startAgain()
+        engine().reconcilePendingWipe()
+        assertEquals("one real wipe or none", if (dryRun) 0 else 1, wipes)
+        assertEquals("no tamper response", false, repository.consumeStateTamperFlag())
+        assertNull(countdown.pending())
+    }
+
+    @Test
+    fun aBreachBeforeASimulatedCountdownIsTakenUp_keepsItSimulated() = keepsItsModeAndTime(dryRun = true)
+
+    @Test
+    fun aBreachBeforeARealCountdownIsTakenUp_keepsItReal() = keepsItsModeAndTime(dryRun = false)
+
+    private fun breachThenUnreadDeadline() {
+        breach()
+        crypto.failWipeDeadline = true
+    }
+
+    @Test
+    fun aBreachBeforeASimulatedCountdown_whoseDeadlineCannotBeReadAtFirst_keepsItSimulated() =
+        keepsItsModeAndTime(dryRun = true, ::breachThenUnreadDeadline)
+
+    @Test
+    fun aBreachBeforeARealCountdown_whoseDeadlineCannotBeReadAtFirst_keepsItReal() =
+        keepsItsModeAndTime(dryRun = false, ::breachThenUnreadDeadline)
+
+    private fun breachWithUnreadDeadline() {
+        crypto.failWipeDeadline = true
+        breach()
+    }
+
+    @Test
+    fun aBreachWhileTheDeadlineOfASimulatedCountdownCannotBeRead_keepsItSimulated() =
+        keepsItsModeAndTime(dryRun = true, ::breachWithUnreadDeadline)
+
+    @Test
+    fun aBreachWhileTheDeadlineOfARealCountdownCannotBeRead_keepsItReal() =
+        keepsItsModeAndTime(dryRun = false, ::breachWithUnreadDeadline)
+
+    @Test
+    fun aScoreClearedBeforeASimulatedCountdownIsTakenUp_keepsItSimulated() =
+        keepsItsModeAndTime(dryRun = true) { repository.resetStreak() }
+
+    @Test
+    fun aScoreClearedBeforeARealCountdownIsTakenUp_keepsItReal() =
+        keepsItsModeAndTime(dryRun = false) { repository.resetStreak() }
+
+    @Test
+    fun aBreachBeforeACountdownIsTakenUp_keepsTheTimeOfALockedBoot() {
+        notTakenUpYet(dryRun = false)
+        countdown.checkpoint()
+        restartLocked(bootMs = 40_000L)
+        repository = repository()
+
+        breach()
+        engine().reconcilePendingWipe()
+
+        assertEquals("120 s - 20 s - 40 s", listOf(60_000L), delays)
+    }
+
+    /** The PIN ends a countdown not taken up yet for good, also after a breach. */
+    private fun disarmAfterABreach(unread: Boolean) {
+        notTakenUpYet(dryRun = false)
+        breach()
+        if (unread) {
+            crypto.failWipeDeadline = true
+            assertEquals("nothing can be decided", false, engine().cancelPendingWipe())
+            crypto.failWipeDeadline = false
+        }
+
+        assertEquals(true, engine().cancelPendingWipe())
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertNull(countdown.pending())
+        elapsed += 300_000L
+        startAgain()
+        repeat(2) { engine().reconcilePendingWipe() }
+        breach()
+        engine().reconcileUnreadCountdown()
+        assertEquals("a plain alarm", SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+        assertEquals("no wipe", 0, wipes)
+        assertNull(countdown.pending())
+        assertEquals("no tamper response", false, repository.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun aDisarmAfterABreach_endsACountdownNotTakenUpYet() = disarmAfterABreach(unread = false)
+
+    @Test
+    fun aDisarmAfterABreach_endsACountdownWhoseDeadlineCouldNotBeReadAtFirst() = disarmAfterABreach(unread = true)
+
+    @Test
+    fun aBreachWithoutACountdown_dropsAStaleRecord() {
+        countdown.record(wipeDeadline = 1L, remainingMs = 60_000L, live = true, includeFrp = false)
+
+        breach()
+
+        assertNull(countdown.pending())
+    }
 
     @Test
     fun aCountdownWithoutARecordedMode_isTakenUpInTheModeOfTheSettings() {
