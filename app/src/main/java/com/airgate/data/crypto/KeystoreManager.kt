@@ -20,6 +20,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import java.security.KeyStoreException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -86,6 +87,9 @@ class KeystoreManager(
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
+
+        /** Set when a key was replaced ([KeyCreation.REPLACE]), until the values kept under it are marked as lost. */
+        internal val keyReplaced = AtomicBoolean(false)
     }
 
     // Load the keystore once and cache the key references. AndroidKeyStore
@@ -112,7 +116,10 @@ class KeystoreManager(
             // Not getEntry: it hides a failed lookup and a damaged key.
             readSecretKey = { keyStore.getKey(it, null) as SecretKey? },
             deleteAlias = { keyStore.deleteEntry(it) },
-            generateKey = generate
+            generateKey = {
+                generate(it)
+                if (creation == KeyCreation.REPLACE) keyReplaced.set(true)
+            }
         ).ensureKey(alias, creation)
     }
 

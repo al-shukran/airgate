@@ -211,28 +211,46 @@ class SecurityStateRepository(
     }
 
     /**
-     * True when stored state was found tampered with, or for a PIN set without the
-     * old one or before an audit tick answered the loss of the old one. The first
-     * is cleared here, the second by [answerPin]. Both are taken under the lock
-     * of [savePin], so one save is never seen in part and answered twice.
+     * True when stored state was found tampered with, for a replaced Keystore key
+     * whose loss no audit tick answered yet, or for a PIN set without the old one or
+     * before an audit tick answered the loss of the old one. The first is cleared
+     * here, the others by [answerTamper]. All are taken under the lock of [savePin],
+     * so one save is never seen in part and answered twice. First, a loss that could not
+     * be stored when the key was replaced is stored: what was read of it since is part of it.
      */
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
-        val pinUnanswered = pinStore.isUnanswered()
-        store.consumeTamperFlag() || pinUnanswered
+        if (store.isLossUnstored()) {
+            val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
+            if (store.storeLostValues(configStore::knownValues, mark)) {
+                keyLossStored()
+                ProtectedPrefsStore.consumeProcessTamperFlag()
+            }
+        }
+        val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
+        store.consumeTamperFlag() || unanswered
     }
 
     /**
      * Called once per audit tick: true when the Keystore failed in each of the
      * last [ProtectedPrefsStore.OPERATIONAL_FAILURE_TICKS] ticks. The caller
      * starts the tamper response, so a settings key that is gone or damaged is
-     * replaced now, and only now. A lost or damaged PIN key is marked before the
-     * response, which [answerPin] then answers.
+     * replaced now, and only now. The values lost with it and a lost or damaged PIN key
+     * are marked before the response, which [answerTamper] then answers.
      */
     fun consumeKeystoreOutage(): Boolean {
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
-        store.replaceLostKeys()
+        val lossStored = store.replaceLostKeys(configStore::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED)
+        if (lossStored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
+        // What another thread read before the loss was stored is part of it.
+        if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()
         return true
+    }
+
+    private fun keyLossStored() {
+        enforcementStateStore.forgetEarlierKeyLossAnswer()
+        // The clock anchor is kept under the MAC key too, outside the protected values.
+        ProtectedPrefsStore.withoutTamperLatch { clock.persistNow() }
     }
 
     /**
@@ -320,7 +338,7 @@ class SecurityStateRepository(
      * Called by the audit tick before it starts the tamper response for a lost PIN.
      * From here on reads of the lost PIN latch no tamper, so one loss starts one
      * response, and the stored mark makes every later audit tick start it, also after
-     * a restart, until one was decided ([answerPin]). A loss answered before keeps
+     * a restart, until one was decided ([answerTamper]). A loss answered before keeps
      * that mark. [keyDamaged]: its key is there but damaged ([PinManager.isPinKeyDamaged]),
      * which reads as [StoredPin.CouldNotCheck] until now.
      */
@@ -341,13 +359,15 @@ class SecurityStateRepository(
 
     /**
      * Called by the audit tick once a tamper response was decided, and only then: it
-     * answers the loss of a PIN that is lost, and else how the PIN was set. While the
+     * answers the loss of a replaced Keystore key, and the loss of a PIN that is lost
+     * or else how the PIN was set. While the
      * PIN stays lost every tick starts the response again, but a disarm with the PIN
      * set next is not followed by another one. While the PIN cannot be checked, a
      * waiting mark counts as answered too, as the response was decided; nothing
      * else is written, and [endPinLoss] removes the mark once the PIN reads usable.
      */
-    fun answerPin() {
+    fun answerTamper() {
+        enforcementStateStore.answerKeyLoss()
         synchronized(pinWriteLock) {
             when (ProtectedPrefsStore.withoutTamperLatch { readPin() }) {
                 is StoredPin.Lost -> pinStore.answerLoss()
@@ -363,7 +383,7 @@ class SecurityStateRepository(
      * Replacing a stored PIN that is not lost needs the old one: without
      * [currentPinVerified] such a save latches tamper. A lost PIN latched it
      * when it was read. The latch ends with the process, so a PIN saved before an
-     * audit tick answered either one is also marked in the store until [answerPin].
+     * audit tick answered either one is also marked in the store until [answerTamper].
      *
      * @return true when the credential was durably persisted; false when the
      *   write was refused or failed, in which case the previous credential (if
