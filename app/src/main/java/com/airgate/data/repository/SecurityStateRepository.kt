@@ -215,9 +215,17 @@ class SecurityStateRepository(
      * whose loss no audit tick answered yet, or for a PIN set without the old one or
      * before an audit tick answered the loss of the old one. The first is cleared
      * here, the others by [answerTamper]. All are taken under the lock of [savePin],
-     * so one save is never seen in part and answered twice.
+     * so one save is never seen in part and answered twice. First, a loss that could not
+     * be stored when the key was replaced is stored: what was read of it since is part of it.
      */
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
+        if (store.isLossUnstored()) {
+            val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
+            if (store.storeLostValues(configStore::knownValues, mark)) {
+                keyLossStored()
+                ProtectedPrefsStore.consumeProcessTamperFlag()
+            }
+        }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
         store.consumeTamperFlag() || unanswered
     }
@@ -231,16 +239,18 @@ class SecurityStateRepository(
      */
     fun consumeKeystoreOutage(): Boolean {
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
-        val lossStored = store.replaceLostKeys(configStore.knownValues(), EnforcementStateStore.KEY_LOSS_UNANSWERED)
-        if (lossStored) {
-            enforcementStateStore.forgetEarlierKeyLossAnswer()
-            // The clock anchor is kept under the MAC key too, outside the protected values.
-            ProtectedPrefsStore.withoutTamperLatch { clock.persistNow() }
-        }
+        val lossStored = store.replaceLostKeys(configStore::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED)
+        if (lossStored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
         // What another thread read before the loss was stored is part of it.
         if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()
         return true
+    }
+
+    private fun keyLossStored() {
+        enforcementStateStore.forgetEarlierKeyLossAnswer()
+        // The clock anchor is kept under the MAC key too, outside the protected values.
+        ProtectedPrefsStore.withoutTamperLatch { clock.persistNow() }
     }
 
     /**

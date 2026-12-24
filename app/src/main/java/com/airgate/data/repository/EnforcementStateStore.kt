@@ -486,6 +486,9 @@ internal class EnforcementStateStore(
     /** A new loss was just stored: an answer to an earlier one that is still to be stored does not hide it. */
     fun forgetEarlierKeyLossAnswer() = forgetUnstored(listOf(KEY_LOSS_UNANSWERED))
 
+    /** A new loss could not be stored: this process keeps that it is unanswered, until [answerKeyLoss] or a later write. */
+    fun keepKeyLossUnanswered() = keepUnstored(listOf(KEY_LOSS_UNANSWERED to "true"))
+
     /** True while no audit check has answered the loss; false too while that cannot be read. */
     fun isKeyLossUnanswered(): Boolean = get(KEY_LOSS_UNANSWERED, "false").toBoolean()
 

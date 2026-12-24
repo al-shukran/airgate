@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PinManager
 import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
@@ -40,6 +41,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import javax.crypto.SecretKey
+import kotlin.concurrent.thread
 
 /**
  * A key that stored values depend on is never created, replaced or deleted
@@ -155,6 +157,93 @@ class KeystoreKeyReplacementTest {
         repeat(2) { assertTrue(restarted.consumeStateTamperFlag()) }
         restarted.answerTamper()
         assertFalse(restarted.consumeStateTamperFlag())
+    }
+
+    /** Runs [during] on another thread once and waits for it a moment: it may have to wait for the caller. */
+    private fun meanwhile(during: () -> Unit): Thread = thread { during() }.also { it.join(1_000) }
+
+    /** Audit checks that met a failing Keystore, up to the one that replaces the damaged key; other handles of it still work. */
+    private fun failTwice(repository: SecurityStateRepository) {
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+        FakeAndroidKeyStore.damage(MAC_KEY)
+        repeat(2) {
+            ProtectedPrefsStore.markOperationalFailure()
+            assertFalse(repository.consumeKeystoreOutage())
+        }
+    }
+
+    private fun assertNothingLatchesTamper() {
+        val reader = SecurityStateRepository(prefs)
+        reader.readConfig()
+        reader.getStreak()
+        reader.getSecurityState()
+        assertFalse("a value lost with the key latched tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `settings saved while a key is replaced are not put back to older ones`() {
+        val watchdog = SecurityStateRepository(prefs)
+        watchdog.saveConfig(CONFIG)
+        val app = SecurityStateRepository(prefs)
+        assertEquals(CONFIG, app.readConfig())
+        failTwice(watchdog)
+        val saved = CONFIG.copy(notificationTailMinutes = CONFIG.notificationTailMinutes + 5)
+        var saver: Thread? = null
+        FakeAndroidKeyStore.Registry.onGenerate = {
+            if (it == MAC_KEY && saver == null) saver = meanwhile { app.saveConfig(saved) }
+        }
+        ProtectedPrefsStore.markOperationalFailure()
+        assertTrue(watchdog.consumeKeystoreOutage())
+        saver!!.join()
+
+        assertEquals(saved, storedConfig())
+        assertNothingLatchesTamper()
+    }
+
+    @Test
+    fun `a write that began under the old key does not land after the loss is stored`() {
+        val writes = listOf<(SecurityStateRepository) -> Unit>({ it.setStreak(1) }, { it.setSecurityState(SecurityState.ALARM_ACTIVE) })
+        for (write in writes) {
+            keyStoreRule.reset()
+            prefs.edit().clear().commit()
+            val key = keys.getValue(MAC_KEY)
+            var onUse: () -> Unit = {}
+            keys[MAC_KEY] = object : SecretKey by key {
+                override fun getEncoded(): ByteArray = key.encoded.also { onUse() }
+            }
+            val watchdog = SecurityStateRepository(prefs)
+            watchdog.saveConfig(CONFIG)
+            val app = SecurityStateRepository(prefs)
+            write(app)
+            failTwice(watchdog)
+
+            var check: Thread? = null
+            onUse = {
+                onUse = {}
+                check = meanwhile {
+                    ProtectedPrefsStore.markOperationalFailure()
+                    assertTrue(watchdog.consumeKeystoreOutage())
+                }
+            }
+            write(app)
+            check!!.join()
+            assertNotSame(key, keys[MAC_KEY])
+            assertNothingLatchesTamper()
+        }
+    }
+
+    @Test
+    fun `a value deleted before the loss still reads as its strictest one`() {
+        val repository = SecurityStateRepository(prefs)
+        repository.saveConfig(CONFIG)
+        assertEquals(CONFIG, repository.readConfig())
+        prefs.edit().remove("config_wipe_threshold").commit()
+        failTwice(repository)
+        ProtectedPrefsStore.markOperationalFailure()
+        assertTrue(repository.consumeKeystoreOutage())
+
+        assertEquals(1, repository.readConfig()!!.wipeThreshold)
+        assertEquals(1, storedConfig()!!.wipeThreshold)
     }
 
     @Test

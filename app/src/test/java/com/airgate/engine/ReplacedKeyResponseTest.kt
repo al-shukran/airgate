@@ -22,6 +22,8 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.KeyCreation
+import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
@@ -343,6 +345,71 @@ class ReplacedKeyResponseTest {
         readEverything()
         auditChecks(30)
         assertResponses(2)
+    }
+
+    @Test
+    fun `a key replaced again is answered once, also after a restart`() {
+        for (disarmed in listOf(true, false)) for (alias in listOf(MASTER_KEY, MAC_KEY)) {
+            val case = "$alias, disarmed in between: $disarmed"
+            armed(60)
+            lose(MAC_KEY)
+            auditChecks(3)
+            if (disarmed) disarmWithANewPin()
+            auditChecks()
+            lose(alias)
+            auditChecks(3)
+            assertResponses(if (disarmed) 2 else 1, case)
+            restart()
+            readEverything()
+            assertFalse(case, watchdog.consumeStateTamperFlag())
+        }
+    }
+
+    /** Fails every key read from the first read of the file after a key was replaced on, for [reads] reads of it. */
+    private fun failingOnceReplaced(reads: Int): SharedPreferences {
+        val disk = InMemorySharedPreferences()
+        var left = reads
+        keyUseFails = true
+        return object : SharedPreferences by disk {
+            override fun getAll(): MutableMap<String, *> {
+                if (keyUseFails && KeystoreManager.keyReplaced.get()) {
+                    keyUseFails = left-- > 0
+                    FakeAndroidKeyStore.failKeyUse(keyUseFails)
+                }
+                return disk.all
+            }
+        }
+    }
+
+    private var keyUseFails = false
+
+    @Test
+    fun `a Keystore that fails while the loss is stored leads to one response`() {
+        for (reads in listOf(2, Int.MAX_VALUE)) for (graceSeconds in listOf(60, 0)) {
+            val case = "failing for $reads reads"
+            armed(graceSeconds, failingOnceReplaced(reads))
+            lose(MAC_KEY)
+            auditChecks(3)
+            assertResponses(1, case)
+            assertTrue("$case: the loss was stored at once", KeystoreManager.keyReplaced.get())
+            keyUseFails = false
+            FakeAndroidKeyStore.failKeyUse(false)
+            auditChecks()
+            assertResponses(1, case)
+            assertFalse(case, KeystoreManager.keyReplaced.get())
+            assertNoOtherResponse(case, graceSeconds)
+        }
+    }
+
+    @Test
+    fun `a process that ends between the replacement and the stored loss still starts the response`() {
+        armed(60)
+        lose(MAC_KEY)
+        KeystoreManager(creation = KeyCreation.REPLACE)
+        KeystoreManager.keyReplaced.set(false)
+        restart()
+        auditChecks()
+        assertResponses(1)
     }
 
     /** A countdown that runs when the key is lost. */
