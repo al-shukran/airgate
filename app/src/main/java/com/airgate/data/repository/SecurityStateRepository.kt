@@ -253,7 +253,11 @@ class SecurityStateRepository(
     private fun keyLossStored() {
         enforcementStateStore.forgetEarlierKeyLossAnswer()
         // The clock anchor is kept under the MAC key too, outside the protected values.
-        ProtectedPrefsStore.withoutTamperLatch { clock.persistNow() }
+        ProtectedPrefsStore.withoutTamperLatch {
+            clock.persistNow()
+            // Reads a kept score under the new key, so it is known at a next loss too.
+            enforcementStateStore.getStreak()
+        }
     }
 
     /**

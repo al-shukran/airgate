@@ -25,6 +25,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.EnforcementStateStore
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuBinderWrapper
@@ -584,6 +585,104 @@ class ReplacedKeyResponseTest {
                 assertEquals(alias, deadline, repository.getWipeDeadline())
             }
         }
+    }
+
+    @Test
+    fun `a running countdown goes on when a repository is opened while the loss is not stored yet`() {
+        for (all in listOf(false, true)) {
+            val case = "all keys: $all"
+            armed(60, failingOnceReplaced(Int.MAX_VALUE))
+            engine(watchdog).processSelfDefenseBreach("start a countdown")
+            val deadline = watchdog.getWipeDeadline()
+            watchdog.saveConfig(config(60, ResponseTier.ALARM_STREAK), armedPinVerified = true)
+            assertEquals(case, 1, app.getStreak())
+            assertEquals(case, 60, app.readConfig()?.graceWindowSeconds)
+            lose(*(if (all) keys.keys.toTypedArray() else arrayOf(MAC_KEY)))
+            auditChecks(3)
+            assertTrue("$case: the loss was stored at once", KeystoreManager.keyReplaced.get())
+            keyUseFails = false
+            FakeAndroidKeyStore.failKeyUse(false)
+            // A screen or a receiver: it reads the old state under the new key, as alarm active.
+            assertEquals(case, SecurityState.ALARM_ACTIVE, open().getSecurityState())
+            // Another repository than the one that stored the countdown stores the loss.
+            watchdog = app
+            auditChecks(2)
+            assertCountdownEndsInItsWipe(case, deadline.takeIf { !all })
+        }
+    }
+
+    @Test
+    fun `a running countdown goes on when a repository is opened during the replacement`() {
+        for (all in listOf(false, true)) {
+            val case = "all keys: $all"
+            var opened: Thread? = null
+            val memory = InMemorySharedPreferences()
+            // The lost values are looked up once the key is replaced: a screen opens its repository then.
+            armed(60, object : SharedPreferences by memory {
+                override fun getAll(): MutableMap<String, *> {
+                    if (KeystoreManager.keyReplaced.get() && opened == null) {
+                        opened = thread { open() }
+                        val end = System.nanoTime() + 10_000_000_000L
+                        while (EnforcementStateStore.securityStateFlow.value != SecurityState.ALARM_ACTIVE && System.nanoTime() < end) Thread.sleep(5)
+                        assertEquals(case, SecurityState.ALARM_ACTIVE, EnforcementStateStore.securityStateFlow.value)
+                    }
+                    return memory.all
+                }
+            })
+            engine(watchdog).processSelfDefenseBreach("start a countdown")
+            val deadline = watchdog.getWipeDeadline()
+            watchdog.saveConfig(config(60, ResponseTier.ALARM_STREAK), armedPinVerified = true)
+            assertEquals(case, 1, app.getStreak())
+            lose(*(if (all) keys.keys.toTypedArray() else arrayOf(MAC_KEY)))
+            auditChecks(3)
+            assertTrue("$case: no repository was opened", opened != null)
+            opened?.join()
+            assertCountdownEndsInItsWipe(case, deadline.takeIf { !all })
+        }
+    }
+
+    @Test
+    fun `a countdown that is recorded only outside the file goes on after the loss`() {
+        val disk = FailingCommits()
+        armed(60, disk)
+        disk.failCommits = true
+        engine(watchdog).processSelfDefenseBreach("start a countdown")
+        val deadline = watchdog.getWipeDeadline()
+        restart()
+        (prefs as FailingCommits).failCommits = false
+        assertEquals(SecurityState.ARMED_COMPLIANT, watchdog.getSecurityState())
+        watchdog.saveConfig(config(60, ResponseTier.ALARM_STREAK), armedPinVerified = true)
+        assertEquals(1, watchdog.getStreak())
+        lose(MAC_KEY)
+        auditChecks(3)
+        assertCountdownEndsInItsWipe("recorded only outside the file", deadline)
+    }
+
+    /** [deadline]: the one it keeps; null when it has a new grace window. */
+    private fun assertCountdownEndsInItsWipe(case: String, deadline: Long?) {
+        for (repository in listOf(watchdog, open())) {
+            assertEquals(case, SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+            if (deadline != null) assertEquals(case, deadline, repository.getWipeDeadline())
+        }
+        val before = responses
+        elapsed += 60_000L
+        engine(open()).executeWipeState(graceElapsed = true)
+        assertResponses(before + 1, "$case: the wipe")
+    }
+
+    @Test
+    fun `a kept score is known again after the loss is stored, so a second loss keeps it too`() {
+        armed(60)
+        lose(MAC_KEY)
+        auditChecks(3)
+        assertResponses(1)
+        disarmWithANewPin()
+        app.saveConfig(config(60, ResponseTier.ALARM_STREAK), armedPinVerified = true)
+        auditChecks()
+        lose(MASTER_KEY)
+        auditChecks(3)
+        assertResponses(1, "after the second loss")
+        assertEquals(2, open().getStreak())
     }
 
     @Test
