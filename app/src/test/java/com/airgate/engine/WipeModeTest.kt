@@ -1,0 +1,475 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.engine
+
+import android.content.ComponentName
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.PinManager
+import com.airgate.data.repository.LockedBootCountdown
+import com.airgate.data.repository.ProtectedPrefsStore
+import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ResponseTier
+import com.airgate.domain.model.SecurityState
+import com.airgate.domain.model.ViolationType
+import com.airgate.testutil.FailingReadsCrypto
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.drainProtectedWrites
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** A wipe already decided runs in the mode it was decided in, whatever Dry-Run says when it runs. */
+@RunWith(AndroidJUnit4::class)
+class WipeModeTest {
+
+    @get:Rule
+    val keyStoreRule = AndroidKeyStoreRule()
+
+    /** Real wipes the platform accepted. */
+    private var wipes = 0
+    private var ownerAnswers = true
+    private var exactAlarms = true
+
+    private inner class Binder : DhizukuBinderWrapper {
+        override fun isPermissionGranted(): Boolean = true
+        override fun bindUserService(componentName: ComponentName, connection: Any): Boolean = true
+        override fun setGlobalSetting(admin: ComponentName, key: String, value: String): Boolean = true
+        override fun addUserRestriction(admin: ComponentName, key: String): Boolean = true
+        override fun clearUserRestriction(admin: ComponentName, key: String): Boolean = true
+        override fun wipeDevice(flags: Int): Boolean {
+            if (ownerAnswers) wipes++
+            return ownerAnswers
+        }
+    }
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private var prefs = InMemorySharedPreferences()
+    private var crypto = FailingReadsCrypto()
+    private var elapsed = 1_000_000L
+    private var countdown = newCountdown()
+    private lateinit var repository: SecurityStateRepository
+
+    private fun newCountdown() = LockedBootCountdown(InMemorySharedPreferences(), { 1 }, { elapsed }) { "boot" }
+
+    private fun open() = SecurityStateRepository(
+        prefs, crypto,
+        bootCountProvider = { 1 },
+        bootIdProvider = { "boot" },
+        elapsedRealtimeProvider = { elapsed },
+        lockedBootCountdown = countdown
+    )
+
+    private fun engine() = ThreatEngine(
+        context, repository, DhizukuManager(context, Binder()),
+        alarmNotifier = object : AlarmNotifier(context) {
+            override fun launch(event: BreachEvent) = Unit
+            override fun launchCountdown() = Unit
+            override fun launchWipeFailure() = Unit
+        },
+        graceWipeScheduler = object : GraceWipeScheduler(context, { elapsed }) {
+            override fun canScheduleExactAlarms() = exactAlarms
+            override fun schedule(config: AppConfig) = WipeScheduleResult.EXACT_SCHEDULED
+            override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED
+            override fun cancel() = Unit
+        }
+    )
+
+    @Before
+    fun setUp() {
+        clearLatches()
+        prefs = InMemorySharedPreferences()
+        crypto = FailingReadsCrypto()
+        countdown = newCountdown()
+        repository = open()
+        repository.savePin(byteArrayOf(1, 2, 3), byteArrayOf(4, 5, 6), PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
+        wipes = 0
+        ownerAnswers = true
+        exactAlarms = true
+    }
+
+    @After
+    fun clearLatches() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
+        ThreatEngine.countdownUnread.set(false)
+    }
+
+    private fun save(dryRun: Boolean, graceSeconds: Int, enabled: Boolean = true) = repository.saveConfig(
+        AppConfig(
+            isEnabled = enabled, dryRunMode = dryRun, graceWindowSeconds = graceSeconds,
+            wipeThreshold = 1, selfTamperTier = ResponseTier.INSTANT_WIPE
+        ),
+        armedPinVerified = true
+    )
+
+    private fun startAgain() {
+        // A write still queued would belong to the process that ended.
+        drainProtectedWrites()
+        prefs = prefs.afterRestart()
+        repository = open()
+    }
+
+    private fun breach(selfDefense: Boolean = false) =
+        if (selfDefense) engine().processSelfDefenseBreach("signature")
+        else engine().processBreach(BreachEvent("id", 1L, ViolationType.BLUETOOTH_ACTIVITY, ResponseTier.ALARM_STREAK, 1))
+
+    private fun outage() = engine().processStateTamperBreach("outage", keystoreOutage = true)
+
+    /** The Keystore answers again, and the next audit check runs. */
+    private fun outageEnds() {
+        crypto.failMacFor.clear()
+        repository.storeUnstored()
+        engine().reconcileUnreadCountdown()
+    }
+
+    /** The exact alarm at the deadline, then a restart. */
+    private fun passDeadline() {
+        elapsed += 300_000L
+        engine().reconcilePendingWipe()
+        startAgain()
+        engine().reconcilePendingWipe()
+    }
+
+    private fun assertWiped(name: String, live: Boolean) {
+        assertEquals(name, SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("$name: the wipe that ran", live, repository.getWipeRanLive())
+        assertEquals("$name: one real wipe or none", if (live) 1 else 0, wipes)
+        assertEquals("$name: nothing waits to run again", false, repository.isWipeRetryPending())
+        assertNull(name, countdown.pending())
+    }
+
+    // --- A refused wipe waiting to run again ---
+
+    /** A real wipe that the platform refused, at once or at the end of its countdown; the Device Owner answers again. */
+    private fun refusedWipe(afterCountdown: Boolean = false) {
+        save(dryRun = false, graceSeconds = if (afterCountdown) 60 else 0)
+        ownerAnswers = false
+        engine().executeWipeState()
+        if (afterCountdown) {
+            elapsed += 60_000L
+            engine().reconcilePendingWipe()
+        }
+        ownerAnswers = true
+        assertEquals("refused", SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+        assertEquals("waits to run again", true, repository.isWipeRetryPending())
+    }
+
+    private class Case(val afterCountdown: Boolean, val selfDefense: Boolean, val restart: Boolean, val graceSeconds: Int, val exactAlarms: Boolean) {
+        override fun toString() = "afterCountdown=$afterCountdown selfDefense=$selfDefense restart=$restart grace=$graceSeconds exact=$exactAlarms"
+    }
+
+    private fun forEachCase(test: (Case) -> Unit) {
+        val flags = listOf(false, true)
+        for (afterCountdown in flags) for (selfDefense in flags) for (restart in flags) {
+            for ((grace, exact) in listOf(0 to true, 60 to false, 60 to true)) {
+                setUp()
+                test(Case(afterCountdown, selfDefense, restart, grace, exact))
+            }
+        }
+    }
+
+    /** The settings of now, and the next decision's way through the wipe path. */
+    private fun decide(case: Case, dryRun: Boolean) {
+        save(dryRun, case.graceSeconds)
+        exactAlarms = case.exactAlarms
+        if (case.restart) {
+            startAgain()
+            engine().reconcilePendingWipe()
+        }
+        breach(case.selfDefense)
+        engine().reconcilePendingWipe()
+    }
+
+    @Test
+    fun aDecisionWhileARefusedWipeWaits_isARealWipe() = forEachCase { case ->
+        refusedWipe(case.afterCountdown)
+
+        decide(case, dryRun = true)
+
+        if (case.graceSeconds > 0 && case.exactAlarms) {
+            assertEquals("$case", SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+            assertEquals("$case: the countdown", true, repository.getCountdownLive())
+            assertEquals("$case: its record", true, countdown.pending()?.live)
+        }
+        passDeadline()
+        assertWiped("$case", live = true)
+    }
+
+    @Test
+    fun aDecisionThatIsRefusedAgain_keepsWaitingToRunAgain() = forEachCase { case ->
+        refusedWipe(case.afterCountdown)
+        ownerAnswers = false
+
+        decide(case, dryRun = true)
+        passDeadline()
+
+        assertEquals("$case", SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+        assertEquals("$case", true, repository.isWipeRetryPending())
+        ownerAnswers = true
+        engine().retryRejectedWipe()
+        assertWiped("$case", live = true)
+    }
+
+    @Test
+    fun dryRunTurnedOnAndOffAgain_leavesARealWipe() = forEachCase { case ->
+        refusedWipe(case.afterCountdown)
+        save(dryRun = true, graceSeconds = 0)
+
+        decide(case, dryRun = false)
+        passDeadline()
+
+        assertWiped("$case", live = true)
+    }
+
+    @Test
+    fun aDecisionAfterADisarm_runsInTheModeOfNow() = forEachCase { case ->
+        refusedWipe(case.afterCountdown)
+        save(dryRun = true, graceSeconds = 0)
+        assertEquals("$case: disarmed", true, engine().cancelPendingWipe())
+        repository.resetStreak()
+
+        decide(case, dryRun = true)
+        passDeadline()
+
+        assertWiped("$case", live = false)
+    }
+
+    @Test
+    fun aDisarmAfterTheDecision_endsTheCountdownAndTheRefusedWipe() {
+        refusedWipe()
+        save(dryRun = true, graceSeconds = 60)
+        breach()
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+
+        assertEquals(true, engine().cancelPendingWipe())
+        engine().retryRejectedWipe()
+        passDeadline()
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertEquals(false, repository.isWipeRetryPending())
+        assertEquals(0, wipes)
+    }
+
+    @Test
+    fun aSimulatedCountdownOfAnEarlierVersion_endsInTheRefusedWipe() {
+        refusedWipe()
+        save(dryRun = true, graceSeconds = 60)
+        // As an earlier version started it.
+        repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, repository.getMonotonicNow() + 60_000L, live = false)
+
+        passDeadline()
+
+        assertWiped("earlier version", live = true)
+    }
+
+    private fun assertRetryUnreadable(name: String) =
+        assertNull("$name: the marker cannot be read", repository.readNow { repository.isWipeRetryPending() })
+
+    @Test
+    fun aDecisionWhileTheRetryMarkerCannotBeRead_waitsForIt() = forEachCase { case ->
+        for (outage in listOf(false, true)) {
+            setUp()
+            val name = "$case outage=$outage"
+            refusedWipe(case.afterCountdown)
+            save(dryRun = true, case.graceSeconds)
+            exactAlarms = case.exactAlarms
+            if (case.restart) startAgain()
+            crypto.failMacFor += "wipe_retry_pending"
+            assertRetryUnreadable(name)
+
+            if (outage) outage() else breach(case.selfDefense)
+            engine().reconcileUnreadCountdown()
+
+            assertEquals("$name: nothing is decided", SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+            assertEquals(name, 0, wipes)
+
+            crypto.failMacFor.clear()
+            assertEquals("$name: still waits to run again", true, repository.isWipeRetryPending())
+            // The audit reports a self-defense finding, and a failure that lasts, again.
+            if (outage || case.selfDefense) breach(selfDefense = true)
+            engine().reconcileUnreadCountdown()
+            passDeadline()
+            assertWiped(name, live = true)
+        }
+    }
+
+    @Test
+    fun aLiveDecision_doesNotWaitForTheRetryMarker() = forEachCase { case ->
+        refusedWipe(case.afterCountdown)
+        save(dryRun = false, case.graceSeconds)
+        exactAlarms = case.exactAlarms
+        if (case.restart) startAgain()
+        crypto.failMacFor += "wipe_retry_pending"
+        assertRetryUnreadable("$case")
+
+        breach(case.selfDefense)
+        elapsed += 300_000L
+        engine().reconcilePendingWipe()
+
+        assertEquals("$case", SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("$case", 1, wipes)
+    }
+
+    // --- A lasting Keystore failure at the deadline of a countdown ---
+
+    private val countdownKeys = listOf("security_state", "wipe_deadline_protected", "countdown_live")
+
+    private fun assertStateUnreadable(name: String) =
+        assertNull("$name: the state cannot be read", repository.readNow { repository.getSecurityState() })
+
+    /**
+     * A countdown in the mode [dryRun] that the file does not hold, after one in the other mode was
+     * disarmed when [earlier]. Then the other mode is set, the app starts again and the deadline passes.
+     */
+    private fun overdueNotTakenUp(dryRun: Boolean, earlier: Boolean, enabled: Boolean = true, graceSeconds: Int = 60) {
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        if (earlier) {
+            save(!dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            assertEquals(true, engine().cancelPendingWipe())
+        }
+        assertEquals("the stored mode", if (earlier) dryRun else null, repository.getCountdownLive())
+        save(dryRun, graceSeconds = 60)
+        crypto.failEncryptFor += "security_state"
+        engine().executeWipeState()
+        crypto.failEncryptFor.clear()
+        assertEquals("the recorded mode", !dryRun, countdown.pending()?.live)
+        save(!dryRun, graceSeconds, enabled)
+        startAgain()
+        elapsed += 60_000L
+    }
+
+
+    /** With the state one more value may be unreadable. */
+    private fun aLastingOutageAfterTheDeadline(alsoUnreadable: List<String>, earlier: Boolean) {
+        val flags = listOf(true, false)
+        for (dryRun in flags) for (enabled in flags) for (grace in listOf(0, 60)) for (key in alsoUnreadable) {
+            setUp()
+            val name = "simulated=$dryRun enabled=$enabled grace=$grace unreadable=$key"
+            overdueNotTakenUp(dryRun, earlier, enabled, grace)
+            crypto.failMacFor += setOf("security_state", key)
+            startAgain()
+            assertStateUnreadable(name)
+            engine().reconcilePendingWipe()
+            assertEquals("$name: waits for the outage to last", 0, wipes)
+
+            outage()
+
+            outageEnds()
+            passDeadline()
+            assertWiped(name, live = !dryRun)
+        }
+    }
+
+    @Test
+    fun aLastingOutageAfterTheDeadline_endsTheCountdownInItsRecordedMode() = aLastingOutageAfterTheDeadline(
+        listOf("security_state", "config_", "countdown_live", "wipe_retry_pending", "wipe_deadline_protected"), earlier = false
+    )
+
+    @Test
+    fun aLastingOutageAfterTheDeadline_doesNotUseTheModeOfAnEarlierCountdown() = aLastingOutageAfterTheDeadline(
+        listOf("security_state", "config_", "countdown_live", "wipe_retry_pending"), earlier = true
+    )
+
+    @Test
+    fun aLastingOutageOfTheStoredMode_endsTheCountdownInItsRecordedMode() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            save(dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            save(!dryRun, graceSeconds = 60)
+            startAgain()
+            elapsed += 60_000L
+            crypto.failMacFor += countdownKeys
+            startAgain()
+            assertStateUnreadable(name)
+            assertNull("$name: the mode cannot be read", repository.readNow { repository.getCountdownLive() ?: false })
+
+            outage()
+
+            outageEnds()
+            passDeadline()
+            assertWiped(name, live = !dryRun)
+        }
+    }
+
+    @Test
+    fun aLastingOutage_putsTheStoredModeBeforeTheRecordedOne() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            save(dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            save(!dryRun, graceSeconds = 60)
+            countdown.record(repository.getWipeDeadline(), 60_000L, live = dryRun, includeFrp = false)
+            elapsed += 60_000L
+            crypto.failMacFor += "security_state"
+            startAgain()
+            assertStateUnreadable(name)
+
+            outage()
+
+            outageEnds()
+            passDeadline()
+            assertWiped(name, live = !dryRun)
+        }
+    }
+
+    @Test
+    fun aLastingOutage_usesTheSettingOfNowOnlyWithoutAnyMode() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            overdueNotTakenUp(dryRun, earlier = false)
+            countdown.clear()
+            crypto.failMacFor += "security_state"
+            startAgain()
+            assertStateUnreadable(name)
+
+            outage()
+
+            outageEnds()
+            passDeadline()
+            assertWiped(name, live = dryRun)
+        }
+    }
+
+    @Test
+    fun aRealCountdownNeverStored_endsInItsWipe_whenTheRetryMarkerCannotBeReadEither() {
+        overdueNotTakenUp(dryRun = false, earlier = false)
+        crypto.failMacFor += listOf("security_state", "wipe_retry_pending")
+        startAgain()
+        assertStateUnreadable("real")
+
+        outage()
+
+        assertEquals(1, wipes)
+    }
+}

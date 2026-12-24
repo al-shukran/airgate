@@ -450,9 +450,13 @@ class ThreatEngine(
         if (deadline <= 0L) return false
         val config = decisionConfig(outage) ?: return null
         val live = repository.lockedBootCountdownOf(deadline)?.live ?: !config.dryRunMode
+        takeUpCountdown(deadline, live)
+        return true
+    }
+
+    private fun takeUpCountdown(deadline: Long, live: Boolean) {
         repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, deadline, live)
         raiseCountdownAlarm()
-        return true
     }
 
     private fun raiseCountdownAlarm() = raisePendingAlarm(
@@ -508,11 +512,15 @@ class ThreatEngine(
      * Returns false, changing nothing, when the Keystore cannot read what the
      * decision depends on; a countdown that is due is then tried again. When the
      * failure lasted ([outage]) an unreadable state no longer holds the response
-     * back, but a recorded deadline still counts as a running countdown.
+     * back, but a recorded deadline still counts as a running countdown, in the mode
+     * it started in.
      *
      * A countdown not taken up yet is taken up before any setting is read, and then
      * decided like a running one: its deadline stands, or, without a grace window or
      * exact alarms now, the wipe runs at once in the mode the countdown started in.
+     *
+     * While a refused wipe waits to run again, a wipe or countdown decided here is a
+     * real one, whatever Dry-Run says now ([runsLive]).
      */
     fun executeWipeState(
         graceElapsed: Boolean = false,
@@ -529,6 +537,10 @@ class ThreatEngine(
                 val deadline = repository.readWipeDeadline() ?: repository.lastWipeDeadline()
                 if (deadline > 0L && repository.getWipeRemainingMs(deadline) > 0L) return true
                 elapsed = deadline > 0L
+                // One the file does not hold is taken up before its mode is read: the stored mode is not its own.
+                if (elapsed && state == null && repository.isCountdownOnlyOutside() == true) {
+                    repository.lockedBootCountdownOf(deadline)?.live?.let { takeUpCountdown(deadline, live = it) }
+                }
                 state = if (elapsed) SecurityState.COUNTDOWN_WIPE else state ?: SecurityState.ALARM_ACTIVE
             }
             // A wipe that already executed is final: a later breach or audit tick
@@ -547,7 +559,7 @@ class ThreatEngine(
                     }
                 }
             }
-            val config = decisionConfig(outage) ?: return waitForCountdown(graceElapsed)
+            val config = decisionConfig(outage) ?: return waitForCountdown(elapsed)
             val countdownWanted = !elapsed && config.graceWindowSeconds > 0
             if (countdownWanted && graceWipeScheduler.canScheduleExactAlarms()) {
                 // The wipe countdown is latched: once it is running, a further breach
@@ -559,15 +571,17 @@ class ThreatEngine(
                     if (resumed == true) reconcileCountdown(resumed)
                     return true
                 }
-                // The countdown runs in the mode in force now: a later settings
-                // change or reset to defaults does not turn it into a simulation.
+                // The countdown runs in the mode in force now, or as a real one while a
+                // refused wipe waits to run again: a later settings change or reset to
+                // defaults does not turn it into a simulation.
+                val live = runsLive(!config.dryRunMode) ?: return waitForCountdown(graceElapsed)
                 // A refused write still holds in this process and is tried again at
                 // every audit tick (storeUnstored); after a restart the countdown is
                 // taken up from its deadline outside the file (reconcilePendingWipe).
                 repository.setStateAndDeadline(
                     SecurityState.COUNTDOWN_WIPE,
                     repository.getMonotonicNow() + config.graceWindowSeconds * 1000L,
-                    live = !config.dryRunMode
+                    live = live
                 )
                 if (graceWipeScheduler.schedule(config) != GraceWipeScheduler.WipeScheduleResult.EXACT_SCHEDULED) {
                     // The precise alarm could not be armed after all: a countdown
@@ -592,17 +606,32 @@ class ThreatEngine(
                         ?: if (outage) false else return waitForCountdown(graceElapsed)
                     if (dropped) return true
                 }
-                val dryRun = if (countdown) {
-                    repository.readNow { repository.getCountdownLive()?.not() ?: config.dryRunMode }
-                        ?: if (outage) config.dryRunMode else return waitForCountdown(graceElapsed)
+                val decidedLive = if (countdown) {
+                    val mode = { startedLive() ?: !config.dryRunMode }
+                    // A stored mode that stays unreadable counts as none.
+                    if (outage) mode() else repository.readNow(mode) ?: return waitForCountdown(graceElapsed)
                 } else {
-                    config.dryRunMode
+                    !config.dryRunMode
                 }
-                runWipe(config.copy(dryRunMode = dryRun), lostExactAlarm, retry = false)
+                val live = runsLive(decidedLive) ?: return waitForCountdown(elapsed)
+                runWipe(config.copy(dryRunMode = !live), lostExactAlarm, retry = false)
             }
             return true
         }
     }
+
+    /**
+     * Whether the running countdown started as a real one: the stored mode, or without one that of its
+     * device-protected record. Null when neither holds it.
+     */
+    private fun startedLive(): Boolean? = repository.getCountdownLive()
+        ?: repository.lockedBootCountdownOf(repository.readWipeDeadline() ?: repository.lastWipeDeadline())?.live
+
+    /**
+     * Whether a wipe decided as [live] runs as a real one: also while a refused wipe, always a real one,
+     * waits to run again ([retryRejectedWipe]). Null when that cannot be read now.
+     */
+    private fun runsLive(live: Boolean): Boolean? = if (live) true else repository.readNow { repository.isWipeRetryPending() }
 
     /** A countdown that is due ([graceElapsed]) but cannot be read is tried again on the next audit tick. */
     private fun waitForCountdown(graceElapsed: Boolean): Boolean {
@@ -618,7 +647,7 @@ class ThreatEngine(
      * record outside the file could not be removed; null when it cannot be read now.
      */
     private fun dropEarlierVersionPausedCountdown(): Boolean? {
-        val drop = repository.readNow { repository.getCountdownLive() == null && !repository.getConfig().isEnabled }
+        val drop = repository.readNow { startedLive() == null && !repository.getConfig().isEnabled }
         if (drop != true) return drop
         // That record goes first: alone it would be resumed at the next start.
         if (!repository.removeOutsideDeadline()) {
