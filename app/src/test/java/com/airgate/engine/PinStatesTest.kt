@@ -42,6 +42,7 @@ import com.airgate.testutil.drainProtectedWrites
 import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.decideAuthPinSubmit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -71,6 +72,9 @@ class PinStatesTest {
     /** Countdowns started and, with no grace, wipes requested. */
     private var responses = 0
 
+    /** Runs right after a response, before the check goes on. */
+    private var onResponse: () -> Unit = {}
+
     /** The watchdog and the app each open their own repository. */
     private lateinit var watchdog: SecurityStateRepository
     private lateinit var app: SecurityStateRepository
@@ -81,12 +85,12 @@ class PinStatesTest {
         override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
         override fun addUserRestriction(admin: ComponentName, key: String) = true
         override fun clearUserRestriction(admin: ComponentName, key: String) = true
-        override fun wipeDevice(flags: Int): Boolean { responses++; return true }
+        override fun wipeDevice(flags: Int): Boolean { responses++; onResponse(); return true }
     })
 
     private val notifier = object : AlarmNotifier(context) {
         override fun launch(event: BreachEvent) {}
-        override fun launchCountdown() { responses++ }
+        override fun launchCountdown() { responses++; onResponse() }
         override fun launchWipeFailure() {}
     }
 
@@ -566,6 +570,31 @@ class PinStatesTest {
         setNewPin()
         restart()
         assertResponsesAfterDisarm(1)
+    }
+
+    @Test
+    fun `a Keystore that fails right after a decided response keeps the loss marked`() {
+        crypto = FailingReadsCrypto()
+        armed()
+        keyGone()
+        onResponse = { crypto!!.failMacOnceFor += "pin_record" }
+        auditChecks()
+        assertResponses(1)
+        assertLost()
+        assertFalse("latched", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a Keystore that fails while a response is answered stores no PIN where none is set`() {
+        crypto = FailingReadsCrypto()
+        watchdog = open()
+        watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        drainProtectedWrites()
+        crypto!!.failMacOnceFor += "protected_key_manifest"
+        watchdog.answerPin()
+        drainProtectedWrites()
+        assertTrue("the read did not fail", crypto!!.failMacOnceFor.isEmpty())
+        assertEquals(StoredPin.NotSet, watchdog.readPin())
     }
 
     // --- The Keystore does not answer ---

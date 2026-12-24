@@ -343,12 +343,17 @@ class SecurityStateRepository(
      * Called by the audit tick once a tamper response was decided, and only then: it
      * answers the loss of a PIN that is lost, and else how the PIN was set. While the
      * PIN stays lost every tick starts the response again, but a disarm with the PIN
-     * set next is not followed by another one.
+     * set next is not followed by another one. While the PIN cannot be checked, a
+     * waiting mark counts as answered too, as the response was decided; nothing
+     * else is written, and [endPinLoss] removes the mark once the PIN reads usable.
      */
     fun answerPin() {
         synchronized(pinWriteLock) {
-            val lost = ProtectedPrefsStore.withoutTamperLatch { readPin() } is StoredPin.Lost
-            if (lost) pinStore.answerLoss() else pinStore.answerUnanswered()
+            when (ProtectedPrefsStore.withoutTamperLatch { readPin() }) {
+                is StoredPin.Lost -> pinStore.answerLoss()
+                is StoredPin.CouldNotCheck -> if (pinStore.isUnanswered()) pinStore.answerLoss()
+                else -> pinStore.answerUnanswered()
+            }
         }
     }
 
