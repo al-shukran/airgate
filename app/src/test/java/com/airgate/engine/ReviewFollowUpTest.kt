@@ -39,6 +39,7 @@ import com.airgate.domain.model.ViolationType
 import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.receiver.SafetyNetReceiver
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.awaitBackgroundWork
 import com.airgate.testutil.drainProtectedWrites
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.After
@@ -52,7 +53,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class ReviewFollowUpTest {
@@ -242,7 +242,9 @@ class ReviewFollowUpTest {
             context.sendBroadcast(Intent(SafetyNetReceiver.ACTION).setPackage(context.packageName))
             shadowOf(android.os.Looper.getMainLooper()).idle()
 
-            assertTrue(executor.awaitTermination(20, TimeUnit.SECONDS))
+            awaitBackgroundWork()
+
+            assertTrue(executor.isShutdown)
         } finally {
             SafetyNetReceiver.managerFactory = original
         }

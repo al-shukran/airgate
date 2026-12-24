@@ -26,9 +26,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.receiver.SafetyNetReceiver
 import com.airgate.receiver.ScheduleExactAlarmReceiver
+import com.airgate.testutil.awaitBackgroundWork
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.drainProtectedWrites
 import org.junit.After
@@ -42,6 +44,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
+import java.util.concurrent.Executors
 
 /**
  * Unit tests for [SafetyNetScheduler] that exercise the actual production code
@@ -278,9 +281,30 @@ class SafetyNetSchedulerTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         // The receiver works on its own thread.
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (alarms.isEmpty() && System.nanoTime() < deadline) Thread.sleep(10)
+        awaitBackgroundWork()
         assertEquals("the receiver must set the next alarm", 1, alarms.size)
+    }
+
+    @Test
+    fun awaitBackgroundWork_returnsOnlyAfterTheAuditOfTheReceiverEnded() {
+        arm()
+        val executor = Executors.newSingleThreadExecutor()
+        val original = SafetyNetReceiver.managerFactory
+        SafetyNetReceiver.managerFactory = {
+            Thread.sleep(500)
+            DhizukuManager(it, transactionExecutor = executor)
+        }
+        try {
+            context.sendBroadcast(Intent(context, SafetyNetReceiver::class.java).setAction(SafetyNetReceiver.ACTION))
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            awaitBackgroundWork()
+
+            // The audit closes its manager last.
+            assertTrue("the audit still runs", executor.isShutdown)
+        } finally {
+            SafetyNetReceiver.managerFactory = original
+        }
     }
 
     @Test
