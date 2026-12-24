@@ -299,8 +299,9 @@ internal class PinStore(
      * The record is built and validated in memory first, then committed in a
      * single synchronous [ProtectedPrefsStore.protectedPutAll] write whose
      * Boolean is the real durable signal. When the write is refused or fails,
-     * nothing is persisted and the previous credential remains fully usable —
-     * a crash or keystore failure can never leave a half-written credential.
+     * nothing is persisted, what was stored before (a credential, a lost one with
+     * its mark, or none) is what every read in this process finds again, and a
+     * crash or keystore failure can never leave a half-written credential.
      * [unanswered] marks a PIN the next audit check has to answer; a PIN saved
      * over a marked one stays marked.
      *
@@ -315,7 +316,8 @@ internal class PinStore(
         unanswered: Boolean = false
     ): Boolean {
         val record = buildRecord(pinHash, salt, iterations, algorithm) ?: return false
-        return putRecord(if (unanswered || isUnanswered()) UNANSWERED + record else record)
+        val value = if (unanswered || isUnanswered()) UNANSWERED + record else record
+        return store.protectedPutAll(listOf(KEY_PIN_RECORD to value), undoRefused = true)
     }
 
     fun getPinData(): PinData? = try {
