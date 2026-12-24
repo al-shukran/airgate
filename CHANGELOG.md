@@ -7,21 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A Keystore key that is replaced after three failed audit checks starts one tamper response. The threat score, the violation records and the other values lost with the key no longer start it again when they are read after a disarm or a restart, and the settings the running app had read stay in force. A later change of a stored value still starts the response.
+
+## [0.1.4] - 2026-12-24
+
 ### Added
 
-- The Wi-Fi hotspot and NFC are monitored like Bluetooth: either one that is on raises an alarm and adds a Wireless threat point, also when it was already on at the start, and shows in the wireless row of Shield Status. After an update from an earlier version, NFC or a hotspot that is already on raises an alarm at every start, whatever the alert limits, and adds no point until it read as off for about two minutes in a row, so a restart of the NFC service or a slow start of it adds none. Turned on again after that, it adds a point, and at Threat Limit 1 that starts the wipe.
+- The Wi-Fi hotspot and NFC are monitored like Bluetooth: either one that is on raises an alarm and adds a Wireless threat point, also when it was already on at the start, and shows in the wireless row of Shield Status. After an update from an earlier version, NFC or a hotspot that is already on raises an alarm at every start, whatever the alert limits, and adds no point until it read as off for about two minutes in a row, so a restart of the NFC service or a slow start of it adds none. Turned on again after that, it adds a point, and at Threat Limit 1 that starts the wipe. An NFC restart that sends no off broadcast while NFC stays on is not a new episode: it raises no second alarm and adds no point. NFC that announced a start and was not on for about two minutes, read as off or not readable, is a new episode when it is on again.
 
 ### Security
 
 - A Keystore operation that fails is no longer read as tampering with the stored state. It starts the tamper response only when it fails on three audit checks in a row, so a single Keystore error no longer wipes an armed or paused phone. A changed, deleted or older stored value still starts the tamper response at once. A check of the stored file that a Keystore error interrupted runs again before the next write and at the next audit check, and settings read during a Keystore error are read again once it answers.
-- A Keystore key that is replaced after three failed audit checks starts one tamper response. The threat score, the violation records and the other values lost with the key no longer start it again when they are read after a disarm or a restart, and the settings the running app had read stay in force. A later change of a stored value still starts the response.
 - A lost Armed PIN key starts the tamper response even when a new PIN is set before the next audit check.
 - A Keystore key is deleted or created again only when the failure lasted three audit checks and the Keystore then proved that it works, by creating, reading, using and deleting a spare key. A Keystore that fails no longer costs a healthy key, and with it the stored PIN and settings. Keys that are really lost, also all of them at once, are created again, so a new PIN can be set.
 - A new Armed PIN that could not be saved after the old one was lost no longer leaves a PIN that every try gets wrong. A disarm with the new PIN is no longer followed by a second tamper response for the same loss.
 - An Armed PIN whose Keystore key was missing or damaged works again once the key can be read again. The PIN key is replaced only when a new PIN is set.
 - A PIN set without the old one, or before an audit check saw that the old one was lost, stays marked until an audit check has answered it, also after a restart.
 - A tamper response to a lost or replaced Armed PIN that an audit check could not decide, because stored values could not be read, is decided at a later audit check, also after a restart, after a new PIN was set or after the lost key came back.
-- A wipe countdown taken up again after a restart stays real or simulated as it was started, whatever Dry-Run says by then.
+- A wipe countdown taken up again after a restart stays real or simulated as it was started, whatever Dry-Run says by then, and keeps the time it had left, also when a breach is handled or the threat score is cleared before it is taken up. A breach that wipes at once then, with no grace window or without exact alarms, runs the wipe in the mode of that countdown.
 - A stored value that cannot be read because the Keystore fails is no longer replaced by a default: nothing is stored from it, and no wipe or countdown starts or is cancelled because of it. The Armed PIN is then not treated as lost, and the screens offer to try again.
 - A PIN try is counted before the PIN is checked. While the count cannot be saved, no PIN is checked and the screen says so. A refused try never starts the response to a failing Keystore.
 - A wipe countdown that cannot be stored still ends in its wipe or in a disarm with the Armed PIN while the app runs, and is stored once storage works again. A threat point is stored together with its daily limit, so a point that could not be stored can be counted again the same day. A disarm that cannot clear the old deadline is refused, so that deadline cannot shorten a later grace window.
@@ -128,7 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/heyaibi/airgate/releases/tag/v0.1.4
 [0.1.3]: https://github.com/heyaibi/airgate/releases/tag/v0.1.3
 [0.1.2]: https://github.com/heyaibi/airgate/releases/tag/v0.1.2
 [0.1.1]: https://github.com/heyaibi/airgate/releases/tag/v0.1.1

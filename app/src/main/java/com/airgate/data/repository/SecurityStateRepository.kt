@@ -490,13 +490,23 @@ class SecurityStateRepository(
      */
     fun clearLockedBootCountdown(): Boolean = lockedBootCountdown?.clear() ?: true
 
+    /**
+     * Drops the device-protected countdown record, unless it is or may be that of a
+     * countdown not taken up yet ([readUnresumedDeadline]): only it holds that one's
+     * mode and time left. A disarm takes such a countdown up first and then ends it.
+     */
+    private fun dropEndedLockedBootCountdown() {
+        val countdown = lockedBootCountdown ?: return
+        if (readUnresumedDeadline() == 0L) countdown.clear()
+    }
+
     /** Stores [state]; true when it is stored. */
     fun setSecurityState(state: SecurityState): Boolean {
         // Leaving the countdown drops the device-protected record before the
         // state is stored: a restart between the two writes then leaves no
         // record that could run a wipe after a disarm. A disarm that was not
         // stored records it again (ThreatEngine.cancelPendingWipe).
-        if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
+        if (state != SecurityState.COUNTDOWN_WIPE) dropEndedLockedBootCountdown()
         val stored = enforcementStateStore.setSecurityState(state)
         syncLockedBootCountdown()
         return stored
@@ -559,7 +569,8 @@ class SecurityStateRepository(
     /**
      * Writes the device-protected countdown record ([LockedBootCountdown]) from
      * the state here: a running countdown with a deadline is recorded with its
-     * remaining time and mode, anything else clears the record. Called on every
+     * remaining time and mode, anything else clears the record, except that of a
+     * countdown not taken up yet ([dropEndedLockedBootCountdown]). Called on every
      * change of the state or the deadline and at every watchdog start, so the
      * record never outlives a disarm, an executed wipe or a reset. While the
      * state, the deadline or the mode cannot be read the record stays as it is.
@@ -572,10 +583,7 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             val running = readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } ?: return
             val deadline = if (running) readWipeDeadline() ?: return else 0L
-            if (deadline <= 0L) {
-                countdown.clear()
-                return
-            }
+            if (deadline <= 0L) return dropEndedLockedBootCountdown()
             var live: Boolean? = null
             readNow { live = getCountdownLive() } ?: return
             val config = readConfig() ?: return
