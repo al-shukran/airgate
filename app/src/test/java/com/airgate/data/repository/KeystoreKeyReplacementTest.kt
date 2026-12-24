@@ -170,8 +170,6 @@ class KeystoreKeyReplacementTest {
         val before = appKeys()
         try {
             for (alias in listOf(MASTER_KEY, MAC_KEY, PIN_KEY)) {
-                // A killed process left it: a failed creation must not pass for a new spare key.
-                keys[SPARE_KEY] = keys.getValue(MAC_KEY)
                 FakeAndroidKeyStore.failSpareKey(step)
                 FakeAndroidKeyStore.damage(alias)
                 assertThrows("$alias", Exception::class.java) {

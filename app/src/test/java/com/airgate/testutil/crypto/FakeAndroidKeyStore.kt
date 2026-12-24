@@ -169,8 +169,8 @@ object FakeAndroidKeyStore {
 
     /**
      * Makes one [step] with the spare key fail and every other one work; null ends
-     * it. A failed [SpareKeyStep.CREATE] leaves the key that was there, as on
-     * Android 12 and later. A failed [SpareKeyStep.LIST] lists no alias, and a
+     * it. A failed [SpareKeyStep.CREATE] still leaves a key that works, so only
+     * the error tells. A failed [SpareKeyStep.LIST] lists no alias, and a
      * [damage]d key is then not found without an error, as on Android 8 to 11.
      */
     fun failSpareKey(step: SpareKeyStep?) {
@@ -276,7 +276,6 @@ abstract class FakeKeyGeneratorSpi(private val algorithm: String) : KeyGenerator
     override fun engineInit(keysize: Int, random: SecureRandom?) { this.random = random ?: SecureRandom() }
 
     override fun engineGenerateKey(): SecretKey {
-        if (FakeAndroidKeyStore.failsSpareKey(alias, SpareKeyStep.CREATE)) throw ProviderException("Keystore operation failed")
         // As on the platform: the old key goes before the new one is made.
         FakeAndroidKeyStore.Registry.keys.remove(alias)
         FakeAndroidKeyStore.Registry.damaged.remove(alias)
@@ -288,6 +287,7 @@ abstract class FakeKeyGeneratorSpi(private val algorithm: String) : KeyGenerator
         val key = generator.generateKey()
         FakeAndroidKeyStore.Registry.keys[alias] = key
         FakeAndroidKeyStore.Registry.generatedOn[alias] = Thread.currentThread()
+        if (FakeAndroidKeyStore.failsSpareKey(alias, SpareKeyStep.CREATE)) throw ProviderException("Keystore operation failed")
         return key
     }
 
