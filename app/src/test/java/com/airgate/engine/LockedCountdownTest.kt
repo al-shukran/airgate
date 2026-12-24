@@ -135,6 +135,19 @@ class LockedCountdownTest {
     }
 
     @Test
+    fun aCountdownWithoutARecordedMode_runsNoWipe() {
+        countdown().record(wipeDeadline = 1L, remainingMs = 10_000L, live = true, includeFrp = false)
+        countdown().record(wipeDeadline = 1L, remainingMs = 10_000L, live = null, includeFrp = false)
+        restart(bootTimeMs = 25_000L)
+
+        run()
+
+        assertEquals("not read as simulated", null, countdown().pending()?.live)
+        assertTrue(wipes.isEmpty())
+        assertTrue(scheduler.delays.isEmpty())
+    }
+
+    @Test
     fun aRefusedWipe_isTriedAgainLater() {
         countdown().record(wipeDeadline = 1L, remainingMs = 0L, live = true, includeFrp = false)
         result = WipeResult.REJECTED

@@ -280,11 +280,14 @@ class ThreatEngine(
      * While the Keystore cannot read what the response depends on, only the
      * alarm is raised and the tamper stays latched for the next audit tick.
      * [keystoreOutage] says the failure itself lasted and is the reason.
+     *
+     * Returns true when the response was decided. Only then is the stored cause
+     * of it answered: the latch here ends with the process.
      */
-    fun processStateTamperBreach(reason: String, keystoreOutage: Boolean = false) {
+    fun processStateTamperBreach(reason: String, keystoreOutage: Boolean = false): Boolean {
         val config = decisionConfig(keystoreOutage)
         val violationType = ViolationType.DO_RESTRICTION_MISSING
-        val decided = processBreach(
+        val processed = processBreach(
             BreachEvent(
                 id = UUID.randomUUID().toString(),
                 timestamp = System.currentTimeMillis(),
@@ -295,7 +298,10 @@ class ThreatEngine(
             ),
             if (keystoreOutage) BreachOrigin.KEYSTORE_OUTAGE else BreachOrigin.STATE_TAMPER
         )
-        if ((config == null || !decided) && !keystoreOutage) repository.keepStateTamper()
+        // Without the settings the alarm was not the tier the owner chose.
+        val decided = processed && config != null
+        if (!decided && !keystoreOutage) repository.keepStateTamper()
+        return decided
     }
 
     /**
@@ -429,16 +435,16 @@ class ThreatEngine(
 
     /**
      * Takes up a countdown that only its deadline outside the file still records: the
-     * state goes back to the countdown, with that deadline and never a new window. It is
-     * a real one when the device-protected record of the same countdown says so or the
-     * settings are live now. False when there is none, null when that cannot be read
-     * now. The caller holds [wipeTransitionLock] and sets the alarm.
+     * state goes back to the countdown, with that deadline and never a new window, in the
+     * mode the device-protected record of the same countdown holds. The settings in force
+     * now decide only when that mode is not recorded. False when there is none, null when
+     * that cannot be read now. The caller holds [wipeTransitionLock] and sets the alarm.
      */
     private fun resumeRecordedCountdown(): Boolean? {
         val deadline = repository.readUnresumedDeadline() ?: return null
         if (deadline <= 0L) return false
         val config = repository.readConfig() ?: return null
-        val live = repository.lockedBootCountdownOf(deadline)?.live == true || !config.dryRunMode
+        val live = repository.lockedBootCountdownOf(deadline)?.live ?: !config.dryRunMode
         repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, deadline, live)
         raiseCountdownAlarm()
         return true

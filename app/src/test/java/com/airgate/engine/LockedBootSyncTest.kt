@@ -31,6 +31,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -65,7 +66,7 @@ class LockedBootSyncTest {
     }
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val prefs = InMemorySharedPreferences()
+    private var prefs = InMemorySharedPreferences()
 
     /** Like a full disk while [failCommits] is set: the change is made in memory, and the commit fails. */
     private class FailingCommits(private val inner: SharedPreferences) : SharedPreferences by inner {
@@ -411,6 +412,52 @@ class LockedBootSyncTest {
 
         assertEquals("120 s - 51 s", listOf(69_000L), delays)
         assertEquals(LockedBootCountdown.Pending(69_000L, live = true, includeFrp = false), countdown.pending())
+    }
+
+    /** A countdown in the mode [dryRun] whose write was refused; then the other mode is set and the app starts again. */
+    private fun takenUpAfterAModeChange(dryRun: Boolean) {
+        arm(dryRun = dryRun)
+        crypto.failEncryptFor += STATE
+        engine().executeWipeState()
+        crypto.failEncryptFor.clear()
+        assertEquals(!dryRun, countdown.pending()?.live)
+        arm(dryRun = !dryRun)
+
+        prefs = prefs.afterRestart()
+        repository = repository()
+        assertEquals("not stored", SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        engine().reconcilePendingWipe()
+
+        assertEquals("taken up", SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals("the recorded mode", !dryRun, repository.getCountdownLive())
+        assertEquals(!dryRun, countdown.pending()?.live)
+        elapsed += 120_000L
+        engine().reconcilePendingWipe()
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals("the wipe that ran", !dryRun, repository.getWipeRanLive())
+    }
+
+    @Test
+    fun aSimulatedCountdownThatWasNotStored_isTakenUpAsSimulated_whenDryRunIsOffNow() = takenUpAfterAModeChange(dryRun = true)
+
+    @Test
+    fun aRealCountdownThatWasNotStored_isTakenUpAsReal_whenDryRunIsOnNow() = takenUpAfterAModeChange(dryRun = false)
+
+    @Test
+    fun aCountdownWithoutARecordedMode_isTakenUpInTheModeOfTheSettings() {
+        val before = prefs.all
+        // As an earlier version left it: running, with no mode.
+        repository.setStateAndDeadline(SecurityState.COUNTDOWN_WIPE, repository.getMonotonicNow() + 120_000L)
+        assertEquals(120_000L, countdown.pending()?.remainingMs)
+        prefs.edit().apply {
+            listOf("security_state", "wipe_deadline_protected").forEach { putString(it, before[it] as String?) }
+        }.commit()
+
+        repository = repository()
+        engine().reconcilePendingWipe()
+
+        assertEquals("taken up", SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals("the settings are live", true, repository.getCountdownLive())
     }
 
     @Test

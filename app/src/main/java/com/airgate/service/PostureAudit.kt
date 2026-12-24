@@ -140,10 +140,11 @@ class PostureAudit(
      */
     private fun processKeystoreOutage(): Boolean {
         if (!repository.consumeKeystoreOutage()) return false
-        threatEngine.processStateTamperBreach(
+        val decided = threatEngine.processStateTamperBreach(
             reason = "The Android Keystore kept failing, so protected state could not be verified",
             keystoreOutage = true
         )
+        if (decided) repository.answerPin()
         return true
     }
 
@@ -178,10 +179,10 @@ class PostureAudit(
 
     private fun processPendingStateTamper(): Boolean {
         if (!repository.consumeStateTamperFlag()) return false
-        threatEngine.processStateTamperBreach(
+        val decided = threatEngine.processStateTamperBreach(
             reason = "Protected state failed to decrypt (tamper)"
         )
-        repository.answerPinSet()
+        if (decided) repository.answerPin()
         return true
     }
 
@@ -197,6 +198,10 @@ class PostureAudit(
      * consuming it here keeps the next cycle's [processPendingStateTamper] from
      * double-firing the same read. A read that failed only because the Keystore
      * did not answer is not a lost PIN: [processKeystoreOutage] counts it.
+     *
+     * The loss is marked in the store before the response and answered only once
+     * the response was decided, so one that could not be decided is not forgotten
+     * when a new PIN is set, the PIN key is back or the process ends.
      */
     private fun checkPinCredentialTamper(): Boolean {
         if (repository.readPin() !is StoredPin.Lost) {
@@ -204,12 +209,12 @@ class PostureAudit(
             return false
         }
         // First, so a read on another thread latches nothing after the flag is consumed.
-        repository.answerPinLoss()
+        repository.markPinLoss()
         repository.consumeStateTamperFlag()
-        threatEngine.processStateTamperBreach(
+        val decided = threatEngine.processStateTamperBreach(
             reason = "Armed PIN credential failed to decrypt (tamper)"
         )
-        repository.answerPinSet()
+        if (decided) repository.answerPin()
         return true
     }
 }

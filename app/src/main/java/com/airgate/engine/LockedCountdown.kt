@@ -79,7 +79,7 @@ internal object LockedCountdown {
             scheduler.scheduleDelay(pending.remainingMs)
             return
         }
-        if (!pending.live) return
+        if (pending.live != true) return
         val result = wipe(AppConfig(dryRunMode = false, includeFRPData = pending.includeFrp))
         if (result != WipeResult.ACCEPTED) scheduler.scheduleDelay(RETRY_MS)
     }

@@ -30,8 +30,10 @@ import com.airgate.dhizuku.DhizukuBinderWrapper
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
@@ -40,6 +42,7 @@ import com.airgate.testutil.drainProtectedWrites
 import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.decideAuthPinSubmit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -69,6 +72,9 @@ class PinStatesTest {
     /** Countdowns started and, with no grace, wipes requested. */
     private var responses = 0
 
+    /** Runs right after a response, before the check goes on. */
+    private var onResponse: () -> Unit = {}
+
     /** The watchdog and the app each open their own repository. */
     private lateinit var watchdog: SecurityStateRepository
     private lateinit var app: SecurityStateRepository
@@ -79,12 +85,12 @@ class PinStatesTest {
         override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
         override fun addUserRestriction(admin: ComponentName, key: String) = true
         override fun clearUserRestriction(admin: ComponentName, key: String) = true
-        override fun wipeDevice(flags: Int): Boolean { responses++; return true }
+        override fun wipeDevice(flags: Int): Boolean { responses++; onResponse(); return true }
     })
 
     private val notifier = object : AlarmNotifier(context) {
         override fun launch(event: BreachEvent) {}
-        override fun launchCountdown() { responses++ }
+        override fun launchCountdown() { responses++; onResponse() }
         override fun launchWipeFailure() {}
     }
 
@@ -101,17 +107,23 @@ class PinStatesTest {
         repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
     }
 
-    private fun open() = SecurityStateRepository(prefs, elapsedRealtimeProvider = { elapsed })
+    /** Set before [armed] by the tests in which single stored values cannot be read; the PIN key stays in the Keystore. */
+    private var crypto: FailingReadsCrypto? = null
+
+    private fun open() = SecurityStateRepository(prefs, crypto, elapsedRealtimeProvider = { elapsed })
 
     private fun engine(repository: SecurityStateRepository) =
         ThreatEngine(context, repository, dhizuku, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
     /** An armed, live phone with [OLD_PIN]. */
-    private fun armed(graceSeconds: Int = 60) {
+    private fun armed(graceSeconds: Int = 60, tamperTier: ResponseTier = ResponseTier.INSTANT_WIPE) {
         keys[PIN_KEY] = KEY
         watchdog = open()
         assertTrue(watchdog.savePin(OLD_HASH, SALT, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
-        val config = AppConfig(isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds)
+        val config = AppConfig(
+            isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds, selfTamperTier = tamperTier,
+            wipeThreshold = 1
+        )
         assertEquals(config, watchdog.saveConfig(config, armedPinVerified = true))
         watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
         drainProtectedWrites()
@@ -455,6 +467,134 @@ class PinStatesTest {
         restart()
         auditChecks()
         assertResponses(1)
+    }
+
+    // --- The response cannot be decided at the check ---
+
+    /** One audit check that cannot read [value], which its response depends on. */
+    private fun undecidedCheck(value: String = "security_state") {
+        val before = responses
+        crypto!!.failMacFor += value
+        watchdog = open()
+        auditChecks()
+        crypto!!.failMacFor.clear()
+        assertResponses(before)
+    }
+
+    /** [cause], one check that could not decide, [then] and a restart: the next check answers the cause, once. */
+    private fun undecidedThenRestart(cause: () -> Unit, then: () -> Unit = {}) {
+        for (graceSeconds in listOf(60, 0)) {
+            prefs = InMemorySharedPreferences()
+            responses = 0
+            crypto = FailingReadsCrypto()
+            armed(graceSeconds)
+            cause()
+            undecidedCheck()
+            then()
+            restart()
+            auditChecks()
+            assertResponses(1)
+            restart()
+            assertResponsesAfterDisarm(1)
+        }
+    }
+
+    @Test
+    fun `a PIN set without the old one stays unanswered while undecided, also after a restart`() =
+        undecidedThenRestart(cause = { setNewPin() })
+
+    @Test
+    fun `a loss stays unanswered while undecided, also after a new PIN and a restart`() =
+        undecidedThenRestart(cause = ::keyGone, then = { setNewPin() })
+
+    @Test
+    fun `a loss stays unanswered while undecided, also after the key is back and a restart`() =
+        undecidedThenRestart(cause = ::keyGone, then = ::keyBack)
+
+    @Test
+    fun `a damaged record stays unanswered while undecided, also after a new PIN and a restart`() =
+        undecidedThenRestart(cause = ::damageRecord, then = { setNewPin() })
+
+    @Test
+    fun `several checks that cannot decide leave one response`() {
+        crypto = FailingReadsCrypto()
+        armed()
+        keyGone()
+        repeat(2) { undecidedCheck() }
+        restart()
+        undecidedCheck()
+        assertLost()
+        setNewPin()
+        auditChecks()
+        assertResponses(1)
+        assertResponsesAfterDisarm(1)
+    }
+
+    @Test
+    fun `a damaged key stays unanswered while undecided, also after a repair and a restart`() {
+        crypto = FailingReadsCrypto()
+        armed(tamperTier = ResponseTier.ALARM_STREAK)
+        FakeAndroidKeyStore.damage(PIN_KEY)
+        auditChecks(2)
+        undecidedCheck("streak")
+        FakeAndroidKeyStore.repair(PIN_KEY)
+        restart()
+        auditChecks()
+        assertResponses(1)
+        assertOldPinWorks()
+        assertResponsesAfterDisarm(1)
+    }
+
+    @Test
+    fun `a damaged key stays unanswered while undecided, and one response answers it`() {
+        crypto = FailingReadsCrypto()
+        armed(tamperTier = ResponseTier.ALARM_STREAK)
+        FakeAndroidKeyStore.damage(PIN_KEY)
+        auditChecks(2)
+        undecidedCheck("streak")
+        restart()
+        assertLost()
+        auditChecks()
+        assertResponses(1)
+        setNewPin()
+        assertResponsesAfterDisarm(1)
+    }
+
+    @Test
+    fun `an answered loss stays answered after a check that could not decide`() {
+        crypto = FailingReadsCrypto()
+        armed()
+        keyGone()
+        auditChecks()
+        undecidedCheck()
+        setNewPin()
+        restart()
+        assertResponsesAfterDisarm(1)
+    }
+
+    @Test
+    fun `a Keystore that fails right after a decided response keeps the loss marked`() {
+        crypto = FailingReadsCrypto()
+        armed()
+        keyGone()
+        onResponse = { crypto!!.failMacOnceFor += "pin_record" }
+        auditChecks()
+        assertResponses(1)
+        assertLost()
+        assertFalse("latched", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `a Keystore that fails while a response is answered stores no PIN where none is set`() {
+        crypto = FailingReadsCrypto()
+        watchdog = open()
+        watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        drainProtectedWrites()
+        crypto!!.failMacOnceFor += "protected_key_manifest"
+        watchdog.answerPin()
+        drainProtectedWrites()
+        assertTrue("the read did not fail", crypto!!.failMacOnceFor.isEmpty())
+        assertEquals(StoredPin.NotSet, watchdog.readPin())
     }
 
     // --- The Keystore does not answer ---
