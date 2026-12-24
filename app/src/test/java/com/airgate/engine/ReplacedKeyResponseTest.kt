@@ -112,21 +112,25 @@ class ReplacedKeyResponseTest {
         repository.savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM)
     )
 
-    private fun config(graceSeconds: Int) =
+    private fun config(graceSeconds: Int, tier: ResponseTier = ResponseTier.INSTANT_WIPE) =
         AppConfig(
             isEnabled = true, dryRunMode = false, graceWindowSeconds = graceSeconds, wipeThreshold = 3,
-            selfTamperTier = ResponseTier.INSTANT_WIPE
+            selfTamperTier = tier
         )
 
-    /** An armed, live phone with a threat score and violation records. */
-    private fun armed(graceSeconds: Int, storage: SharedPreferences = InMemorySharedPreferences()) {
+    /** An armed, live phone with a threat score of 1 and violation records. */
+    private fun armed(
+        graceSeconds: Int,
+        storage: SharedPreferences = InMemorySharedPreferences(),
+        tier: ResponseTier = ResponseTier.INSTANT_WIPE
+    ) {
         keyStoreRule.reset()
         clearLatches()
         prefs = storage
         responses = 0
         watchdog = open()
         savePin(watchdog)
-        assertEquals(config(graceSeconds), watchdog.saveConfig(config(graceSeconds), armedPinVerified = true))
+        assertEquals(config(graceSeconds, tier), watchdog.saveConfig(config(graceSeconds, tier), armedPinVerified = true))
         watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
         app = open()
         // Written by another repository than the one that meets the loss.
@@ -459,6 +463,140 @@ class ReplacedKeyResponseTest {
         disk.failCommits = false
         auditChecks()
         assertNoOtherResponse("refused write", 60)
+    }
+
+    /** Armed with Alarm + Streak and a Threat Limit of 3: a tamper adds one point to the score of 1. */
+    private fun armedWithStreak(graceSeconds: Int, storage: SharedPreferences = InMemorySharedPreferences()) =
+        armed(graceSeconds, storage, ResponseTier.ALARM_STREAK)
+
+    /** The alarm was raised for the loss and the score counts it; no countdown and no wipe, also later and after a restart. */
+    private fun assertAlarmAndOnePoint(case: String) {
+        for (restarted in listOf(false, true)) {
+            if (restarted) restart()
+            readEverything()
+            auditChecks(30)
+            assertResponses(0, "$case, restarted: $restarted")
+            for (repository in listOf(watchdog, open())) {
+                assertEquals(case, 2, repository.getStreak())
+                assertEquals(case, SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+                assertEquals(case, ViolationType.DO_RESTRICTION_MISSING.scoringGroup.displayName, repository.getPendingAlarm()?.category)
+            }
+        }
+    }
+
+    @Test
+    fun `with Alarm + Streak a score the app had read is kept and counts one point for the loss`() {
+        val ways = mapOf<String, (String) -> Unit>("missing" to { keys.remove(it) }, "damaged" to { FakeAndroidKeyStore.damage(it) })
+        for (graceSeconds in listOf(60, 0)) for (alias in listOf(MASTER_KEY, MAC_KEY)) for ((name, way) in ways) for (reader in listOf("watchdog", "app")) {
+            val case = "$alias $name, grace $graceSeconds, read by the $reader"
+            armedWithStreak(graceSeconds)
+            restart()
+            assertEquals(case, 1, (if (reader == "app") app else watchdog).getStreak())
+            auditChecks()
+            lose(alias, how = way)
+            auditChecks(3)
+            assertFalse("$case: the loss is stored", KeystoreManager.keyReplaced.get())
+            assertAlarmAndOnePoint(case)
+        }
+    }
+
+    @Test
+    fun `with Alarm + Streak a restart right after the replacement finds the kept score`() {
+        for (graceSeconds in listOf(60, 0)) {
+            armedWithStreak(graceSeconds)
+            lose(MAC_KEY)
+            auditChecks(3)
+            restart()
+            assertEquals(2, open().getStreak())
+            assertAlarmAndOnePoint("grace $graceSeconds")
+        }
+    }
+
+    @Test
+    fun `with Alarm + Streak a kept score is also stored when the first write fails`() {
+        for (graceSeconds in listOf(60, 0)) {
+            val disk = FailingCommits()
+            armedWithStreak(graceSeconds, disk)
+            lose(MAC_KEY)
+            auditChecks(2)
+            disk.failCommits = true
+            auditChecks()
+            assertResponses(0, "while the storage refuses writes")
+            disk.failCommits = false
+            auditChecks()
+            assertAlarmAndOnePoint("refused write, grace $graceSeconds")
+
+            armedWithStreak(graceSeconds, failingOnceReplaced(Int.MAX_VALUE))
+            lose(MAC_KEY)
+            auditChecks(3)
+            assertResponses(0, "while the Keystore fails")
+            keyUseFails = false
+            FakeAndroidKeyStore.failKeyUse(false)
+            auditChecks()
+            assertAlarmAndOnePoint("failing Keystore, grace $graceSeconds")
+        }
+    }
+
+    @Test
+    fun `with Alarm + Streak a score the app had not read counts as the highest limit`() {
+        for (graceSeconds in listOf(60, 0)) {
+            armedWithStreak(graceSeconds)
+            restart()
+            auditChecks()
+            lose(MAC_KEY)
+            auditChecks(3)
+            assertResponses(1, "grace $graceSeconds")
+            assertEquals(AppConfig.MAX_WIPE_THRESHOLD + 1, open().getStreak())
+        }
+    }
+
+    @Test
+    fun `with Alarm + Streak a score changed after it was read counts as the highest limit`() {
+        val changes = mapOf<String, (String) -> String>(
+            "edited" to { "enc:" + it.removePrefix("enc:").reversed() },
+            "an older value" to { before.getValue("streak") }
+        )
+        for (graceSeconds in listOf(60, 0)) for ((name, change) in changes) {
+            armedWithStreak(graceSeconds)
+            before = mapOf("streak" to prefs.getString("streak", null)!!)
+            app.setStreak(1)
+            assertEquals(1, app.getStreak())
+            lose(MAC_KEY)
+            auditChecks(2)
+            prefs.edit().putString("streak", change(prefs.getString("streak", null)!!)).commit()
+            auditChecks()
+            assertResponses(1, "$name, grace $graceSeconds")
+            assertEquals(name, AppConfig.MAX_WIPE_THRESHOLD + 1, open().getStreak())
+        }
+    }
+
+    @Test
+    fun `a running countdown goes on when the tier is Alarm + Streak by the time of the loss`() {
+        for (alias in listOf(MASTER_KEY, MAC_KEY)) {
+            val deadline = startedCountdown()
+            watchdog.saveConfig(config(60, ResponseTier.ALARM_STREAK), armedPinVerified = true)
+            assertEquals(1, app.getStreak())
+            lose(alias)
+            auditChecks(4)
+            assertResponses(1, alias)
+            for (repository in listOf(watchdog, open())) {
+                assertEquals(alias, SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+                assertEquals(alias, deadline, repository.getWipeDeadline())
+            }
+        }
+    }
+
+    @Test
+    fun `a cleared score that could not be stored is not kept as the stored one`() {
+        armedWithStreak(60)
+        // Only a repository opened now meets the failure: the others hold their keys.
+        FakeAndroidKeyStore.failKeyUse(true)
+        open().setStreak(0)
+        FakeAndroidKeyStore.failKeyUse(false)
+        lose(MAC_KEY)
+        auditChecks(3)
+        assertResponses(0)
+        assertEquals(2, open().getStreak())
     }
 
     private companion object {

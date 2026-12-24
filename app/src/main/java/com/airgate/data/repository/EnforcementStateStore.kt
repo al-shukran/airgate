@@ -104,6 +104,16 @@ internal class EnforcementStateStore(
          */
         private val lastDeadline = java.util.WeakHashMap<SharedPreferences, Long>()
 
+        /** A threat score with the raw stored value it was read from or stored as, published as one value. */
+        private class KnownStreak(val streak: Int, val raw: String?)
+
+        /**
+         * The threat score last read or stored, by preferences file: the instance that
+         * meets the loss of a key is often not the one that read it. Guarded by itself:
+         * [knownValues] is asked under the store's write lock, so never under [streakLock].
+         */
+        private val lastStreak = java.util.WeakHashMap<SharedPreferences, KnownStreak>()
+
         /**
          * Process-wide observable mirror of the persisted security state. The
          * repository is constructed independently by several components that run
@@ -293,6 +303,25 @@ internal class EnforcementStateStore(
             if (type != null) waitingBreaches[prefs] = type else waitingBreaches.remove(prefs)
         }
 
+    /** [stored]: false for a score whose write was refused, which only this instance goes on with. */
+    private fun cacheStreak(streak: Int, raw: String?, stored: Boolean = true) {
+        streakCache = streak
+        streakRawCache = raw
+        if (stored) synchronized(lastStreak) { lastStreak[prefs] = KnownStreak(streak, raw) }
+    }
+
+    /**
+     * The stored threat score this process already read, by key; empty when it did not, or
+     * the file changed since. Empty too while a countdown runs: the response to the loss
+     * of its state takes it up again only at the Threat Limit, which the strict reading reaches.
+     */
+    fun knownValues(): Map<String, String> {
+        if (_securityStateFlow.value == SecurityState.COUNTDOWN_WIPE) return emptyMap()
+        val known = synchronized(lastStreak) { lastStreak[prefs] }
+        return if (known == null || known.raw != store.readRawPref(KEY_STREAK)) emptyMap()
+        else mapOf(KEY_STREAK to known.streak.toString())
+    }
+
     fun getStreak(): Int = synchronized(streakLock) {
         val raw = store.readRawPref(KEY_STREAK)
         val cached = streakCache
@@ -310,19 +339,15 @@ internal class EnforcementStateStore(
         }
         // That limit is not cached: after a transient keystore error the stored
         // score is read again instead of staying at the limit.
-        if (read != null && (stored != null || streak == 0)) {
-            streakCache = streak
-            streakRawCache = raw
-        }
+        if (read != null && (stored != null || streak == 0)) cacheStreak(streak, raw)
         streak
     }
 
     fun setStreak(streak: Int) {
         synchronized(streakLock) {
             val clamped = streak.coerceAtLeast(0)
-            store.protectedPutInt(KEY_STREAK, clamped)
-            streakCache = clamped
-            streakRawCache = store.readRawPref(KEY_STREAK)
+            val stored = store.protectedPutInt(KEY_STREAK, clamped)
+            cacheStreak(clamped, store.readRawPref(KEY_STREAK), stored)
         }
     }
 
@@ -341,8 +366,7 @@ internal class EnforcementStateStore(
         val current = ProtectedPrefsStore.readNow { getStreak() } ?: return@synchronized getStreak()
         val clamped = (current + byWeight).coerceAtLeast(0)
         if (!write(KEY_STREAK to clamped.toString())) return@synchronized current
-        streakCache = clamped
-        streakRawCache = store.readRawPref(KEY_STREAK)
+        cacheStreak(clamped, store.readRawPref(KEY_STREAK))
         clamped
     }
 

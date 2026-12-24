@@ -221,7 +221,7 @@ class SecurityStateRepository(
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
-            if (store.storeLostValues(configStore::knownValues, mark)) {
+            if (store.storeLostValues(::knownValues, mark)) {
                 keyLossStored()
                 ProtectedPrefsStore.consumeProcessTamperFlag()
             }
@@ -239,13 +239,16 @@ class SecurityStateRepository(
      */
     fun consumeKeystoreOutage(): Boolean {
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
-        val lossStored = store.replaceLostKeys(configStore::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED)
+        val lossStored = store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED)
         if (lossStored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
         // What another thread read before the loss was stored is part of it.
         if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()
         return true
     }
+
+    /** What this process read before a key was replaced, and is still stored: the settings and the threat score. */
+    private fun knownValues(): Map<String, String> = configStore.knownValues() + enforcementStateStore.knownValues()
 
     private fun keyLossStored() {
         enforcementStateStore.forgetEarlierKeyLossAnswer()
