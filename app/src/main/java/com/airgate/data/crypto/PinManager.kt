@@ -112,11 +112,14 @@ class PinManager(
         /**
          * True when the PIN key is listed but cannot be read. Only for a keystore
          * failure that lasted: one failed read says nothing about the key. Throws
-         * unless the keystore proves first that it works ([aliasesOnceProven]). The
+         * unless the keystore proves first that it works ([aliasesOnceProven]). Both
+         * run twice: one failed read right after the proof says nothing either. The
          * key is kept: only a new PIN replaces it ([ensurePinKey]).
          */
         @Synchronized
-        fun isPinKeyDamaged(): Boolean {
+        fun isPinKeyDamaged(): Boolean = pinKeyFailsOnceProven() && pinKeyFailsOnceProven()
+
+        private fun pinKeyFailsOnceProven(): Boolean {
             val keyStore = keyStore()
             if (PIN_KEY_ALIAS !in keyStore.aliasesOnceProven(::generatePinKey) { mac(it, ByteArray(1)) }) return false
             return try {

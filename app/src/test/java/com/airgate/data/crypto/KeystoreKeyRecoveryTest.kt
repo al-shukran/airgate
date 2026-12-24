@@ -161,6 +161,25 @@ class KeystoreKeyRecoveryTest {
     }
 
     @Test
+    fun oneFailedReadAfterTheProof_keepsTheKey() {
+        val stored = key("stored")
+        for (failure in listOf(UnrecoverableKeyException("could not be read"), null)) {
+            var lookups = 0
+            // Without an error, the key is not listed and not found.
+            val once = KeystoreKeyRecovery(
+                { ++lookups > 1 || failure != null },
+                { if (lookups > 1) stored else failure?.let { e -> throw e } },
+                { deleted += it },
+                { generated += it }
+            )
+            assertSame(stored, once.ensureKey("k", KeyCreation.REPLACE))
+        }
+
+        assertTrue(generated.isEmpty())
+        assertTrue(deleted.isEmpty())
+    }
+
+    @Test
     fun listedKeyThatIsNotFound_isKept() {
         val listedOnly = KeystoreKeyRecovery({ true }, { null }, { deleted += it }, { generated += it })
 
