@@ -479,6 +479,11 @@ class ReplacedKeyResponseTest {
     private fun loseWithoutStoringIt(vararg aliases: String) {
         lose(*aliases)
         auditChecks(3)
+        endTheFailure()
+    }
+
+    /** The Keystore answers again; the loss it kept from being stored is still not stored. */
+    private fun endTheFailure() {
         keyUseFails = false
         FakeAndroidKeyStore.failKeyUse(false)
         assertTrue("the loss was stored at once", KeystoreManager.keyReplaced.get())
@@ -574,6 +579,24 @@ class ReplacedKeyResponseTest {
             assertResponses(0, "$case: before the loss is stored")
             auditChecks()
             assertResponses(1, case)
+            assertEquals(case, if (graceSeconds > 0) SecurityState.COUNTDOWN_WIPE else SecurityState.WIPING, open().getSecurityState())
+        }
+    }
+
+    @Test
+    fun `a value deleted before the loss counts as deleted whichever repository stores the loss`() {
+        for (graceSeconds in listOf(60, 0)) for (aliases in lostKeys) for (byTheWatchdog in listOf(true, false)) {
+            val case = "grace $graceSeconds, ${aliases.toList()}, stored by the watchdog: $byTheWatchdog"
+            armedWithStreak(graceSeconds, failingOnceReplaced(Int.MAX_VALUE))
+            lose(*aliases)
+            auditChecks(2)
+            prefs.edit().remove("streak").commit()
+            auditChecks()
+            endTheFailure()
+            if (byTheWatchdog) auditChecks() else safetyNetCheck()
+            assertFalse("$case: the loss is stored", KeystoreManager.keyReplaced.get())
+            assertResponses(1, case)
+            assertEquals(case, AppConfig.MAX_WIPE_THRESHOLD + 1, open().getStreak())
             assertEquals(case, if (graceSeconds > 0) SecurityState.COUNTDOWN_WIPE else SecurityState.WIPING, open().getSecurityState())
         }
     }
