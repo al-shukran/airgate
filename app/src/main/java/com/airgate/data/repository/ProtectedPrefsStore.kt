@@ -267,8 +267,8 @@ internal class ProtectedPrefsStore(
      * new one: as [known] holds it, else as [LOST]. So its reads start no further
      * response, and a later change of it does. The same write sets [unanswered], which
      * the caller keeps until the response to the loss was decided. True when all of it
-     * is stored; otherwise the lost values latch tamper when they are read, and
-     * [storeLostValues] tries again.
+     * is stored; otherwise the lost values cannot be read ([throwWhileLossUnstored]) until
+     * [storeLostValues], tried again, stores it.
      *
      * All of it holds [manifestLock], as every write does: another write is stored
      * before the replacement, and [known] is asked after that, or under the new key.
@@ -284,6 +284,18 @@ internal class ProtectedPrefsStore(
 
     /** True from the replacement of a key until the values lost with it were stored again. */
     fun isLossUnstored(): Boolean = injectedCrypto == null && KeystoreManager.keyReplaced.get()
+
+    /**
+     * While the loss of a replaced key is not stored, a value that fails its check may be
+     * lost with that key. That is no verdict on it, as when the Keystore failed: nothing is
+     * stored from it or decided on it, and no tamper latches. A changed value is stored as
+     * lost with the others, so the response to the loss answers it too.
+     */
+    private fun throwWhileLossUnstored(key: String) {
+        if (!isLossUnstored()) return
+        markOperationalFailure()
+        throw CryptoUnavailableException("'$key' may be lost with a replaced key", null)
+    }
 
     /** Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys]. */
     fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): Boolean = synchronized(manifestLock) {
@@ -389,11 +401,15 @@ internal class ProtectedPrefsStore(
     /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
      * verification. Null too, latching nothing, for a value lost with its key
-     * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed.
+     * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed,
+     * and while the loss of a replaced key is not stored ([throwWhileLossUnstored]).
      */
     fun unprotectOrThrow(key: String, stored: String): String? {
         val value = tryUnprotect(key, stored)
-        if (value == null) markTampered()
+        if (value == null) {
+            throwWhileLossUnstored(key)
+            markTampered()
+        }
         return value.takeIf { it != LOST }
     }
 
@@ -589,7 +605,7 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             // A manifest the Keystore cannot read now is not rewritten: the values stay.
             val manifest = try {
-                readManifestOrThrow()
+                readManifestOrThrow(toWrite = true)
             } catch (e: CryptoUnavailableException) {
                 return
             }
@@ -660,9 +676,10 @@ internal class ProtectedPrefsStore(
      * Like [readManifest], but throws [CryptoUnavailableException] when the
      * Keystore failed, so a write never rebuilds or rewrites a manifest it could
      * not read. Also when only the marker could not be read: a missing manifest
-     * can then be a deleted one.
+     * can then be a deleted one. A manifest lost with a replaced key throws too
+     * ([throwWhileLossUnstored]), except [toWrite]: a write makes it again.
      */
-    private fun readManifestOrThrow(): Set<String>? {
+    private fun readManifestOrThrow(toWrite: Boolean = false): Set<String>? {
         val raw = readStoredString(KEY_MANIFEST) ?: run {
             val anchored = readNow { isAnchored() }
                 ?: throw CryptoUnavailableException("the state marker could not be read", null)
@@ -676,6 +693,7 @@ internal class ProtectedPrefsStore(
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
         val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
+            if (!toWrite) throwWhileLossUnstored(KEY_MANIFEST)
             markTampered()
             return null
         }
@@ -702,7 +720,7 @@ internal class ProtectedPrefsStore(
         keyLost: Boolean = false
     ): Boolean {
         val absent = readStoredString(KEY_MANIFEST) == null
-        val current = readManifestOrThrow()
+        val current = readManifestOrThrow(toWrite = true)
         val firstManifest = absent && current != null
         if (!keyLost && !absent && current != null && current.containsAll(keys)) return false
         val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys

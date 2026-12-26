@@ -136,7 +136,7 @@ internal class EnforcementStateStore(
         // collector never observes a stale value left by an earlier writer in
         // the process (a fresh install reads compliant without touching the
         // keystore; a persisted state pays one decrypt, then stays cached).
-        _securityStateFlow.value = getSecurityState()
+        synchronized(securityStateLock) { _securityStateFlow.value = getSecurityState() }
     }
 
     @Volatile
@@ -203,14 +203,27 @@ internal class EnforcementStateStore(
         if (state == SecurityState.COUNTDOWN_WIPE && raw != null) synchronized(lastCountdown) { lastCountdown[prefs] = raw }
     }
 
+    /**
+     * Re-syncs the process-wide flow with [state], read from the refused or stored value
+     * [from]. Done on every read, so the flow converges to the persisted value even when
+     * the state changed without a setSecurityState (e.g. a fail-closed read of a corrupt
+     * blob), but not when a write replaced that value meanwhile: it published its own state.
+     */
+    private fun publish(state: SecurityState, from: String?) {
+        if (_securityStateFlow.value == state) return
+        synchronized(securityStateLock) {
+            if ((unstored(KEY_SECURITY_STATE) ?: store.readRawPref(KEY_SECURITY_STATE)) == from) _securityStateFlow.value = state
+        }
+    }
+
     fun getSecurityState(): SecurityState {
         unstored(KEY_SECURITY_STATE)?.let { name ->
-            return SecurityState.valueOf(name).also { _securityStateFlow.value = it }
+            return SecurityState.valueOf(name).also { publish(it, name) }
         }
         val raw = store.readRawPref(KEY_SECURITY_STATE)
         val cached = securityStateCache
-        val state = if (cached != null && cached.raw == raw) {
-            cached.state
+        return if (cached != null && cached.raw == raw) {
+            cached.state.also { publish(it, raw) }
         } else {
             // Snapshot the raw value under the write lock, so the decode and the
             // cached raw value describe the same stored value.
@@ -228,15 +241,10 @@ internal class EnforcementStateStore(
                 // the stored state is read again once the Keystore answers.
                 if (s == null) return fallback
                 cacheState(s, locked)
+                publish(s, locked)
                 s
             }
         }
-        // Re-sync the process-wide flow on every read so it converges to the
-        // persisted value even when the state changed without a setSecurityState
-        // (e.g. a fail-closed read of a corrupt blob). StateFlow deduplicates an
-        // unchanged value, so this is a no-op on the hot path.
-        _securityStateFlow.value = state
-        return state
     }
 
     /**

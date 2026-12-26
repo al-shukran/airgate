@@ -64,6 +64,12 @@ internal class AppConfigStore(
         // installs may still hold a protected value under this key; it is purged
         // whenever config is saved so no orphaned setting survives the removal.
         private const val LEGACY_KEY_USER_UNLOCK_RESETS = "config_user_unlock_resets"
+
+        /**
+         * The config last read or stored, by preferences file: the instance that
+         * stores the loss of a key is often not the one that read it. Guarded by itself.
+         */
+        private val lastConfig = java.util.WeakHashMap<SharedPreferences, CachedConfig>()
     }
 
     private val configKeys = listOf(
@@ -96,6 +102,14 @@ internal class AppConfigStore(
     var lastRead: AppConfig? = null
         private set
 
+    /** The caller holds [markerLock], so an older config never replaces a newer one. */
+    private fun cache(config: AppConfig, raw: List<String?>) {
+        val cached = CachedConfig(config, raw)
+        configCache = cached
+        lastRead = config
+        synchronized(lastConfig) { lastConfig[prefs] = cached }
+    }
+
     fun getConfig(): AppConfig = readConfig(repair = true)!!
 
     /**
@@ -123,8 +137,7 @@ internal class AppConfigStore(
             // A config read while the Keystore failed holds fallbacks, not the
             // stored values: it is not kept, so the next read reads them again.
             if (ProtectedPrefsStore.operationalFailures() == failures) {
-                configCache = CachedConfig(config, raw)
-                lastRead = config
+                cache(config, raw)
             }
             return config
         }
@@ -223,7 +236,7 @@ internal class AppConfigStore(
 
     /** The stored values this process already read, by key; empty when it did not, or the file changed since. */
     fun knownValues(): Map<String, String> =
-        configCache?.takeIf { it.raw == rawConfig() }?.let { entriesOf(it.config).toMap() }.orEmpty()
+        synchronized(lastConfig) { lastConfig[prefs] }?.takeIf { it.raw == rawConfig() }?.let { entriesOf(it.config).toMap() }.orEmpty()
 
     /** Stores [config]; true when it was stored and reads back. */
     fun saveConfig(config: AppConfig): Boolean = synchronized(markerLock) {
@@ -248,8 +261,7 @@ internal class AppConfigStore(
         // state instead of serving values that never landed.
         if (committed && buildConfig() == config) {
             if (live) store.recordLiveArmed(true)
-            configCache = CachedConfig(config, rawConfig())
-            lastRead = config
+            cache(config, rawConfig())
             return true
         }
         configCache = null
