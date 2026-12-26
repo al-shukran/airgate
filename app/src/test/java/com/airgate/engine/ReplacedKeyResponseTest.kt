@@ -28,6 +28,7 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.EnforcementStateStore
 import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.defense.SelfDefenseManager
 import com.airgate.dhizuku.DhizukuBinderWrapper
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
@@ -36,6 +37,7 @@ import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
+import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.service.AuditLoop
 import com.airgate.service.PostureAudit
 import com.airgate.testutil.FailingCommits
@@ -119,11 +121,12 @@ class ReplacedKeyResponseTest {
             selfTamperTier = tier
         )
 
-    /** An armed, live phone with a threat score of 1 and violation records. */
+    /** An armed, live phone with a threat score of 1 (none when not [scored]) and violation records. */
     private fun armed(
         graceSeconds: Int,
         storage: SharedPreferences = InMemorySharedPreferences(),
-        tier: ResponseTier = ResponseTier.INSTANT_WIPE
+        tier: ResponseTier = ResponseTier.INSTANT_WIPE,
+        scored: Boolean = true
     ) {
         keyStoreRule.reset()
         clearLatches()
@@ -135,7 +138,7 @@ class ReplacedKeyResponseTest {
         watchdog.setSecurityState(SecurityState.ARMED_COMPLIANT)
         app = open()
         // Written by another repository than the one that meets the loss.
-        app.countScoringGroupPoint(TYPE)
+        if (scored) app.countScoringGroupPoint(TYPE)
         app.recordVtBreach(TYPE)
         app.recordVtReason(TYPE, "Bluetooth was turned on")
         app.shouldTriggerAlarmAlert(TYPE, 5, 10)
@@ -159,6 +162,12 @@ class ReplacedKeyResponseTest {
     private fun restart() {
         prefs = (prefs as? FailingCommits)?.afterRestart() ?: prefs.afterRestart()
         clearLatches()
+        watchdog = open()
+        app = open()
+    }
+
+    /** New repositories in the same process: they have read nothing yet. */
+    private fun reopen() {
         watchdog = open()
         app = open()
     }
@@ -280,7 +289,7 @@ class ReplacedKeyResponseTest {
             thread { app.getVtReason(TYPE) }.join(1_000)
         }
         auditChecks()
-        assertTrue("the read latched no tamper", latched)
+        assertFalse("a read before the loss is stored latches no tamper", latched)
         assertResponses(1)
         disarmWithANewPin()
         auditChecks(3)
@@ -464,6 +473,151 @@ class ReplacedKeyResponseTest {
         disk.failCommits = false
         auditChecks()
         assertNoOtherResponse("refused write", 60)
+    }
+
+    /** Three failed checks replace the keys [aliases]; the Keystore fails while the loss is stored and answers again after that. */
+    private fun loseWithoutStoringIt(vararg aliases: String) {
+        lose(*aliases)
+        auditChecks(3)
+        endTheFailure()
+    }
+
+    /** The Keystore answers again; the loss it kept from being stored is still not stored. */
+    private fun endTheFailure() {
+        keyUseFails = false
+        FakeAndroidKeyStore.failKeyUse(false)
+        assertTrue("the loss was stored at once", KeystoreManager.keyReplaced.get())
+    }
+
+    /** The audit of the safety-net alarm: it opens its own repository. */
+    private fun safetyNetCheck() {
+        val own = open()
+        val engine = engine(own)
+        val selfDefense = object : SelfDefenseManager(context, dhizuku, engine, "x", own) {
+            override fun performSelfDefenseAudit() = true
+        }
+        PostureAudit(context, own, dhizuku, engine, selfDefenseManager = selfDefense).executeCheck()
+        drainProtectedWrites()
+    }
+
+    private fun breach() = BreachEvent(
+        id = "breach", timestamp = 0L, violationType = ViolationType.USB_HOST_LINK,
+        tier = ResponseTier.ALARM_STREAK, weight = 1
+    )
+
+    private val lostKeys = listOf(arrayOf(MASTER_KEY), arrayOf(MAC_KEY), arrayOf(MASTER_KEY, MAC_KEY))
+
+    @Test
+    fun `settings one repository had read are kept when another one stores the loss`() {
+        for (tier in listOf(ResponseTier.INSTANT_WIPE, ResponseTier.ALARM_STREAK)) for (graceSeconds in listOf(60, 0)) for (aliases in lostKeys) {
+            val case = "$tier, grace $graceSeconds, ${aliases.toList()}"
+            armed(graceSeconds, failingOnceReplaced(Int.MAX_VALUE), tier)
+            loseWithoutStoringIt(*aliases)
+            val deadline = watchdog.getWipeDeadline()
+            safetyNetCheck()
+            assertFalse("$case: the loss is stored", KeystoreManager.keyReplaced.get())
+            assertEquals(case, config(graceSeconds, tier), open().readConfig())
+            if (tier == ResponseTier.ALARM_STREAK) {
+                assertAlarmAndOnePoint(case)
+            } else {
+                auditChecks(2)
+                assertResponses(1, case)
+                assertEquals(case, if (graceSeconds > 0) SecurityState.COUNTDOWN_WIPE else SecurityState.WIPING, open().getSecurityState())
+                assertEquals(case, deadline, open().getWipeDeadline())
+            }
+        }
+    }
+
+    @Test
+    fun `a running countdown keeps its deadline when another repository stores the loss`() {
+        for (tier in listOf(ResponseTier.INSTANT_WIPE, ResponseTier.ALARM_STREAK)) for (aliases in lostKeys) {
+            val case = "$tier, ${aliases.toList()}"
+            armed(60, failingOnceReplaced(Int.MAX_VALUE))
+            engine(watchdog).processSelfDefenseBreach("start a countdown")
+            val deadline = watchdog.getWipeDeadline()
+            watchdog.saveConfig(config(60, tier), armedPinVerified = true)
+            loseWithoutStoringIt(*aliases)
+            safetyNetCheck()
+            assertResponses(1, case)
+            auditChecks(2)
+            assertResponses(1, case)
+            assertCountdownEndsInItsWipe(case, deadline)
+        }
+    }
+
+    @Test
+    fun `a breach before the loss is stored counts no point on a score that is not known there`() {
+        for (graceSeconds in listOf(60, 0)) for (aliases in lostKeys) for (scored in listOf(true, false)) {
+            val case = "grace $graceSeconds, ${aliases.toList()}, scored before: $scored"
+            armed(graceSeconds, failingOnceReplaced(Int.MAX_VALUE), ResponseTier.ALARM_STREAK, scored)
+            val score = if (scored) 1 else 0
+            reopen()
+            assertEquals(case, score, app.getStreak())
+            auditChecks()
+            loseWithoutStoringIt(*aliases)
+            engine(open()).processBreach(breach())
+            assertResponses(0, "$case: before the loss is stored")
+            auditChecks()
+            assertFalse("$case: the loss is stored", KeystoreManager.keyReplaced.get())
+            assertResponses(0, case)
+            assertEquals(case, score + 1, open().getStreak())
+            // The next one counts again, and the one at the Threat Limit still starts the response.
+            engine(open()).processBreach(breach())
+            assertEquals(case, score + 2, open().getStreak())
+            assertResponses(if (scored) 1 else 0, "$case: at the Threat Limit")
+        }
+    }
+
+    @Test
+    fun `a breach at the Threat Limit before the loss is stored is decided at the next check`() {
+        for (graceSeconds in listOf(60, 0)) for (aliases in lostKeys) {
+            val case = "grace $graceSeconds, ${aliases.toList()}"
+            armedWithStreak(graceSeconds, failingOnceReplaced(Int.MAX_VALUE))
+            app.setStreak(2)
+            loseWithoutStoringIt(*aliases)
+            engine(open()).processBreach(breach())
+            assertResponses(0, "$case: before the loss is stored")
+            auditChecks()
+            assertResponses(1, case)
+            assertEquals(case, if (graceSeconds > 0) SecurityState.COUNTDOWN_WIPE else SecurityState.WIPING, open().getSecurityState())
+        }
+    }
+
+    @Test
+    fun `a value deleted before the loss counts as deleted whichever repository stores the loss`() {
+        for (graceSeconds in listOf(60, 0)) for (aliases in lostKeys) for (byTheWatchdog in listOf(true, false)) {
+            val case = "grace $graceSeconds, ${aliases.toList()}, stored by the watchdog: $byTheWatchdog"
+            armedWithStreak(graceSeconds, failingOnceReplaced(Int.MAX_VALUE))
+            lose(*aliases)
+            auditChecks(2)
+            prefs.edit().remove("streak").commit()
+            auditChecks()
+            endTheFailure()
+            if (byTheWatchdog) auditChecks() else safetyNetCheck()
+            assertFalse("$case: the loss is stored", KeystoreManager.keyReplaced.get())
+            assertResponses(1, case)
+            assertEquals(case, AppConfig.MAX_WIPE_THRESHOLD + 1, open().getStreak())
+            assertEquals(case, if (graceSeconds > 0) SecurityState.COUNTDOWN_WIPE else SecurityState.WIPING, open().getSecurityState())
+        }
+    }
+
+    @Test
+    fun `a countdown that is due before the loss is stored ends in its wipe`() {
+        for (tier in listOf(ResponseTier.INSTANT_WIPE, ResponseTier.ALARM_STREAK)) for (aliases in lostKeys) {
+            val case = "$tier, ${aliases.toList()}"
+            armed(60, failingOnceReplaced(Int.MAX_VALUE))
+            engine(watchdog).processSelfDefenseBreach("start a countdown")
+            val deadline = watchdog.getWipeDeadline()
+            watchdog.saveConfig(config(60, tier), armedPinVerified = true)
+            loseWithoutStoringIt(*aliases)
+            elapsed += 60_000L
+            ThreatEngine.countdownUnread.set(false)
+            GraceWipeReceiver(schedulerProvider = { scheduler }).executeIfDeadlineReached(context, open(), deadline, deadline)
+            assertTrue("$case: the countdown is tried again", ThreatEngine.countdownUnread.get())
+            auditChecks()
+            assertResponses(2, "$case: the wipe")
+            assertEquals(case, SecurityState.WIPING, open().getSecurityState())
+        }
     }
 
     /** Armed with Alarm + Streak and a Threat Limit of 3: a tamper adds one point to the score of 1. */

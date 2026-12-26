@@ -100,6 +100,14 @@ internal class ProtectedPrefsStore(
          */
         private val manifestLock = Any()
 
+        /** A decoded manifest with the raw stored value it was decoded from, published as one value. */
+        private class CachedManifest(val raw: String, val keys: Set<String>)
+
+        /**
+         * The manifest last read, by preferences file: the instance that stores the loss
+         * of a key is often not the one that read it. Guarded by itself.
+         */
+        private val lastManifest = java.util.WeakHashMap<SharedPreferences, CachedManifest>()
 
         /**
          * True when any previously integrity-protected value failed to verify/decrypt
@@ -267,8 +275,8 @@ internal class ProtectedPrefsStore(
      * new one: as [known] holds it, else as [LOST]. So its reads start no further
      * response, and a later change of it does. The same write sets [unanswered], which
      * the caller keeps until the response to the loss was decided. True when all of it
-     * is stored; otherwise the lost values latch tamper when they are read, and
-     * [storeLostValues] tries again.
+     * is stored; otherwise the lost values cannot be read ([throwWhileLossUnstored]) until
+     * [storeLostValues], tried again, stores it.
      *
      * All of it holds [manifestLock], as every write does: another write is stored
      * before the replacement, and [known] is asked after that, or under the new key.
@@ -284,6 +292,18 @@ internal class ProtectedPrefsStore(
 
     /** True from the replacement of a key until the values lost with it were stored again. */
     fun isLossUnstored(): Boolean = injectedCrypto == null && KeystoreManager.keyReplaced.get()
+
+    /**
+     * While the loss of a replaced key is not stored, a value that fails its check may be
+     * lost with that key. That is no verdict on it, as when the Keystore failed: nothing is
+     * stored from it or decided on it, and no tamper latches. A changed value is stored as
+     * lost with the others, so the response to the loss answers it too.
+     */
+    private fun throwWhileLossUnstored(key: String) {
+        if (!isLossUnstored()) return
+        markOperationalFailure()
+        throw CryptoUnavailableException("'$key' may be lost with a replaced key", null)
+    }
 
     /** Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys]. */
     fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): Boolean = synchronized(manifestLock) {
@@ -305,11 +325,24 @@ internal class ProtectedPrefsStore(
     @Volatile
     private var anchorSeen = false
 
-    /** A decoded manifest with the raw stored value it was decoded from, published as one value. */
-    private class CachedManifest(val raw: String, val keys: Set<String>)
-
     @Volatile
     private var manifestCache: CachedManifest? = null
+
+    /**
+     * Notes the manifest [blob] that encodes [keys] as stored now, for the whole
+     * process: the instance that stores the loss of a key is often not the one
+     * that wrote the manifest last, and a manifest lost with a replaced key is
+     * kept by [readManifestOrThrow] from what this process last knew. The
+     * instance's own [manifestCache] is not noted here: it keeps serving reads
+     * only what this instance verified by decoding, so a Keystore failure is
+     * still met by the next read. Called only after the write that stores [blob]
+     * was committed, under [manifestLock] like every write, so the last writer's
+     * note is the newest.
+     */
+    private fun noteStoredManifest(blob: String, keys: Set<String>) {
+        val cached = CachedManifest(blob, keys)
+        synchronized(lastManifest) { lastManifest[prefs] = cached }
+    }
 
     /**
      * True when a previously integrity-protected value failed to verify/decrypt.
@@ -389,11 +422,15 @@ internal class ProtectedPrefsStore(
     /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
      * verification. Null too, latching nothing, for a value lost with its key
-     * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed.
+     * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed,
+     * and while the loss of a replaced key is not stored ([throwWhileLossUnstored]).
      */
     fun unprotectOrThrow(key: String, stored: String): String? {
         val value = tryUnprotect(key, stored)
-        if (value == null) markTampered()
+        if (value == null) {
+            throwWhileLossUnstored(key)
+            markTampered()
+        }
         return value.takeIf { it != LOST }
     }
 
@@ -494,7 +531,7 @@ internal class ProtectedPrefsStore(
                 val blob = protectString(key, value)
                 val editor = prefs.edit().putString(key, blob)
                 val changes = mutableMapOf<String, String?>(key to blob)
-                val firstManifest = recordWritten(editor, listOf(key), changes)
+                val manifest = recordWritten(editor, listOf(key), changes)
                 val generation = stampGeneration(editor, changes)
                 // The write must be on disk before the markers held outside the
                 // file move: a crash in between would otherwise read as deletion
@@ -503,7 +540,8 @@ internal class ProtectedPrefsStore(
                     markOperationalFailure()
                     return false
                 }
-                if (firstManifest) anchor()
+                if (manifest?.first == true) anchor()
+                manifest?.let { noteStoredManifest(it.blob, it.keys) }
                 recordGeneration(generation)
             }
             true
@@ -546,10 +584,11 @@ internal class ProtectedPrefsStore(
             }
             val editor = prefs.edit()
             protected.forEach { (key, blob) -> editor.putString(key, blob) }
-            val (created, generation) = try {
+            var manifest: WrittenManifest? = null
+            val generation = try {
                 val changes = protected.toMap<String, String?>().toMutableMap()
-                val first = recordWritten(editor, protected.map { it.first }, changes, keyLost)
-                first to stampGeneration(editor, changes)
+                manifest = recordWritten(editor, protected.map { it.first }, changes, keyLost)
+                stampGeneration(editor, changes)
             } catch (e: IllegalStateException) {
                 return false
             }
@@ -559,8 +598,11 @@ internal class ProtectedPrefsStore(
             if (!committed && undoRefused) {
                 prefs.edit().also { undo -> before.forEach { (key, stored) -> undo.putString(key, stored) } }.commit()
             }
-            if (committed && created) anchor()
-            if (committed) recordGeneration(generation)
+            if (committed && manifest?.first == true) anchor()
+            if (committed) {
+                recordGeneration(generation)
+                manifest?.let { noteStoredManifest(it.blob, it.keys) }
+            }
             return committed
         }
     }
@@ -589,7 +631,7 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             // A manifest the Keystore cannot read now is not rewritten: the values stay.
             val manifest = try {
-                readManifestOrThrow()
+                readManifestOrThrow(toWrite = true)
             } catch (e: CryptoUnavailableException) {
                 return
             }
@@ -601,17 +643,23 @@ internal class ProtectedPrefsStore(
                 editor.remove(it)
                 changes[it] = null
             }
+            var manifestWrite: Pair<String, Set<String>>? = null
             val generation = try {
                 if (manifest != null && present.any { it in manifest }) {
-                    val blob = protectString(KEY_MANIFEST, encodeManifest(manifest - present.toSet()))
+                    val updated = manifest - present.toSet()
+                    val blob = protectString(KEY_MANIFEST, encodeManifest(updated))
                     editor.putString(KEY_MANIFEST, blob)
                     changes[KEY_MANIFEST] = blob
+                    manifestWrite = blob to updated
                 }
                 stampGeneration(editor, changes)
             } catch (e: IllegalStateException) {
                 return
             }
-            if (editor.commit()) recordGeneration(generation)
+            if (editor.commit()) {
+                recordGeneration(generation)
+                manifestWrite?.let { (blob, keys) -> noteStoredManifest(blob, keys) }
+            }
         }
     }
 
@@ -660,9 +708,11 @@ internal class ProtectedPrefsStore(
      * Like [readManifest], but throws [CryptoUnavailableException] when the
      * Keystore failed, so a write never rebuilds or rewrites a manifest it could
      * not read. Also when only the marker could not be read: a missing manifest
-     * can then be a deleted one.
+     * can then be a deleted one. A manifest lost with a replaced key throws too
+     * ([throwWhileLossUnstored]), except [toWrite]: a write goes on with the one this
+     * process last read, so a value deleted before the loss stays deleted, or makes it again.
      */
-    private fun readManifestOrThrow(): Set<String>? {
+    private fun readManifestOrThrow(toWrite: Boolean = false): Set<String>? {
         val raw = readStoredString(KEY_MANIFEST) ?: run {
             val anchored = readNow { isAnchored() }
                 ?: throw CryptoUnavailableException("the state marker could not be read", null)
@@ -676,11 +726,16 @@ internal class ProtectedPrefsStore(
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
         val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
+            if (!toWrite) throwWhileLossUnstored(KEY_MANIFEST)
+            val known = synchronized(lastManifest) { lastManifest[prefs] }
+            if (isLossUnstored() && known?.raw == raw) return known.keys
             markTampered()
             return null
         }
         val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
-        manifestCache = CachedManifest(raw, keys)
+        val cached = CachedManifest(raw, keys)
+        manifestCache = cached
+        synchronized(lastManifest) { lastManifest[prefs] = cached }
         return keys
     }
 
@@ -688,9 +743,9 @@ internal class ProtectedPrefsStore(
      * Adds [keys] to the manifest in [editor]. When no readable manifest exists
      * it is rebuilt from the protected values present now, so an install that
      * predates the manifest records its existing state on its first write.
-     * Returns true when this write creates the first manifest (the marker is
-     * not set yet). Throws [IllegalStateException] when the manifest cannot be
-     * protected.
+     * Returns what this write records of the manifest, null when the stored one
+     * already lists [keys] and no manifest is written. Throws
+     * [IllegalStateException] when the manifest cannot be protected.
      *
      * [keyLost]: the stored manifest is lost with its key, so it is written again also
      * when it lists [keys].
@@ -700,17 +755,20 @@ internal class ProtectedPrefsStore(
         keys: Collection<String>,
         changes: MutableMap<String, String?>,
         keyLost: Boolean = false
-    ): Boolean {
+    ): WrittenManifest? {
         val absent = readStoredString(KEY_MANIFEST) == null
-        val current = readManifestOrThrow()
+        val current = readManifestOrThrow(toWrite = true)
         val firstManifest = absent && current != null
-        if (!keyLost && !absent && current != null && current.containsAll(keys)) return false
+        if (!keyLost && !absent && current != null && current.containsAll(keys)) return null
         val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
         val blob = protectString(KEY_MANIFEST, encodeManifest(updated))
         editor.putString(KEY_MANIFEST, blob)
         changes[KEY_MANIFEST] = blob
-        return firstManifest
+        return WrittenManifest(firstManifest, blob, updated)
     }
+
+    /** A manifest this store put in an [editor], with the keys it lists and whether it is the first. */
+    private class WrittenManifest(val first: Boolean, val blob: String, val keys: Set<String>)
 
     private fun presentProtectedKeys(): Set<String> {
         val all = try {
@@ -756,7 +814,10 @@ internal class ProtectedPrefsStore(
             } catch (e: IllegalStateException) {
                 return
             }
-            if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) anchor()
+            if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) {
+                noteStoredManifest(blob, present)
+                anchor()
+            }
         }
     }
 

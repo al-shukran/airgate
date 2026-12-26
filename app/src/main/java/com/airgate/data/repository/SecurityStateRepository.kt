@@ -239,8 +239,12 @@ class SecurityStateRepository(
      */
     fun consumeKeystoreOutage(): Boolean {
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
-        val lossStored = store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED)
-        if (lossStored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
+        // In one step for [consumeStateTamperFlag]: a loss it stores in between would be kept as answered.
+        val lossStored = synchronized(pinWriteLock) {
+            store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also { stored ->
+                if (stored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
+            }
+        }
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
         // What another thread read before the loss was stored is part of it.
         if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()

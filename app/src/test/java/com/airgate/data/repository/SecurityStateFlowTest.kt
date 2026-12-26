@@ -16,6 +16,7 @@
 
 package com.airgate.data.repository
 
+import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.SecurityState
@@ -108,6 +109,27 @@ class SecurityStateFlowTest {
             SecurityState.WIPING,
             second.securityStateFlow.value
         )
+    }
+
+    @Test
+    fun `a read that a write overtakes does not put the older state back`() {
+        val memory = InMemorySharedPreferences()
+        var onRead = {}
+        val prefs = object : SharedPreferences by memory {
+            override fun getAll(): MutableMap<String, *> = memory.all.also { onRead() }
+        }
+        val watchdog = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        val screen = SecurityStateRepository(prefs, JvmPrefsCrypto())
+        watchdog.setSecurityState(SecurityState.ALARM_ACTIVE)
+        assertEquals(SecurityState.ALARM_ACTIVE, screen.getSecurityState())
+
+        onRead = {
+            onRead = {}
+            watchdog.setSecurityState(SecurityState.COUNTDOWN_WIPE)
+        }
+        screen.getSecurityState()
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, screen.securityStateFlow.value)
     }
 
     @Test

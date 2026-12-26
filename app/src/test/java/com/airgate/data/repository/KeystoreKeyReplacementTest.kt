@@ -56,7 +56,7 @@ class KeystoreKeyReplacementTest {
     @get:Rule
     val keyStoreRule = AndroidKeyStoreRule()
 
-    private val prefs = InMemorySharedPreferences()
+    private var prefs = InMemorySharedPreferences()
     private val keys get() = FakeAndroidKeyStore.Registry.keys
 
     @Before
@@ -130,6 +130,8 @@ class KeystoreKeyReplacementTest {
         val losses = listOf<(String) -> Unit>({ FakeAndroidKeyStore.damage(it) }, { keys.remove(it) })
         for (alias in listOf(MASTER_KEY, MAC_KEY)) for (lose in losses) {
             SecurityStateRepository(prefs).saveConfig(CONFIG)
+            // The settings a running app had read are kept: here it has read none.
+            prefs = prefs.afterRestart()
             val before = keys[alias]
             lose(alias)
             val repository = SecurityStateRepository(prefs)
