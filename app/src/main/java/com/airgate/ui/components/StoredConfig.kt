@@ -18,6 +18,7 @@ package com.airgate.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +35,22 @@ suspend fun awaitStoredConfig(repository: SecurityStateRepository): AppConfig {
         SecurityStateRepository.write { repository.readConfig() }?.let { return it }
         delay(READ_RETRY_MS)
     }
+}
+
+/**
+ * What [read] returns, for a screen: null while the Keystore cannot answer it, and
+ * then read again every second. A failed read is no value, so nothing of it is kept.
+ */
+@Composable
+fun <T : Any> rememberRead(repository: SecurityStateRepository, read: () -> T): MutableState<T?> {
+    val state = remember(repository) { mutableStateOf(repository.readNow(read)) }
+    LaunchedEffect(repository, state.value == null) {
+        while (state.value == null) {
+            delay(READ_RETRY_MS)
+            state.value = repository.readNow(read)
+        }
+    }
+    return state
 }
 
 /**

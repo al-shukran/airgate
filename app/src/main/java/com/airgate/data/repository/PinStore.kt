@@ -145,12 +145,22 @@ internal class PinStore(
         private const val ANSWERED = "answered:"
 
         /**
-         * Stored before the record of a PIN set without the old one, or before an
-         * audit check saw the loss of the old one, and before the value of a lost PIN
-         * ([markLoss]), until an audit check has decided the tamper response for it.
+         * Stored before the value of a lost PIN ([markLoss]) until an audit check has
+         * decided the tamper response for it. Earlier versions also stored it where
+         * [NEW_UNANSWERED] is stored now.
          */
         private const val UNANSWERED = "unanswered:"
-        private val MARKS = listOf(ANSWERED, UNANSWERED)
+
+        /**
+         * Stored before the record of a PIN set without the old one, or before an
+         * audit check saw the loss of the old one, until an audit check has decided the
+         * tamper response for it. It says nothing about a loss of this PIN, so a failed
+         * read of its key never makes it a lost one.
+         */
+        private const val NEW_UNANSWERED = "new-unanswered:"
+
+        private val LOSS_MARKS = listOf(ANSWERED, UNANSWERED)
+        private val MARKS = LOSS_MARKS + NEW_UNANSWERED
 
         /** Record layout: v1:<salt>:<iterations>:<algorithm>:<hash>. */
         private const val RECORD_FIELDS = 5
@@ -244,19 +254,21 @@ internal class PinStore(
     }
 
     /**
-     * Marks the loss of the stored PIN as not answered yet, unless it has a mark:
-     * an audit check is about to start the tamper response for it.
+     * Marks the loss of the stored PIN as not answered yet, unless a loss of it is
+     * marked: an audit check is about to start the tamper response for it.
      */
     fun markLoss() {
         val value = runCatching { storedValue() }.getOrElse { return }
-        if (MARKS.none { value?.startsWith(it) == true }) putRecord(UNANSWERED + (value ?: LOST))
+        if (LOSS_MARKS.none { value?.startsWith(it) == true }) {
+            putRecord(UNANSWERED + (value?.removePrefix(NEW_UNANSWERED) ?: LOST))
+        }
     }
 
     /** Marks the loss of the stored PIN as answered: the tamper response for it was decided. */
     fun answerLoss() {
         val value = runCatching { storedValue() }.getOrElse { return }
         if (value?.startsWith(ANSWERED) == true) return
-        putRecord(ANSWERED + (value?.removePrefix(UNANSWERED) ?: LOST))
+        putRecord(ANSWERED + (value?.removePrefix(UNANSWERED)?.removePrefix(NEW_UNANSWERED) ?: LOST))
     }
 
     /** Removes the mark of [answerLoss]: the PIN is usable again, so its next loss is a new one. */
@@ -272,15 +284,33 @@ internal class PinStore(
      */
     fun isMarked(): Boolean = storedValue()?.let { value -> MARKS.any { value.startsWith(it) } } == true
 
+    /**
+     * True when an audit check saw a loss of the stored PIN ([markLoss], [answerLoss]).
+     * Throws [CryptoUnavailableException] when the Keystore failed.
+     */
+    fun isLossMarked(): Boolean = storedValue()?.let { value -> LOSS_MARKS.any { value.startsWith(it) } } == true
+
     /** True while no audit check has answered how the stored PIN was set; false too while that cannot be read. */
-    fun isUnanswered(): Boolean = runCatching { storedValue() }.getOrNull()?.startsWith(UNANSWERED) == true
+    fun isUnanswered(): Boolean =
+        runCatching { storedValue() }.getOrNull()?.let { it.startsWith(UNANSWERED) || it.startsWith(NEW_UNANSWERED) } == true
 
     /** The tamper response for a PIN that [isUnanswered] was decided. */
-    fun answerUnanswered() = removeMark(UNANSWERED)
+    fun answerUnanswered() = removeMark(UNANSWERED, NEW_UNANSWERED)
 
-    private fun removeMark(mark: String) {
+    /**
+     * The tamper response was decided while the PIN could not be checked: a waiting
+     * loss counts as answered, and a waiting new PIN stops waiting without becoming
+     * a lost one.
+     */
+    fun answerUnchecked() {
         val value = runCatching { storedValue() }.getOrNull() ?: return
-        if (value.startsWith(mark)) putRecord(value.removePrefix(mark))
+        if (value.startsWith(UNANSWERED)) answerLoss() else removeMark(NEW_UNANSWERED)
+    }
+
+    private fun removeMark(vararg marks: String) {
+        val value = runCatching { storedValue() }.getOrNull() ?: return
+        val mark = marks.firstOrNull { value.startsWith(it) } ?: return
+        putRecord(value.removePrefix(mark))
     }
 
     /**
@@ -306,7 +336,8 @@ internal class PinStore(
      * over a marked one stays marked.
      *
      * @return true when the record was durably persisted; false when the record
-     *   was refused (invalid fields, no usable crypto, or a failed commit).
+     *   was refused (invalid fields, no usable crypto, an old mark that cannot be
+     *   read now, or a failed commit).
      */
     fun savePin(
         pinHash: ByteArray,
@@ -316,7 +347,9 @@ internal class PinStore(
         unanswered: Boolean = false
     ): Boolean {
         val record = buildRecord(pinHash, salt, iterations, algorithm) ?: return false
-        val value = if (unanswered || isUnanswered()) UNANSWERED + record else record
+        // A mark that cannot be read now is no missing mark: nothing is saved then.
+        val waiting = unanswered || (ProtectedPrefsStore.readNow { isUnanswered() } ?: return false)
+        val value = if (waiting) NEW_UNANSWERED + record else record
         return store.protectedPutAll(listOf(KEY_PIN_RECORD to value), undoRefused = true)
     }
 
@@ -334,7 +367,7 @@ internal class PinStore(
             // it never falls through to a legacy credential, so a downgrade
             // cannot mask a corrupted or deleted record.
             val record = store.readProtectedValue(KEY_PIN_RECORD) ?: return null
-            return parseRecord(record.removePrefix(ANSWERED).removePrefix(UNANSWERED))
+            return parseRecord(MARKS.fold(record) { value, mark -> value.removePrefix(mark) })
         }
         val hashB64 = store.unprotectOrThrow(KEY_PIN_HASH, prefs.getString(KEY_PIN_HASH, null) ?: return null)
         val saltB64 = store.unprotectOrThrow(KEY_PIN_SALT, prefs.getString(KEY_PIN_SALT, null) ?: return null)

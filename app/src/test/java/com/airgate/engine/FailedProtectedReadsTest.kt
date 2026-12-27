@@ -564,6 +564,19 @@ class FailedProtectedReadsTest {
         assertTrue(open().isWipeRetryPending())
     }
 
+    @Test
+    fun wipeRetry_unreadWhileTheStreakIsCleared_keepsTheAlarm() {
+        val repo = provision()
+        repo.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repo.setWipeRetryPending(true)
+        repo.setPendingAlarm(PendingAlarm("category", "description", 1L, isCountdown = false))
+
+        whileFailing("wipe_retry_pending", "protected_key_manifest") { it.resetStreak() }
+
+        assertEquals(SecurityState.ALARM_ACTIVE, open().getSecurityState())
+        assertEquals("category", open().getPendingAlarm()?.category)
+    }
+
     // --- Self-defense counters and clock baseline ---
 
     @Test

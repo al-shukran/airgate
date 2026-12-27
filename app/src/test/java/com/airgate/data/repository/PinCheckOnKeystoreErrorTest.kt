@@ -36,6 +36,7 @@ class PinCheckOnKeystoreErrorTest {
     private val prefs = InMemorySharedPreferences()
     private val crypto = FailingReadsCrypto()
     private var pinKeyFails = false
+    private var keyReadFails = false
 
     private val live = AppConfig(isEnabled = true, dryRunMode = false)
 
@@ -49,13 +50,23 @@ class PinCheckOnKeystoreErrorTest {
     private fun open() = SecurityStateRepository(
         prefs,
         crypto,
-        pinKeyAvailable = { if (pinKeyFails) throw java.security.KeyStoreException("keystore busy") else true },
+        pinKeyAvailable = {
+            if (pinKeyFails) throw java.security.KeyStoreException("keystore busy")
+            if (keyReadFails) throw java.security.UnrecoverableKeyException("read failed")
+            true
+        },
         elapsedRealtimeProvider = { 5_000L }
     )
 
-    private fun savePin(repository: SecurityStateRepository, fill: Byte = 1) = repository.savePin(
-        ByteArray(32) { fill }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM
+    private fun savePin(repository: SecurityStateRepository, fill: Byte = 1, currentPinVerified: Boolean = false) = repository.savePin(
+        ByteArray(32) { fill }, ByteArray(16), PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM, currentPinVerified
     )
+
+    /** A PIN set over another one without it: it waits for an audit check to answer how it was set. */
+    private fun waiting(): SecurityStateRepository = armed().also {
+        assertTrue(savePin(it, fill = 2))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
 
     private fun armed(): SecurityStateRepository = open().also {
         assertTrue(savePin(it))
@@ -170,6 +181,55 @@ class PinCheckOnKeystoreErrorTest {
         crypto.failDecryptFor.clear()
         crypto.failMarkers = false
         assertEquals(live, open().getConfig())
+    }
+
+    @Test
+    fun `one failed key read leaves a waiting PIN unchecked`() {
+        val repository = waiting()
+        keyReadFails = true
+
+        assertEquals(StoredPin.CouldNotCheck, repository.readPin())
+        assertFalse("it is not given up", repository.releasePinKey())
+        assertTrue(savePin(repository, fill = 3))
+        assertTrue("setting one without the old one is still noticed", ProtectedPrefsStore.consumeProcessTamperFlag())
+
+        keyReadFails = false
+        assertTrue(repository.readPin() is StoredPin.Usable)
+    }
+
+    @Test
+    fun `a response decided while a waiting PIN cannot be checked does not mark it lost`() {
+        val repository = waiting()
+        pinKeyFails = true
+        assertTrue(repository.consumeStateTamperFlag())
+        repository.answerTamper()
+        pinKeyFails = false
+
+        keyReadFails = true
+        assertEquals(StoredPin.CouldNotCheck, repository.readPin())
+        assertFalse("it was answered", repository.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun `a waiting PIN whose key an audit check found damaged is lost`() {
+        val repository = waiting()
+        keyReadFails = true
+
+        repository.markPinLoss(keyDamaged = true)
+
+        assertEquals(StoredPin.Lost, repository.readPin())
+    }
+
+    @Test
+    fun `no PIN is saved while the mark of a waiting one cannot be read`() {
+        val repository = waiting()
+        crypto.failDecryptFor += "pin_record"
+
+        assertFalse(savePin(repository, fill = 3, currentPinVerified = true))
+
+        crypto.failDecryptFor.clear()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        assertTrue("it still waits", repository.consumeStateTamperFlag())
     }
 
     @Test

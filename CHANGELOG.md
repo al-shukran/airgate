@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A wipe countdown whose deadline passed while the Keystore kept failing ends in the mode it was started in, real or simulated, also when it could not be stored in the settings file. The Dry-Run setting in force by then counts only when no mode was recorded.
 - An Armed PIN that could not be saved is no longer in force while the app keeps running. After a failed change the old PIN still unlocks and the new one does not. When the first save of a new PIN fails, after a lost PIN or on a new install, saving it again starts no tamper response, so a disarm with the new PIN is not followed by a second response to the same loss in that case either.
 
+### Fixed
+
+- A failed Keystore read is no longer taken as a value. One failed key read no longer makes a PIN that still waits for its audit check read as lost, and no PIN is saved while that wait cannot be read. Clearing the streak and acknowledging an alarm treat a refused wipe that cannot be read as still waiting. A failed read at start no longer replaces the state the screens show. While the mode cannot be read, Home shows LIVE and the wipe screen shows a live wipe. Home, the wipe screen, Settings, the breach details screen and the full-screen alarm read again until they have the stored value.
+
 ## [0.1.4] - 2026-12-24
 
 ### Added
