@@ -319,7 +319,7 @@ class SecurityStateRepository(
             StoredPin.Lost
         } catch (e: Exception) {
             // A damaged key is a lost one only once an audit tick marked it ([markPinLoss]).
-            if (e is UnrecoverableKeyException && isPinMarked()) return StoredPin.Lost
+            if (e is UnrecoverableKeyException && isPinLossMarked()) return StoredPin.Lost
             ProtectedPrefsStore.markOperationalFailure()
             StoredPin.CouldNotCheck
         }
@@ -328,7 +328,7 @@ class SecurityStateRepository(
     /** False too while the Keystore cannot read it. */
     private fun isPinLossAnswered(): Boolean = runCatching { pinStore.isLossAnswered() }.getOrDefault(false)
 
-    private fun isPinMarked(): Boolean = runCatching { pinStore.isMarked() }.getOrDefault(false)
+    private fun isPinLossMarked(): Boolean = runCatching { pinStore.isLossMarked() }.getOrDefault(false)
 
     /**
      * Called before a PIN key is created ([PinManager.ensurePinKey]): true when
@@ -374,15 +374,16 @@ class SecurityStateRepository(
      * or else how the PIN was set. While the
      * PIN stays lost every tick starts the response again, but a disarm with the PIN
      * set next is not followed by another one. While the PIN cannot be checked, a
-     * waiting mark counts as answered too, as the response was decided; nothing
-     * else is written, and [endPinLoss] removes the mark once the PIN reads usable.
+     * waiting loss counts as answered too, as the response was decided, and
+     * [endPinLoss] removes that mark once the PIN reads usable; a new PIN only
+     * stops waiting.
      */
     fun answerTamper() {
         enforcementStateStore.answerKeyLoss()
         synchronized(pinWriteLock) {
             when (ProtectedPrefsStore.withoutTamperLatch { readPin() }) {
                 is StoredPin.Lost -> pinStore.answerLoss()
-                is StoredPin.CouldNotCheck -> if (pinStore.isUnanswered()) pinStore.answerLoss()
+                is StoredPin.CouldNotCheck -> pinStore.answerUnchecked()
                 else -> pinStore.answerUnanswered()
             }
         }
@@ -682,9 +683,10 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             enforcementStateStore.setStreak(0)
             waitingBreach = null
-            // A state that cannot be read now may be a countdown: it is kept.
-            val wipeDecided = isWipeRetryPending() ||
-                readNow { getSecurityState() == SecurityState.COUNTDOWN_WIPE } != false
+            // A retry marker or a state that cannot be read now may be a waiting wipe: the state is kept.
+            val wipeDecided = readNow {
+                isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
+            } != false
             if (!wipeDecided) {
                 setSecurityState(SecurityState.ARMED_COMPLIANT)
                 clearPendingAlarm()

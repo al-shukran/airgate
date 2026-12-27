@@ -82,6 +82,7 @@ import com.airgate.ui.components.PausePinDialog
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.ShieldStatusCard
 import com.airgate.ui.components.awaitStoredConfig
+import com.airgate.ui.components.rememberRead
 import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.ui.theme.ClearAirType
 
@@ -99,7 +100,8 @@ fun DashboardScreen(
     val context = LocalContext.current
     var streak by remember { mutableIntStateOf(repository.getStreak()) }
     var securityState by remember { mutableStateOf(repository.getSecurityState()) }
-    var liveWipePending by remember { mutableStateOf(repository.isLiveWipePending()) }
+    // Null while it cannot be read.
+    var liveWipePending by rememberRead(repository) { repository.isLiveWipePending() }
     // Nothing is shown until the stored config is read (see rememberStoredConfig);
     // later compositions read it again on the main thread when that stores nothing.
     val storedConfig = rememberStoredConfig(repository) ?: return
@@ -107,6 +109,8 @@ fun DashboardScreen(
     var currentConfig by remember { mutableStateOf(config) }
     // False while the Keystore cannot read the config: it shows fallbacks then, which are never saved.
     var configRead by remember { mutableStateOf(repository.getConfigWithoutRepair() != null) }
+    // The mode pill says dry only from a config that was read.
+    val readConfig = repository.getConfigWithoutRepair() ?: currentConfig.takeIf { configRead }
     // A change made just before this screen opened (Settings saves on leaving)
     // may still be on the write thread: read the config again once it landed,
     // so a change made here never starts from the older copy.
@@ -118,7 +122,7 @@ fun DashboardScreen(
     val coroutineScope = rememberCoroutineScope()
     var showClearStreakPinDialog by remember { mutableStateOf(false) }
     var pauseConfirm by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val pinUsable by remember { mutableStateOf(repository.isPinUsable()) }
+    val pinUsable by rememberRead(repository) { repository.isPinUsable() }
     var notificationsGranted by remember { mutableStateOf(repository.areNotificationsAllowed()) }
     var bluetoothConnectGranted by remember { mutableStateOf(repository.isBluetoothConnectAllowed()) }
     var exactAlarmGranted by remember { mutableStateOf(repository.canScheduleExactAlarms()) }
@@ -162,7 +166,7 @@ fun DashboardScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 streak = repository.getStreak()
                 securityState = repository.getSecurityState()
-                liveWipePending = repository.isLiveWipePending()
+                liveWipePending = repository.readNow { repository.isLiveWipePending() }
                 notificationsGranted = repository.areNotificationsAllowed()
                 bluetoothConnectGranted = repository.isBluetoothConnectAllowed()
                 exactAlarmGranted = repository.canScheduleExactAlarms()
@@ -185,7 +189,7 @@ fun DashboardScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { ClearAirSnackbarHost(snackbarHostState) },
-        topBar = { HomeTopBar(dryRun = config.dryRunMode && !liveWipePending) }
+        topBar = { HomeTopBar(dryRun = readConfig?.dryRunMode == true && liveWipePending == false) }
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -220,7 +224,7 @@ fun DashboardScreen(
             MasterActivationCard(
                 config = currentConfig,
                 context = context,
-                pinUsable = pinUsable,
+                pinUsable = pinUsable == true,
                 notificationsGranted = notificationsGranted,
                 bluetoothConnectGranted = bluetoothConnectGranted,
                 exactAlarmGranted = exactAlarmGranted,
@@ -294,7 +298,9 @@ fun DashboardScreen(
                 val alarm = pendingAlarm
                 if (alarm != null) {
                     // A refused wipe waiting to run again is a pending wipe too.
-                    val cancelsWipe = alarm.isCountdown || repository.isWipeRetryPending()
+                    // One that cannot be read now may be waiting.
+                    val cancelsWipe = alarm.isCountdown ||
+                        repository.readNow { repository.isWipeRetryPending() } != false
                     PinVerifyDialog(
                         repository = repository,
                         title = if (cancelsWipe) "Cancel Pending Wipe" else "Acknowledge Security Alarm",
@@ -320,7 +326,7 @@ fun DashboardScreen(
                             coroutineScope.launch {
                                 val (saved, state) = acknowledged.await()
                                 securityState = state
-                                liveWipePending = repository.isLiveWipePending()
+                                liveWipePending = repository.readNow { repository.isLiveWipePending() }
                                 // A disarm that was not stored keeps its banner.
                                 if (saved) pendingAlarm = null
                                 snackbarHostState.showSnackbar(

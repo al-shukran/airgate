@@ -62,6 +62,7 @@ import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.theme.AirgateTheme
 import com.airgate.ui.theme.ClearAirType
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AlarmActivity : ComponentActivity() {
@@ -142,10 +143,17 @@ class AlarmActivity : ComponentActivity() {
             // A countdown runs even when its launch never reached this alarm, or when the alarm
             // was recreated while a queued disarm showed the armed state for a moment.
             val countdownShown = isCountdown || securityState == SecurityState.COUNTDOWN_WIPE
+            // A state that cannot be read at launch is read again until it can: the flow then has it.
+            LaunchedEffect(Unit) {
+                while (repository.readNow { repository.getSecurityState() } == null) delay(1_000)
+            }
             AirgateTheme {
                 if (showPinDialog) {
                     // A refused wipe waiting to run again is a pending wipe too.
-                    val cancelsWipe = countdownShown || repository.isWipeRetryPending()
+                    // While that cannot be read, a wipe may be waiting.
+                    val cancelsWipe = countdownShown || repository.readNow {
+                        repository.getSecurityState() == SecurityState.COUNTDOWN_WIPE || repository.isWipeRetryPending()
+                    } != false
                     PinVerifyDialog(
                         repository = repository,
                         // Only a countdown alarm has a scheduled wipe; a plain alarm's

@@ -74,6 +74,7 @@ import com.airgate.ui.components.PrimaryActionButton
 import com.airgate.ui.components.RequiredPermissionsCard
 import com.airgate.ui.components.SettingToggleRow
 import com.airgate.ui.components.ThresholdsTimersCard
+import com.airgate.ui.components.rememberRead
 import com.airgate.ui.components.rememberStoredConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -115,7 +116,7 @@ fun SettingsScreen(
     var showNotificationsRequiredDialog by remember { mutableStateOf(false) }
     var showBluetoothRequiredDialog by remember { mutableStateOf(false) }
     var showExactAlarmRequiredDialog by remember { mutableStateOf(false) }
-    val pinUsable by remember { mutableStateOf(repository.isPinUsable()) }
+    val pinUsable by rememberRead(repository) { repository.isPinUsable() }
     // Dhizuku availability is a bounded transaction (DhizukuManager's executor
     // timeout, default 3s, under the ANR threshold): a wedged Dhizuku server
     // stalls this status read for at most the bound and reports "not granted".
@@ -458,7 +459,7 @@ fun SettingsScreen(
                     blockStatus = status
                     blockIsError = isError
                 },
-                pinUsable = pinUsable,
+                pinUsable = pinUsable == true,
                 notificationsGranted = notificationsGranted,
                 bluetoothConnectGranted = bluetoothConnectGranted,
                 exactAlarmGranted = exactAlarmGranted,

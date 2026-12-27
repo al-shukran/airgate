@@ -31,8 +31,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -43,6 +41,7 @@ import com.airgate.ui.components.BreachDetailsEmptyState
 import com.airgate.ui.components.SectionLabel
 import com.airgate.ui.components.ThreatScoreHeroCard
 import com.airgate.ui.components.ViolationGroupCard
+import com.airgate.ui.components.rememberRead
 import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.ui.components.scoreTone
 import com.airgate.ui.theme.ClearAirType
@@ -58,9 +57,10 @@ fun BreachDetailsScreen(
     val vtCounts = repository.getAllVtCounts()
     val streak = repository.getStreak()
     // Read again on resume: the alarm screen acknowledges the alarm while this screen stays open.
-    var alarmPending by remember { mutableStateOf(repository.getPendingAlarm() != null) }
+    // Null while it cannot be read: an alarm may be pending then.
+    var alarmPending by rememberRead(repository) { repository.getPendingAlarm() != null }
     LifecycleResumeEffect(repository) {
-        alarmPending = repository.getPendingAlarm() != null
+        alarmPending = repository.readNow { repository.getPendingAlarm() != null }
         onPauseOrDispose {}
     }
     val storedConfig = rememberStoredConfig(repository) ?: return
@@ -100,7 +100,7 @@ fun BreachDetailsScreen(
                 isEnabled = config.isEnabled,
                 statusColor = statusColor,
                 progressFraction = progressFraction,
-                alarmPending = alarmPending
+                alarmPending = alarmPending != false
             )
 
             if (currentGrouped.isNotEmpty()) {

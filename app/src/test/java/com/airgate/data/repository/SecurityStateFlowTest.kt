@@ -20,6 +20,7 @@ import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.SecurityState
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
 import kotlinx.coroutines.launch
@@ -130,6 +131,19 @@ class SecurityStateFlowTest {
         screen.getSecurityState()
 
         assertEquals(SecurityState.COUNTDOWN_WIPE, screen.securityStateFlow.value)
+    }
+
+    @Test
+    fun `an instance opened while the state cannot be read leaves the flow as it is`() {
+        val prefs = InMemorySharedPreferences()
+        val crypto = FailingReadsCrypto()
+        SecurityStateRepository(prefs, crypto).setSecurityState(SecurityState.WIPING)
+        crypto.failMacFor += "security_state"
+
+        val opened = SecurityStateRepository(prefs, crypto)
+
+        assertEquals(SecurityState.WIPING, opened.securityStateFlow.value)
+        repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
     }
 
     @Test

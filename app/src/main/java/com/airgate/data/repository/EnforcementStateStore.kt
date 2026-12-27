@@ -136,7 +136,8 @@ internal class EnforcementStateStore(
         // collector never observes a stale value left by an earlier writer in
         // the process (a fresh install reads compliant without touching the
         // keystore; a persisted state pays one decrypt, then stays cached).
-        synchronized(securityStateLock) { _securityStateFlow.value = getSecurityState() }
+        // A state that cannot be read now is not published.
+        getSecurityState()
     }
 
     @Volatile

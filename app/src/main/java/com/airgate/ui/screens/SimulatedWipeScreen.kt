@@ -41,6 +41,7 @@ import com.airgate.ui.components.ThreatScoreMeter
 import com.airgate.ui.components.WipeActionsPanel
 import com.airgate.ui.components.WipeBeacon
 import com.airgate.ui.components.WipeStatusStrip
+import com.airgate.ui.components.rememberRead
 import com.airgate.ui.components.rememberStoredConfig
 import com.airgate.ui.theme.ClearAirType
 import com.airgate.ui.theme.WipePalette
@@ -53,8 +54,11 @@ fun SimulatedWipeScreen(
     var showPinDialog by remember { mutableStateOf(false) }
     val config = rememberStoredConfig(repository) ?: return
     // The mode of the wipe that ran, not the Dry-Run setting, which may have changed since.
-    val ranLive = remember { repository.getWipeRanLive() }
-    val dryRun = ranLive?.not() ?: config.dryRunMode
+    // While it cannot be read, the wipe is not called a simulation.
+    val simulated by rememberRead(repository) {
+        repository.getWipeRanLive()?.not() ?: (repository.getConfigWithoutRepair()?.dryRunMode == true)
+    }
+    val dryRun = simulated == true
     val streak = remember { repository.getStreak() }
     val threshold = config.wipeThreshold.coerceAtLeast(1)
     val progress = (streak.toFloat() / threshold.toFloat()).coerceIn(0f, 1f)

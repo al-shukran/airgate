@@ -23,17 +23,20 @@ import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
+import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.drainProtectedWrites
@@ -192,6 +195,44 @@ class AlarmActivityPinDialogTest {
             composeRule.onNodeWithText("Cancel Pending Wipe").assertDoesNotExist()
         } finally {
             controller.pause().stop().destroy()
+        }
+    }
+
+    /** A refused wipe whose marker cannot be read is still offered for cancelling. */
+    @Test
+    fun retryMarkerThatCannotBeRead_pinDialogOffersToCancelTheWipe() {
+        setState(SecurityState.ALARM_ACTIVE)
+        repository().setWipeRetryPending(true)
+
+        launch(isCountdown = false).use {
+            composeRule.waitForIdle()
+            // A key stored meanwhile: the alarm has to read the list of stored keys again.
+            repository().setWipeRanLive(false)
+            withKeystoreDown {
+                composeRule.onNodeWithText("Disarm & Dismiss Alarm").performClick()
+
+                composeRule.onNodeWithText("Cancel Pending Wipe").assertIsDisplayed()
+            }
+        }
+    }
+
+    @Test
+    fun countdownThatCannotBeReadAtLaunch_isShownOnceItCanBe() {
+        setState(SecurityState.COUNTDOWN_WIPE)
+        // As after a restart: the state the screens share holds no countdown yet.
+        SecurityStateRepository(InMemorySharedPreferences(), JvmPrefsCrypto()).setSecurityState(SecurityState.ARMED_COMPLIANT)
+        var scenario: ActivityScenario<AlarmActivity>? = null
+        try {
+            withKeystoreDown {
+                scenario = launch(isCountdown = false)
+                composeRule.onNodeWithText("Security Breach").assertIsDisplayed()
+            }
+
+            composeRule.waitUntil(15_000) {
+                composeRule.onAllNodesWithText("Wipe Imminent").fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            scenario?.close()
         }
     }
 

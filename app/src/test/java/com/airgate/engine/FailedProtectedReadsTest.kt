@@ -17,6 +17,7 @@
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
@@ -562,6 +563,61 @@ class FailedProtectedReadsTest {
         assertEquals(0, binder.wipes)
         assertTrue(same.isWipeRetryPending())
         assertTrue(open().isWipeRetryPending())
+    }
+
+    @Test
+    fun wipeRetry_unreadWhileTheStreakIsCleared_keepsTheAlarm() {
+        val repo = provision()
+        repo.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repo.setWipeRetryPending(true)
+        repo.setPendingAlarm(PendingAlarm("category", "description", 1L, isCountdown = false))
+
+        whileFailing("wipe_retry_pending", "protected_key_manifest") { it.resetStreak() }
+
+        assertEquals(SecurityState.ALARM_ACTIVE, open().getSecurityState())
+        assertEquals("category", open().getPendingAlarm()?.category)
+    }
+
+    @Test
+    fun wipeRetry_unreadWhileItIsRemoved_doesNotReportTheWipeCancelled() {
+        val provisioned = provision()
+        provisioned.setSecurityState(SecurityState.ALARM_ACTIVE)
+        provisioned.setWipeRetryPending(true)
+        provisioned.setPendingAlarm(PendingAlarm("category", "description", 1L, isCountdown = false))
+        // Once the disarmed state is stored, another repository writes, so the list has to be
+        // verified again, and the Keystore stops answering for it and for the marker.
+        var failFromTheStateWrite = false
+        val storage = object : SharedPreferences by prefs {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = prefs.edit()
+                return object : SharedPreferences.Editor by editor {
+                    private var stateWrite = false
+                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                        if (key == "security_state") stateWrite = true
+                        editor.putString(key, value)
+                        return this
+                    }
+
+                    override fun commit(): Boolean = editor.commit().also {
+                        if (stateWrite && failFromTheStateWrite) {
+                            failFromTheStateWrite = false
+                            provisioned.setWipeRanLive(false)
+                            crypto.failMacFor += listOf("wipe_retry_pending", "protected_key_manifest")
+                        }
+                    }
+                }
+            }
+        }
+        val repo = SecurityStateRepository(storage, crypto, pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed })
+        failFromTheStateWrite = true
+
+        val cancelled = engine(repo).cancelPendingWipe()
+
+        assertTrue("the failure was not reached", crypto.failMacFor.isNotEmpty())
+        crypto.failMacFor.clear()
+        assertTrue("the marker was removed", open().isWipeRetryPending())
+        assertFalse(cancelled)
+        assertEquals("category", open().getPendingAlarm()?.category)
     }
 
     // --- Self-defense counters and clock baseline ---

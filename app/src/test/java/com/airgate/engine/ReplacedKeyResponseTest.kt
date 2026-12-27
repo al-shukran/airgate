@@ -770,15 +770,17 @@ class ReplacedKeyResponseTest {
         for (all in listOf(false, true)) {
             val case = "all keys: $all"
             var opened: Thread? = null
+            var flowAtOpen: SecurityState? = null
             val memory = InMemorySharedPreferences()
             // The lost values are looked up once the key is replaced: a screen opens its repository then.
             armed(60, object : SharedPreferences by memory {
                 override fun getAll(): MutableMap<String, *> {
                     if (KeystoreManager.keyReplaced.get() && opened == null) {
-                        opened = thread { open() }
+                        val screen = thread { open() }.also { opened = it }
+                        // It gets as far as it can while the replacement holds the store's lock.
                         val end = System.nanoTime() + 10_000_000_000L
-                        while (EnforcementStateStore.securityStateFlow.value != SecurityState.ALARM_ACTIVE && System.nanoTime() < end) Thread.sleep(5)
-                        assertEquals(case, SecurityState.ALARM_ACTIVE, EnforcementStateStore.securityStateFlow.value)
+                        while (screen.isAlive && screen.state != Thread.State.BLOCKED && System.nanoTime() < end) Thread.sleep(5)
+                        flowAtOpen = EnforcementStateStore.securityStateFlow.value
                     }
                     return memory.all
                 }
@@ -791,6 +793,8 @@ class ReplacedKeyResponseTest {
             auditChecks(3)
             assertTrue("$case: no repository was opened", opened != null)
             opened?.join()
+            // The state it could not read is not shown: the countdown still is.
+            assertEquals(case, SecurityState.COUNTDOWN_WIPE, flowAtOpen)
             assertCountdownEndsInItsWipe(case, deadline.takeIf { !all })
         }
     }
