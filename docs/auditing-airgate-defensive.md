@@ -397,9 +397,9 @@ A path passes only when every check in its row passes. One failed check fails th
 | Device Owner bridge and self-defense | `dhizuku/`, `defense/`, `policy/DevicePolicyEnforcer.kt` | DPC-01, DPC-02, DPC-03, DPC-04, DPC-05, DPC-06, DPC-07, DPC-08, WIP-02, WIP-08 | DPC-01, DPC-02, DPC-03, DPC-04, DPC-05, WIP-02, WIP-08 (R1) |
 | Signed release | `.github/workflows/release.yml`, `tools/verify-release.sh`, `buildSrc/src/main/kotlin/com/airgate/signing/` | REL-01, REL-02, REL-03, REL-04, REL-05, REL-06, REL-07, REL-08, SUP-01, SUP-05, SUP-08, GOV-04, GOV-05, GOV-06, GOV-07 | REL-04, REL-05, REL-08, SUP-01 (R1), REL-07 (R3) |
 
-### 6.3 Checks the Earlier Checklist Lacks
+### 6.3 Checks That Are Easy to Leave Out
 
-An earlier checklist, kept outside this repository, asked how the watchdog could be silenced and how a wrong wipe could be forced. These rows have no counterpart in it.
+An audit that asks only how the watchdog could be silenced, or how a wrong wipe could be forced, misses these rows. The table says what each group adds.
 
 | Checks | What they add |
 |---|---|
