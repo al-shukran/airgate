@@ -334,8 +334,9 @@ class ThreatEngine(
             repository.setWipeRetryPending(false)
             repository.waitingBreach = null
             graceWipeScheduler.cancel()
-            // A retry marker that could not be removed would run the wipe again.
-            if (repository.isWipeRetryPending()) return false
+            // A retry marker that could not be removed would run the wipe again; one that
+            // cannot be read now may not have been removed.
+            if (repository.readNow { repository.isWipeRetryPending() } != false) return false
             // Here, so a countdown that starts right after the disarm keeps its state and banner.
             repository.clearPendingAlarm()
             return true
