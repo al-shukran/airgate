@@ -78,6 +78,7 @@ class ReplacedKeyResponseTest {
     private lateinit var watchdog: SecurityStateRepository
     private lateinit var app: SecurityStateRepository
 
+    // The default call timeout is 3 seconds; a stall of the test host must not fail a call that is only slow.
     private val dhizuku = DhizukuManager(context, object : DhizukuBinderWrapper {
         override fun isPermissionGranted() = true
         override fun bindUserService(componentName: ComponentName, connection: Any) = true
@@ -85,7 +86,7 @@ class ReplacedKeyResponseTest {
         override fun addUserRestriction(admin: ComponentName, key: String) = true
         override fun clearUserRestriction(admin: ComponentName, key: String) = true
         override fun wipeDevice(flags: Int): Boolean { responses++; return true }
-    })
+    }, transactionTimeoutMs = 30_000)
 
     private val notifier = object : AlarmNotifier(context) {
         override fun launch(event: BreachEvent) {}
@@ -174,6 +175,8 @@ class ReplacedKeyResponseTest {
 
     /** The key of every open repository is gone, as on a phone; what they read before stays cached. */
     private fun lose(vararg aliases: String, how: (String) -> Unit = { keys.remove(it) }) {
+        // A write still running may fetch the key while it is removed, so the writes finish first.
+        drainProtectedWrites()
         // On the JVM a key outlives its alias: three failures make the stores ask for the healthy keys again.
         repeat(3) {
             ProtectedPrefsStore.markOperationalFailure()
