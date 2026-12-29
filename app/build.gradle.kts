@@ -1,6 +1,7 @@
 import com.airgate.signing.DebugSignatureHashValueSource
 import com.airgate.signing.SignaturePin
 import com.airgate.signing.SignaturePinResolver
+import java.time.Duration
 
 plugins {
     alias(libs.plugins.android.application)
@@ -30,6 +31,8 @@ val syncRobolectricJars by tasks.registering(Sync::class) {
     into(robolectricJars)
 }
 tasks.withType<Test>().configureEach {
+    // A hung test fails its task after this, instead of holding the build until the CI job limit.
+    timeout.set(Duration.ofMinutes(30))
     dependsOn(syncRobolectricJars)
     // Without this a changed jar leaves the tests up to date.
     inputs.files(robolectricRuntime).withPropertyName("robolectricRuntime").withPathSensitivity(PathSensitivity.NAME_ONLY)

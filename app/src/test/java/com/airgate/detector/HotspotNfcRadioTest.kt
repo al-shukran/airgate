@@ -27,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ResponseTier
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -161,7 +162,8 @@ class HotspotNfcRadioTest {
             broadcast.join(500)
         }
         detector.checkRadioState()
-        broadcast.join()
+        broadcast.join(5_000)
+        assertFalse("the broadcast thread ended", broadcast.isAlive)
         wifi.duringRead = {}
         assertEquals("a hotspot already off raises no second alarm", listOf(HOTSPOT), signals())
 

@@ -14,6 +14,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import java.time.Duration
+
 plugins {
     `kotlin-dsl`
 }
@@ -24,6 +26,11 @@ repositories {
 
 dependencyLocking {
     lockAllConfigurations()
+}
+
+// A hung test fails its task after this, instead of holding the build until the CI job limit.
+tasks.withType<Test>().configureEach {
+    timeout.set(Duration.ofMinutes(30))
 }
 
 dependencies {
