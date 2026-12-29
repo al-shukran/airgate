@@ -143,6 +143,7 @@ find_at() {  # find_at <commit> <name>
     *) echo "no search named $2" >&2; return 2 ;;
   esac
   git grep -nE "$re" "$1" -- "${in[@]}" | sed "s/^$1://" | awk '!/^[^:]*\.(kts?|xml):[0-9]+: *(\/\/|\/?\*|import |<!--)/'
+  [ "${PIPESTATUS[0]}" -le 1 ]  # git grep exits 1 when nothing matches, and 2 or more on an error
 }
 s() { find_at "$COMMIT" "$1"; }
 grown() { comm -13 <(find_at "$BASE" "$1" | sed -E 's/:[0-9]+:/:/' | sort -u) <(s "$1" | sed -E 's/:[0-9]+:/:/' | sort -u); }
