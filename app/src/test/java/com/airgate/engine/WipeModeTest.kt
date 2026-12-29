@@ -31,6 +31,7 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.ResponseTier
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
+import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
@@ -118,6 +119,7 @@ class WipeModeTest {
         ProtectedPrefsStore.consumeProcessTamperFlag()
         repeat(2) { ProtectedPrefsStore.consumeOperationalFailureStreak() }
         ThreatEngine.countdownUnread.set(false)
+        GraceWipeReceiver.managerFactory = { DhizukuManager(it) }
     }
 
     private fun save(dryRun: Boolean, graceSeconds: Int, enabled: Boolean = true) = repository.saveConfig(
@@ -345,16 +347,21 @@ class WipeModeTest {
 
     /**
      * A countdown in the mode [dryRun] that the file does not hold, after one in the other mode was
-     * disarmed when [earlier]. Then the other mode is set, the app starts again and the deadline passes.
+     * disarmed when [earlier]; with [modeLeft] its mode is still stored, as earlier versions left it.
+     * Then the other mode is set, the app starts again and [passedMs] go by: by default the deadline passes.
      */
-    private fun overdueNotTakenUp(dryRun: Boolean, earlier: Boolean, enabled: Boolean = true, graceSeconds: Int = 60) {
+    private fun overdueNotTakenUp(
+        dryRun: Boolean, earlier: Boolean, enabled: Boolean = true, graceSeconds: Int = 60,
+        modeLeft: Boolean = false, passedMs: Long = 60_000L
+    ) {
         repository.setSecurityState(SecurityState.ALARM_ACTIVE)
         if (earlier) {
             save(!dryRun, graceSeconds = 60)
             engine().executeWipeState()
             assertEquals(true, engine().cancelPendingWipe())
         }
-        assertEquals("the stored mode", if (earlier) dryRun else null, repository.getCountdownLive())
+        assertNull("no mode is stored without a countdown", repository.getCountdownLive())
+        if (modeLeft) repository.setCountdownLive(dryRun)
         save(dryRun, graceSeconds = 60)
         crypto.failEncryptFor += "security_state"
         engine().executeWipeState()
@@ -362,9 +369,8 @@ class WipeModeTest {
         assertEquals("the recorded mode", !dryRun, countdown.pending()?.live)
         save(!dryRun, graceSeconds, enabled)
         startAgain()
-        elapsed += 60_000L
+        elapsed += passedMs
     }
-
 
     /** With the state one more value may be unreadable. */
     private fun aLastingOutageAfterTheDeadline(alsoUnreadable: List<String>, earlier: Boolean) {
@@ -372,7 +378,7 @@ class WipeModeTest {
         for (dryRun in flags) for (enabled in flags) for (grace in listOf(0, 60)) for (key in alsoUnreadable) {
             setUp()
             val name = "simulated=$dryRun enabled=$enabled grace=$grace unreadable=$key"
-            overdueNotTakenUp(dryRun, earlier, enabled, grace)
+            overdueNotTakenUp(dryRun, earlier, enabled, grace, modeLeft = earlier)
             crypto.failMacFor += setOf("security_state", key)
             startAgain()
             assertStateUnreadable(name)
@@ -394,8 +400,161 @@ class WipeModeTest {
 
     @Test
     fun aLastingOutageAfterTheDeadline_doesNotUseTheModeOfAnEarlierCountdown() = aLastingOutageAfterTheDeadline(
-        listOf("security_state", "config_", "countdown_live", "wipe_retry_pending"), earlier = true
+        listOf("security_state", "config_", "countdown_live", "wipe_retry_pending", "wipe_deadline_protected"), earlier = true
     )
+
+    /** Neither the file nor a device-protected record holds the mode; the settings did not change since the start. */
+    @Test
+    fun aLastingOutageAfterTheDeadline_withoutARecordedMode_doesNotUseTheModeOfAnEarlierCountdown() {
+        for (dryRun in listOf(true, false)) for (key in listOf("security_state", "wipe_deadline_protected")) {
+            setUp()
+            val name = "simulated=$dryRun unreadable=$key"
+            overdueNotTakenUp(dryRun, earlier = true)
+            save(dryRun, graceSeconds = 60)
+            countdown.clear()
+            crypto.failMacFor += setOf("security_state", key)
+            startAgain()
+            assertStateUnreadable(name)
+
+            outage()
+
+            outageEnds()
+            passDeadline()
+            assertWiped(name, live = !dryRun)
+        }
+    }
+
+    @Test
+    fun aLastingOutageOfTheStoredDeadline_keepsTheCountdownItsDeadlineAndItsMode() {
+        val flags = listOf(true, false)
+        for (dryRun in flags) for (earlier in flags) for (enabled in flags) for (grace in listOf(0, 60)) for (left in listOf(0L, 20_000L)) {
+            setUp()
+            val name = "simulated=$dryRun earlier=$earlier enabled=$enabled grace=$grace left=$left"
+            overdueNotTakenUp(dryRun, earlier, enabled, grace, modeLeft = earlier, passedMs = 60_000L - left)
+            val deadline = repository.getWipeDeadline()
+            crypto.failMacFor += "wipe_deadline_protected"
+            startAgain()
+            engine().reconcilePendingWipe()
+            assertEquals("$name: waits for the outage to last", SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+
+            outage()
+
+            if (left > 0L) {
+                assertEquals(name, SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+                assertEquals("$name: the same deadline", deadline, repository.getWipeDeadline())
+                assertEquals("$name: the same mode", !dryRun, repository.getCountdownLive())
+                assertEquals("$name: not before the deadline", 0, wipes)
+                elapsed += left
+                engine().reconcilePendingWipe()
+            }
+            assertWiped(name, live = !dryRun)
+            outageEnds()
+            passDeadline()
+            assertWiped(name, live = !dryRun)
+        }
+    }
+
+    @Test
+    fun aLastingOutage_withADeadlineLeftWithoutACountdown_startsTheFullGraceWindow() {
+        save(dryRun = false, graceSeconds = 60)
+        repository.setSecurityState(SecurityState.ALARM_ACTIVE)
+        repository.setWipeDeadline(repository.getMonotonicNow() + 1_000L)
+        startAgain()
+        elapsed += 5_000L
+        crypto.failWipeDeadline = true
+
+        outage()
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals("a full grace window", repository.getMonotonicNow() + 60_000L, repository.getWipeDeadline())
+        assertEquals(0, wipes)
+    }
+
+    @Test
+    fun aRefusedDisarm_keepsTheModeOfTheCountdown() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            save(dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            save(!dryRun, graceSeconds = 60)
+            crypto.failWipeDeadlineWrite = true
+            assertEquals("$name: refused", false, engine().cancelPendingWipe())
+            crypto.failWipeDeadlineWrite = false
+
+            assertEquals(name, !dryRun, repository.getCountdownLive())
+            repository.storeUnstored()
+            countdown.clear()
+            passDeadline()
+            assertWiped(name, live = !dryRun)
+        }
+    }
+
+    // --- The alarm of a countdown that is not taken up yet ---
+
+    private val alarmDelays = mutableListOf<Long>()
+
+    /** The countdown alarm fires before the watchdog started again. */
+    private fun alarmFires(deadline: Long) {
+        alarmDelays.clear()
+        GraceWipeReceiver.managerFactory = { DhizukuManager(it, Binder()) }
+        val scheduler = object : GraceWipeScheduler(context, { elapsed }) {
+            override fun canScheduleExactAlarms() = true
+            override fun scheduleDelay(delayMs: Long) = WipeScheduleResult.EXACT_SCHEDULED.also { alarmDelays += delayMs }
+        }
+        GraceWipeReceiver(schedulerProvider = { scheduler }, rearmLogger = {})
+            .executeIfDeadlineReached(context, repository, deadline, elapsed)
+    }
+
+    @Test
+    fun theAlarmOfACountdownNotTakenUp_endsItInItsRecordedMode() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            overdueNotTakenUp(dryRun, earlier = true)
+            alarmFires(elapsed)
+            assertWiped("simulated=$dryRun", live = !dryRun)
+            assertEquals("no other alarm", emptyList<Long>(), alarmDelays)
+        }
+    }
+
+    @Test
+    fun anEarlyAlarmOfACountdownNotTakenUp_waitsForItsDeadline() {
+        overdueNotTakenUp(dryRun = false, earlier = false, passedMs = 40_000L)
+        val deadline = repository.getWipeDeadline()
+
+        alarmFires(elapsed + 20_000L)
+
+        assertEquals(SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+        assertEquals("the same deadline", deadline, repository.getWipeDeadline())
+        assertEquals("set for the time left", listOf(20_000L), alarmDelays)
+        assertEquals(0, wipes)
+    }
+
+    @Test
+    fun theAlarmOfACountdownThatCannotBeRead_isSetAgain() {
+        overdueNotTakenUp(dryRun = false, earlier = false)
+        crypto.failWipeDeadline = true
+        alarmFires(elapsed)
+        assertEquals("tried again", listOf(LockedCountdown.RETRY_MS), alarmDelays)
+        assertEquals(0, wipes)
+
+        crypto.failWipeDeadline = false
+        alarmFires(elapsed)
+        assertWiped("readable again", live = true)
+    }
+
+    @Test
+    fun anAlarmAfterADisarm_doesNothing() {
+        overdueNotTakenUp(dryRun = false, earlier = false, passedMs = 0L)
+        assertEquals(true, engine().cancelPendingWipe())
+        elapsed += 60_000L
+
+        alarmFires(elapsed)
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertEquals(emptyList<Long>(), alarmDelays)
+        assertEquals(0, wipes)
+    }
 
     @Test
     fun aLastingOutageOfTheStoredMode_endsTheCountdownInItsRecordedMode() {
