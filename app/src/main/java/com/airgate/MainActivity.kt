@@ -38,6 +38,7 @@ import com.airgate.data.repository.ThemePrefsStore
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.WatchdogService
 import com.airgate.ui.components.QuickActionsBottomBar
+import com.airgate.ui.components.rememberRead
 import com.airgate.ui.screens.AuthPinScreen
 import com.airgate.ui.screens.DashboardScreen
 import com.airgate.ui.screens.GuideScreen
@@ -122,6 +123,8 @@ class MainActivity : ComponentActivity() {
             // (watchdog service, audit loop, receivers) surfaces the wipe screen
             // immediately — no lifecycle event or re-read required.
             val securityState by repository.securityStateFlow.collectAsStateWithLifecycle()
+            // A failed read publishes nothing to that flow: read until one succeeds.
+            rememberRead(repository) { repository.getSecurityState() }
             val scope = rememberCoroutineScope()
             com.airgate.ui.theme.AirgateTheme(useSystemColors = useSystemColors.value) {
                 Surface(modifier = Modifier.fillMaxSize()) {

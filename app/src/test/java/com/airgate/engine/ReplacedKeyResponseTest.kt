@@ -800,6 +800,23 @@ class ReplacedKeyResponseTest {
     }
 
     @Test
+    fun `a running countdown goes on when the state is read after its key was replaced and before that is marked`() {
+        startedCountdown()
+        watchdog.saveConfig(config(60, ResponseTier.ALARM_STREAK), armedPinVerified = true)
+        assertEquals(1, app.getStreak())
+        // With all keys, the record of the deadline outside the file is gone too.
+        lose(*keys.keys.toTypedArray())
+        KeystoreManager(creation = KeyCreation.REPLACE)
+        KeystoreManager.keyReplaced.set(false)
+        // Not yet marked, the old value fails its check: alarm active is published.
+        assertEquals(SecurityState.ALARM_ACTIVE, open().getSecurityState())
+        assertEquals(SecurityState.ALARM_ACTIVE, EnforcementStateStore.securityStateFlow.value)
+        KeystoreManager.keyReplaced.set(true)
+        auditChecks(3)
+        assertCountdownEndsInItsWipe("read before the replacement was marked", deadline = null)
+    }
+
+    @Test
     fun `a countdown that is recorded only outside the file goes on after the loss`() {
         val disk = FailingCommits()
         armed(60, disk)
