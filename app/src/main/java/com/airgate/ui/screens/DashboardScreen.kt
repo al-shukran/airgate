@@ -44,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +61,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.airgate.R
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
+import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
 import kotlinx.coroutines.Dispatchers
@@ -98,8 +98,11 @@ fun DashboardScreen(
     onClearStreakRequested: () -> Unit
 ) {
     val context = LocalContext.current
-    var streak by remember { mutableIntStateOf(repository.getStreak()) }
-    var securityState by remember { mutableStateOf(repository.getSecurityState()) }
+    // Null while it cannot be read; the strictest value is shown until then.
+    var readStreak by rememberRead(repository) { repository.getStreak() }
+    var readSecurityState by rememberRead(repository) { repository.getSecurityState() }
+    val streak = readStreak ?: AppConfig.MAX_WIPE_THRESHOLD
+    val securityState = readSecurityState ?: SecurityState.ALARM_ACTIVE
     // Null while it cannot be read.
     var liveWipePending by rememberRead(repository) { repository.isLiveWipePending() }
     // Nothing is shown until the stored config is read (see rememberStoredConfig);
@@ -164,8 +167,8 @@ fun DashboardScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                streak = repository.getStreak()
-                securityState = repository.getSecurityState()
+                readStreak = repository.readNow { repository.getStreak() }
+                readSecurityState = repository.readNow { repository.getSecurityState() }
                 liveWipePending = repository.readNow { repository.isLiveWipePending() }
                 notificationsGranted = repository.areNotificationsAllowed()
                 bluetoothConnectGranted = repository.isBluetoothConnectAllowed()
@@ -281,10 +284,10 @@ fun DashboardScreen(
                         showClearStreakPinDialog = false
                         val cleared = SecurityStateRepository.writeAsync {
                             onClearStreakRequested()
-                            repository.getStreak()
+                            repository.readNow { repository.getStreak() }
                         }
                         coroutineScope.launch {
-                            streak = cleared.await()
+                            readStreak = cleared.await()
                             snackbarHostState.showSnackbar(
                                 message = "Threat streak successfully reset to 0 points.",
                                 duration = SnackbarDuration.Short
@@ -321,11 +324,11 @@ fun DashboardScreen(
                                     repository.clearPendingAlarm()
                                     true
                                 }
-                                saved to repository.getSecurityState()
+                                saved to repository.readNow { repository.getSecurityState() }
                             }
                             coroutineScope.launch {
                                 val (saved, state) = acknowledged.await()
-                                securityState = state
+                                readSecurityState = state
                                 liveWipePending = repository.readNow { repository.isLiveWipePending() }
                                 // A disarm that was not stored keeps its banner.
                                 if (saved) pendingAlarm = null

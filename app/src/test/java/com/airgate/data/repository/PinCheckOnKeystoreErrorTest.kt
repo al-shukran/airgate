@@ -83,6 +83,54 @@ class PinCheckOnKeystoreErrorTest {
         assertFalse("a Keystore failure is no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
+    /** Puts [value] in the file as 0.1.4 stored a PIN record: the mark, then the record or "lost". */
+    private fun storedBy014(value: String): SecurityStateRepository {
+        assertTrue(ProtectedPrefsStore(prefs, crypto).protectedPutAll(listOf("pin_record" to value)))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        return open()
+    }
+
+    private val record014 = "v1:AAAAAAAAAAAAAAAAAAAAAA==:600000:" +
+        "S2V5c3RvcmVIbWFjU0hBMjU2K1BCS0RGMldpdGhIbWFjU0hBMjU2:" +
+        "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+
+    @Test
+    fun `an unanswered record of 0_1_4 waits for an audit check and reads a damaged key as lost`() {
+        val repository = storedBy014("unanswered:$record014")
+        assertTrue(repository.readPin() is StoredPin.Usable)
+        assertTrue("an audit check has to answer it", repository.consumeStateTamperFlag())
+        keyReadFails = true
+        assertEquals(StoredPin.Lost, repository.readPin())
+
+        keyReadFails = false
+        repository.answerTamper()
+        assertFalse("it was answered", repository.consumeStateTamperFlag())
+        assertTrue(repository.readPin() is StoredPin.Usable)
+        keyReadFails = true
+        assertEquals("the mark is gone", StoredPin.CouldNotCheck, repository.readPin())
+    }
+
+    @Test
+    fun `an answered record of 0_1_4 starts no response again`() {
+        val repository = storedBy014("answered:$record014")
+        assertTrue(repository.readPin() is StoredPin.Usable)
+        assertFalse(repository.consumeStateTamperFlag())
+        keyReadFails = true
+        assertEquals(StoredPin.Lost, repository.readPin())
+        assertTrue(savePin(repository, fill = 3))
+        assertFalse("a PIN set over an answered loss", repository.consumeStateTamperFlag())
+    }
+
+    @Test
+    fun `a given up PIN of 0_1_4 stays lost with its mark`() {
+        for ((value, waits) in listOf("unanswered:lost" to true, "answered:lost" to false)) {
+            val repository = storedBy014(value)
+            assertEquals(value, StoredPin.Lost, repository.readPin())
+            assertFalse(value, ProtectedPrefsStore.consumeProcessTamperFlag())
+            assertEquals(value, waits, repository.consumeStateTamperFlag())
+        }
+    }
+
     @Test
     fun `a failed key lookup leaves the PIN unchecked`() {
         val repository = armed()

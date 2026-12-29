@@ -17,6 +17,7 @@
 package com.airgate.ui.screens
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -24,6 +25,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
 import com.airgate.data.repository.ProtectedPrefsStore
@@ -146,6 +151,63 @@ class FailedScreenReadsTest {
 
         composeRule.waitUntil(15_000) { repository.getConfig().isEnabled }
     }
+
+    @Test
+    fun home_readsTheStateAgainAfterAReadThatFailed() {
+        provision(dry) { setSecurityState(SecurityState.ARMED_COMPLIANT) }
+        // Failing before the repository opens: it has not cached the state yet.
+        crypto.failMacFor += "security_state"
+
+        showHome(open())
+        awaitText("ALARM ACTIVE")
+        readAgain()
+
+        awaitText("ARMED COMPLIANT")
+    }
+
+    @Test
+    fun home_readsTheThreatScoreAgainAfterAReadThatFailed() {
+        provision(dry) { setStreak(2) }
+        val repository = open()
+        crypto.failMacFor += "streak"
+
+        showHome(repository)
+        awaitText(clearStreak(AppConfig.MAX_WIPE_THRESHOLD))
+        readAgain()
+
+        awaitText(clearStreak(2))
+    }
+
+    @Test
+    fun home_readsAgainAfterAReadThatFailedOnResume() {
+        provision(dry) { setStreak(1) }
+        val repository = open()
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        show {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                DashboardScreen(repository = repository, onNavigateToBreaches = {}, onClearStreakRequested = {})
+            }
+        }
+        awaitText(clearStreak(1))
+        // Changed while the screen was away, and unreadable when it comes back.
+        open().apply {
+            setStreak(2)
+            setSecurityState(SecurityState.ALARM_ACTIVE)
+        }
+        drainProtectedWrites()
+        crypto.failMacFor += listOf("streak", "security_state")
+
+        composeRule.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        awaitText(clearStreak(AppConfig.MAX_WIPE_THRESHOLD))
+        readAgain()
+
+        awaitText(clearStreak(2))
+        awaitText("ALARM ACTIVE")
+    }
+
+    private fun clearStreak(points: Int) = "Clear Threat Streak ($points pts)"
 
     @Test
     fun settings_readsThePinAgainAfterAReadThatFailed() {
