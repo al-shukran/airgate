@@ -17,15 +17,26 @@
 package com.airgate.data.repository
 
 import android.app.Application
+import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.PinManager
+import com.airgate.dhizuku.DhizukuBinderWrapper
+import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
+import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.SecurityState
+import com.airgate.engine.AlarmNotifier
+import com.airgate.engine.ThreatEngine
+import com.airgate.service.PostureAudit
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.ShadowNotificationManagerWithFullScreenIntent
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -56,6 +67,8 @@ class NotificationArmingGateTest {
     @Test
     fun arming_isAccepted_whenNotificationsAndFullScreenAlertsAreGranted() {
         grantNotifications()
+        // The alarm channel is only created by the first alarm.
+        assertNull(notificationManager.getNotificationChannel(AlarmNotifier.CHANNEL_ID))
         // The real notification-path check: notifications AND full-screen alerts
         // (the full-screen-intent permission is independently revocable on 14+).
         val repository = repository(provider = {
@@ -84,6 +97,76 @@ class NotificationArmingGateTest {
         assertFalse(repository.getConfig().isEnabled)
     }
 
+    @Test
+    fun arming_isRefused_whenTheAlarmChannelIsBelowHighImportance() {
+        grantNotifications()
+        val repository = repository(provider = {
+            SecurityStateRepository.canPostAlarmNotifications(context)
+        })
+
+        for (importance in listOf(NotificationManager.IMPORTANCE_DEFAULT, NotificationManager.IMPORTANCE_NONE)) {
+            setAlarmChannel(importance)
+            assertFalse(
+                "arming must be refused with channel importance $importance",
+                repository.saveConfig(AppConfig(isEnabled = true)).isEnabled
+            )
+        }
+
+        setAlarmChannel(NotificationManager.IMPORTANCE_HIGH)
+        assertTrue(repository.saveConfig(AppConfig(isEnabled = true)).isEnabled)
+    }
+
+    @Test
+    fun loweringTheAlarmChannelWhileArmed_raisesOneAlarm() {
+        grantNotifications()
+        setAlarmChannel(NotificationManager.IMPORTANCE_HIGH)
+        val repository = repository(provider = {
+            SecurityStateRepository.canPostAlarmNotifications(context)
+        })
+        assertTrue(repository.saveConfig(AppConfig(isEnabled = true)).isEnabled)
+        repository.setSecurityState(SecurityState.ARMED_COMPLIANT)
+        val alarms = mutableListOf<BreachEvent>()
+        val notifier = object : AlarmNotifier(context) {
+            override fun launch(event: BreachEvent) { alarms += event }
+        }
+        val dhizuku = DhizukuManager(context, Binder())
+        val engine = ThreatEngine(context, repository, dhizuku, customWindowMs = 0L, alarmNotifier = notifier)
+        val audit = PostureAudit(context, repository, dhizuku, engine, expectedSignatureHash = "x")
+        audit.checkTamperOnly()
+        assertEquals(0, alarms.size)
+
+        setAlarmChannel(NotificationManager.IMPORTANCE_LOW)
+        audit.checkTamperOnly()
+        audit.checkTamperOnly()
+
+        assertEquals(1, alarms.size)
+        assertEquals(0, repository.getStreak())
+    }
+
+    private class Binder : DhizukuBinderWrapper {
+        override fun isPermissionGranted() = true
+        override fun bindUserService(componentName: ComponentName, connection: Any) = true
+        override fun setGlobalSetting(admin: ComponentName, key: String, value: String) = true
+        override fun addUserRestriction(admin: ComponentName, key: String) = true
+        override fun clearUserRestriction(admin: ComponentName, key: String) = true
+        override fun wipeDevice(flags: Int) = true
+    }
+
+    private val notificationManager: NotificationManager
+        get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    /** As the user does in system settings: an app cannot raise an existing channel itself. */
+    private fun setAlarmChannel(importance: Int) {
+        val channel = notificationManager.getNotificationChannel(AlarmNotifier.CHANNEL_ID)
+        if (channel != null) {
+            channel.importance = importance
+        } else {
+            notificationManager.createNotificationChannel(
+                NotificationChannel(AlarmNotifier.CHANNEL_ID, "alarms", importance)
+            )
+        }
+    }
+
     private fun repository(provider: () -> Boolean): SecurityStateRepository {
         val prefs = context.getSharedPreferences(
             "arming_gate_instrumented_${System.currentTimeMillis()}",
@@ -101,7 +184,6 @@ class NotificationArmingGateTest {
             "android.permission.POST_NOTIFICATIONS",
             "android.permission.USE_FULL_SCREEN_INTENT"
         )
-        shadowOf(context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .setNotificationsEnabled(true)
+        shadowOf(notificationManager).setNotificationsEnabled(true)
     }
 }

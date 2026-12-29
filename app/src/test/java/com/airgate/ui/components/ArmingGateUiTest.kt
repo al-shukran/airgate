@@ -16,20 +16,34 @@
 
 package com.airgate.ui.components
 
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.provider.Settings
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
+import com.airgate.engine.AlarmNotifier
 import com.airgate.policy.DevicePolicyEnforcer
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import android.content.Context
 
@@ -184,6 +198,42 @@ class ArmingGateUiTest {
 
         assertTrue("arming must be refused without exact-alarm access", enableBlocked)
         assertFalse("no config change may be committed when arming is refused", configChanged)
+    }
+
+    @Test
+    fun allowNotifications_opensTheAlarmChannel_whenItIsLowered() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        shadowOf(manager).setNotificationsEnabled(true)
+        manager.createNotificationChannel(
+            NotificationChannel(AlarmNotifier.CHANNEL_ID, "alarms", NotificationManager.IMPORTANCE_LOW)
+        )
+        composeRule.setContent {
+            // Scrolls as on the settings screen: the button is below the fold.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                RequiredPermissionsCard(
+                    context = LocalContext.current,
+                    dhizukuManager = DhizukuManager(context),
+                    dhizukuGranted = true,
+                    onDhizukuGrantedChange = {},
+                    overlayGranted = true,
+                    batteryExempt = true,
+                    notificationsGranted = false,
+                    onNotificationsGrantedChange = {},
+                    bluetoothConnectGranted = true,
+                    onBluetoothConnectGrantedChange = {},
+                    exactAlarmGranted = true,
+                    onExactAlarmGrantedChange = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Allow Notifications").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        val intent = shadowOf(context.applicationContext as Application).nextStartedActivity
+        assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, intent?.action)
+        assertEquals(context.packageName, intent?.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+        assertEquals(AlarmNotifier.CHANNEL_ID, intent?.getStringExtra(Settings.EXTRA_CHANNEL_ID))
     }
 
     private fun masterControlsCard(

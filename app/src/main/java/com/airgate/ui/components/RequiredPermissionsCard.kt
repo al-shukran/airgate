@@ -30,8 +30,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
+import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
+import com.airgate.engine.AlarmNotifier
 import com.airgate.ui.theme.ClearAirType
 
 /**
@@ -158,7 +161,18 @@ fun RequiredPermissionsCard(
         PrimaryActionButton(
             text = "Allow Notifications",
             onClick = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                    SecurityStateRepository.isAlarmChannelLowered(context)
+                ) {
+                    // Only the channel's own system screen can raise it again.
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .putExtra(Settings.EXTRA_CHANNEL_ID, AlarmNotifier.CHANNEL_ID)
+                        )
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notificationsPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 } else {
                     onNotificationsGrantedChange(true)

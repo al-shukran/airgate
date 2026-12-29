@@ -18,6 +18,7 @@ package com.airgate.data.repository
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -31,6 +32,7 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
+import com.airgate.engine.AlarmNotifier
 import java.security.UnrecoverableKeyException
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
@@ -148,14 +150,25 @@ class SecurityStateRepository(
 
         /**
          * The alarm's full-screen notification path is usable only when the app can
-         * post notifications AND can send full-screen intents. On Android 14+ the
-         * full-screen-intent permission is independently revocable (it is not
-         * reflected by [android.app.NotificationManager.areNotificationsEnabled]),
-         * so arming must require both.
+         * post notifications AND can send full-screen intents AND the alarm channel
+         * is not lowered. On Android 14+ the full-screen-intent permission is
+         * independently revocable (it is not reflected by
+         * [android.app.NotificationManager.areNotificationsEnabled]), and so is the
+         * channel's importance, so arming must require all three.
          */
         fun canPostAlarmNotifications(context: Context): Boolean {
             val compat = NotificationManagerCompat.from(context)
-            return compat.areNotificationsEnabled() && compat.canUseFullScreenIntent()
+            return compat.areNotificationsEnabled() && compat.canUseFullScreenIntent() &&
+                !isAlarmChannelLowered(context)
+        }
+
+        /**
+         * True when the alarm channel exists below high importance (turned down or
+         * off in system settings). A channel not created yet is not lowered.
+         */
+        fun isAlarmChannelLowered(context: Context): Boolean {
+            val channel = NotificationManagerCompat.from(context).getNotificationChannel(AlarmNotifier.CHANNEL_ID)
+            return channel != null && channel.importance < NotificationManager.IMPORTANCE_HIGH
         }
 
         /**
