@@ -165,7 +165,7 @@ class PostureAudit(
     private fun checkAlarmAccess() {
         val armed = repository.readConfig()?.isEnabled ?: return
         alarmAccessLost = reportLoss(armed && !repository.areNotificationsAllowed(), alarmAccessLost) {
-            "Alarm notifications or full-screen alarms were turned off for Airgate while armed. Alarms cannot show over the lock screen."
+            "Alarm notifications or full-screen alarms were turned off or down for Airgate while armed. Alarms may not show over the lock screen."
         }
         bluetoothAccessLost = reportLoss(armed && !repository.isBluetoothConnectAllowed(), bluetoothAccessLost) {
             "The Nearby devices permission was revoked while armed. Bluetooth activity cannot be detected."
