@@ -64,6 +64,7 @@ class AndroidKeyStoreRule : TestRule {
         FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateStateGen.") }
         FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateWipeDeadline.") }
         FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockFloor.") }
+        FakeAndroidKeyStore.Registry.keys.keys.removeAll { it.startsWith("AirgateClockAnchor.") }
         // The app's own keys exist before any screen runs.
         KeystoreManager()
         FakeAndroidKeyStore.clearGeneratedOn()

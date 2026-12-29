@@ -19,6 +19,7 @@ package com.airgate.data.repository
 import android.content.SharedPreferences
 import android.os.SystemClock
 import androidx.core.content.edit
+import com.airgate.data.crypto.ClockAnchor
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -78,6 +79,11 @@ import java.util.Base64
  * anchor below it latches tamper and is replaced by it. An anchor put back from
  * less than one step earlier is not seen.
  *
+ * While the file refuses writes, [persistNow] records the anchor outside it
+ * ([ProtectedPrefsStore.refusedClockAnchor]), so a running deadline keeps its
+ * time across a reboot then too. Each instance reads that record once and goes
+ * on from it or from the stored anchor, whichever gives the later reading.
+ *
  * The time sources are injectable so pure-JVM tests can simulate time passing
  * and a reboot by swapping in controllable providers.
  */
@@ -127,9 +133,9 @@ internal class MonotonicClock(
     /**
      * Persists the current reading as the anchor for a future boot. Called when
      * a deadline is recorded, so a reboot that resets the elapsed clock cannot
-     * move that deadline backward.
+     * move that deadline backward. Kept outside the file when the file refuses it.
      */
-    fun persistNow() = persist(DEADLINE_FLOOR_STEP_MS)
+    fun persistNow() = persist(DEADLINE_FLOOR_STEP_MS, keepRefused = true)
 
     /**
      * Persists the current reading. Called on every audit tick, so a reboot
@@ -138,11 +144,39 @@ internal class MonotonicClock(
      */
     fun checkpoint() = persist(FLOOR_STEP_MS)
 
-    private fun persist(floorStepMs: Long) {
+    private fun persist(floorStepMs: Long, keepRefused: Boolean = false) {
         synchronized(lock) {
             val (value, elapsed) = reading()
-            if (write(value, elapsed)) raiseFloor(value, floorStepMs)
+            if (!write(value, elapsed)) return
+            raiseFloor(value, floorStepMs)
+            if (keepRefused) recordIfRefused(value, elapsed)
         }
+    }
+
+    /**
+     * Records the anchor just written outside the file when the file refused it. On the
+     * write thread: the empty commit fails while the anchor is only in memory. Not before
+     * the earlier record was read: it may hold time the stored anchor does not.
+     */
+    private fun recordIfRefused(value: Long, elapsed: Long) {
+        val store = store ?: return
+        if (!refusedRead) return
+        val refused = ClockAnchor(value, elapsed, bootIdProvider())
+        SecurityStateRepository.writeAsync {
+            if (!prefs.edit().commit()) store.recordRefusedClockAnchor(refused)
+        }
+    }
+
+    // Read once per instance: later records are written from the readings of this process.
+    private var refusedRead = false
+
+    /** The anchor recorded outside the file, at the first reading that can read it; else null. */
+    private fun refusedAnchor(): ClockAnchor? {
+        val store = store ?: return null
+        if (refusedRead) return null
+        val read = store.refusedClockAnchor().getOrElse { return null }
+        refusedRead = true
+        return read
     }
 
     /** Writes the anchor; false when its MAC could not be computed and nothing was written. */
@@ -277,6 +311,8 @@ internal class MonotonicClock(
      *    persisted that way, so the time since boot is counted once and kept, and
      *  - an elapsed reading below the base can then only be a reset of the
      *    source, and re-bases to 0 too.
+     * An anchor recorded outside the file ([refusedAnchor]) is re-based the same way
+     * and adopted when its reading, not its anchor, is the later one.
      */
     private fun reading(): Pair<Long, Long> = synchronized(lock) {
         var effAnchor = anchor
@@ -297,12 +333,21 @@ internal class MonotonicClock(
             adopted = false
             write(floor, 0L)
         }
+        val refused = refusedAnchor()
         val elapsed = elapsedRealtimeProvider()
         if (adopted && effElapsed > 0L && isFromEarlierBoot(effElapsed, elapsed, persisted.bootId)) {
             write(effAnchor, 0L)
             effElapsed = 0L
         }
         if (elapsed < effElapsed) effElapsed = 0L
+        if (refused != null) {
+            val since = if (isFromEarlierBoot(refused.elapsed, elapsed, refused.bootId)) 0L else refused.elapsed
+            if (refused.reading - since > effAnchor - effElapsed) {
+                effAnchor = refused.reading
+                effElapsed = since
+                write(effAnchor, effElapsed)
+            }
+        }
         anchor = effAnchor
         anchorElapsed = effElapsed
         (effAnchor + (elapsed - effElapsed)) to elapsed

@@ -137,6 +137,18 @@ class KeystoreFailedLookupTest {
     }
 
     @Test
+    fun `the refused clock anchor`() {
+        val keystore = KeystoreManager()
+        val anchor = ClockAnchor(5_000_000, 60_000, "boot")
+        keystore.recordRefusedClockAnchor(anchor)
+
+        assertUnread { keystore.refusedClockAnchor() }
+        assertUnread { keystore.recordRefusedClockAnchor(ClockAnchor(6_000_000, 70_000, "boot")) }
+
+        assertEquals(anchor, keystore.refusedClockAnchor())
+    }
+
+    @Test
     fun `the PIN key`() {
         KeystoreManager()
         assertFalse(PinManager.pinKeyExists())

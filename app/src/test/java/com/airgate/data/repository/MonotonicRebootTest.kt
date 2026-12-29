@@ -18,7 +18,10 @@ package com.airgate.data.repository
 
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.domain.model.ViolationType
+import com.airgate.testutil.FailingCommits
+import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.drainProtectedWrites
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -146,6 +149,94 @@ class MonotonicRebootTest {
         repository.checkpointClock()
         elapsed += 1_000L
         assertEquals(598_000L, repository().getWipeRemainingMs())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    // --- An anchor the file refused ---
+
+    private val jvmCrypto = JvmPrefsCrypto()
+    private val crypto = FailingReadsCrypto(jvmCrypto)
+
+    private fun clock(file: FailingCommits) =
+        MonotonicClock(file, { boot }, ProtectedPrefsStore(file, crypto), { bootId }) { elapsed }
+
+    /** A file whose anchor is from 5 s on the clock, and that refused the one from 105 s. */
+    private fun refusedAt105Seconds(): FailingCommits {
+        val file = FailingCommits()
+        clock(file).persistNow()
+        drainProtectedWrites()
+        file.failCommits = true
+        elapsed = 105_000L
+        clock(file).persistNow()
+        drainProtectedWrites()
+        return file
+    }
+
+    private fun reboot(uptime: Long) {
+        boot += 1
+        bootId = bootId?.let { "boot-$boot" }
+        elapsed = uptime
+    }
+
+    @Test
+    fun `an anchor the file refused counts once in the same boot`() {
+        val file = refusedAt105Seconds().afterRestart()
+        elapsed = 106_000L
+        assertEquals(106_000L, clock(file).now())
+        assertEquals("another instance agrees", 106_000L, clock(file).now())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `an anchor the file refused counts after a reboot, whatever the uptime`() {
+        val file = refusedAt105Seconds()
+        reboot(uptime = 2_000L)
+        assertEquals(107_000L, clock(file.afterRestart()).now())
+        elapsed = 300_000L
+        assertEquals(405_000L, clock(file.afterRestart()).now())
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun `without a boot id a refused anchor never moves the clock ahead`() {
+        bootId = null
+        val file = refusedAt105Seconds()
+        reboot(uptime = 300_000L)
+        assertEquals("the reboot cannot be seen", 300_000L, clock(file.afterRestart()).now())
+    }
+
+    @Test
+    fun `a refused anchor that cannot be read yet is kept and counts at a later reading`() {
+        val file = refusedAt105Seconds().afterRestart()
+        reboot(uptime = 2_000L)
+        crypto.failMarkers = true
+        val clock = clock(file)
+        clock.persistNow()
+        drainProtectedWrites()
+        assertEquals("not replaced", 105_000L, jvmCrypto.refusedAnchor?.reading)
+
+        crypto.failMarkers = false
+        assertEquals(107_000L, clock.now())
+    }
+
+    @Test
+    fun `an anchor the file accepts is not recorded outside it`() {
+        val file = FailingCommits()
+        clock(file).persistNow()
+        drainProtectedWrites()
+        assertEquals(null, jvmCrypto.refusedAnchor)
+    }
+
+    @Test
+    fun `a later anchor the file accepted wins over a refused one`() {
+        val freed = refusedAt105Seconds()
+        freed.failCommits = false
+        elapsed = 200_000L
+        clock(freed).persistNow()
+        drainProtectedWrites()
+        assertEquals(105_000L, jvmCrypto.refusedAnchor?.reading)
+        reboot(uptime = 2_000L)
+        assertEquals(202_000L, clock(freed.afterRestart()).now())
         assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
