@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2027-01-02
+
+### Security
+
+- A stored value that fails its check is read again under the write lock: when a write through the app replaced it, the value stored now is checked instead, and the tamper response starts only while the same failed value is still stored or the value stored now fails its check too. A value removed by a write through the app reads as absent, not as tampered, and a value deleted outside the app still starts the response. A lost PIN is confirmed under the same lock before it starts a response, so a PIN saved meanwhile is used and starts no response. Storing the loss of a replaced key and rewriting the clock record under the new key happen in one step, and a clock record whose check fails does not start the response while that loss is not stored yet.
+
 ## [0.1.6] - 2027-01-02
 
 ### Security
@@ -156,7 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/heyaibi/airgate/releases/tag/v0.1.7
 [0.1.6]: https://github.com/heyaibi/airgate/releases/tag/v0.1.6
 [0.1.5]: https://github.com/heyaibi/airgate/releases/tag/v0.1.5
 [0.1.4]: https://github.com/heyaibi/airgate/releases/tag/v0.1.4
