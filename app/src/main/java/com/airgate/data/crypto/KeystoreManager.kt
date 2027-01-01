@@ -84,6 +84,7 @@ class KeystoreManager(
         private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
         private const val WIPE_DEADLINE_PREFIX = "AirgateWipeDeadline."
         private const val CLOCK_FLOOR_PREFIX = "AirgateClockFloor."
+        private const val CLOCK_ANCHOR_PREFIX = "AirgateClockAnchor."
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
@@ -235,6 +236,28 @@ class KeystoreManager(
     override fun clockFloor(): Long? = highest(clockFloorPrefix)
 
     override fun recordClockFloor(floor: Long) = raise(clockFloorPrefix, floor)
+
+    /** The clock anchor is carried in an alias name too: reading, elapsed realtime and boot id. */
+    private val clockAnchorPrefix =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) CLOCK_ANCHOR_PREFIX else "$CLOCK_ANCHOR_PREFIX$hmacKeyAlias."
+
+    override fun refusedClockAnchor(): ClockAnchor? = clockAnchorAliases().map { it.second }.maxByOrNull { it.reading }
+
+    override fun recordRefusedClockAnchor(anchor: ClockAnchor) {
+        val existing = clockAnchorAliases()
+        if (existing.any { it.second.reading >= anchor.reading }) return
+        generateMasterKey("$clockAnchorPrefix${anchor.reading}.${anchor.elapsed}.${anchor.bootId.orEmpty()}")
+        existing.forEach { runCatching { keyStore.deleteEntry(it.first) } }
+    }
+
+    private fun clockAnchorAliases(): List<Pair<String, ClockAnchor>> =
+        keyStore.listedAliases().filter { it.startsWith(clockAnchorPrefix) }.mapNotNull { alias ->
+            val parts = alias.removePrefix(clockAnchorPrefix).split('.', limit = 3)
+            // Numbers only: the default prefix also starts the other stores' names.
+            val reading = parts[0].toLongOrNull() ?: return@mapNotNull null
+            val elapsed = parts.getOrNull(1)?.toLongOrNull() ?: return@mapNotNull null
+            alias to ClockAnchor(reading, elapsed, parts.getOrNull(2)?.ifEmpty { null })
+        }
 
     private fun highest(prefix: String): Long? = numberedAliases(prefix).maxOfOrNull { it.second }
 

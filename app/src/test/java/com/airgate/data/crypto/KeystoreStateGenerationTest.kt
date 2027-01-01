@@ -57,4 +57,22 @@ class KeystoreStateGenerationTest {
         assertEquals(1, FakeAndroidKeyStore.Registry.keys.keys.count { it.startsWith("AirgateClockFloor.") })
         assertNull("the generation is a separate record", keystore.stateGeneration())
     }
+
+    @Test
+    fun `the refused clock anchor only moves up and keeps one alias`() {
+        val keystore = KeystoreManager()
+        val other = KeystoreManager(masterKeyAlias = "OtherMaster", hmacKeyAlias = "OtherHmac")
+        assertNull(keystore.refusedClockAnchor())
+
+        val latest = ClockAnchor(90_000, 3_000, "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0")
+        keystore.recordRefusedClockAnchor(ClockAnchor(60_000, 60_000, null))
+        assertEquals(ClockAnchor(60_000, 60_000, null), KeystoreManager().refusedClockAnchor())
+        keystore.recordRefusedClockAnchor(latest)
+        keystore.recordRefusedClockAnchor(ClockAnchor(30_000, 30_000, null))
+        assertEquals(1, FakeAndroidKeyStore.Registry.keys.keys.count { it.startsWith("AirgateClockAnchor.") })
+
+        other.recordRefusedClockAnchor(ClockAnchor(500_000, 1, null))
+        assertEquals("another store keeps its own", latest, KeystoreManager().refusedClockAnchor())
+        assertEquals(ClockAnchor(500_000, 1, null), other.refusedClockAnchor())
+    }
 }

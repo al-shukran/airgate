@@ -109,6 +109,8 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
 
     override fun clockFloor(): Long? = if (failMarkers || failClockFloor) fail() else working.clockFloor()
 
+    override fun refusedClockAnchor() = if (failMarkers) fail() else working.refusedClockAnchor()
+
     /** Every stored value and marker cannot be read. */
     fun failAll(failing: Boolean = true) {
         failMarkers = failing

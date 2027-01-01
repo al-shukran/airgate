@@ -32,7 +32,7 @@ package com.airgate.data.crypto
  * moved between keys therefore fails decryption (not just the MAC check).
  *
  * The values held outside the preferences file (the markers, the generation, the
- * deadline and the clock floor) are answered as missing only when none is
+ * deadline, the clock floor and the clock anchor) are answered as missing only when none is
  * recorded: a read that failed throws.
  */
 interface PrefsCrypto {
@@ -97,4 +97,16 @@ interface PrefsCrypto {
 
     /** Raises the value read by [clockFloor] to [floor]; a lower value is ignored. */
     fun recordClockFloor(floor: Long) {}
+
+    /**
+     * The latest clock anchor recorded by [recordRefusedClockAnchor], or null
+     * when none is. It lives outside the preferences file, which refused it.
+     */
+    fun refusedClockAnchor(): ClockAnchor? = null
+
+    /** Records [anchor] for [refusedClockAnchor]; one with a lower reading is ignored. A failure keeps the earlier record. */
+    fun recordRefusedClockAnchor(anchor: ClockAnchor) {}
 }
+
+/** A monotonic clock [reading], with the elapsed realtime and the boot id (null when it cannot be read) of that moment. */
+data class ClockAnchor(val reading: Long, val elapsed: Long, val bootId: String?)

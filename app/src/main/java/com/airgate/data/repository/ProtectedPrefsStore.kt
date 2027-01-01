@@ -17,6 +17,7 @@
 package com.airgate.data.repository
 
 import android.content.SharedPreferences
+import com.airgate.data.crypto.ClockAnchor
 import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.crypto.PrefsCrypto
@@ -968,6 +969,14 @@ internal class ProtectedPrefsStore(
     /** Raises that floor; returns false when that failed. */
     fun recordClockFloor(floor: Long): Boolean =
         runCatching { keystore?.recordClockFloor(floor) != null }.getOrDefault(false)
+
+    /** The clock anchor the file refused ([PrefsCrypto.refusedClockAnchor]), null when none; a failure when it could not be read. */
+    fun refusedClockAnchor(): Result<ClockAnchor?> =
+        runCatching { checkNotNull(keystore) { "no crypto available" }.refusedClockAnchor() }
+
+    /** Records that anchor; returns false when that failed. */
+    fun recordRefusedClockAnchor(anchor: ClockAnchor): Boolean =
+        runCatching { keystore?.recordRefusedClockAnchor(anchor) != null }.getOrDefault(false)
 
     /**
      * Keyed MAC of [data] under the store's keystore MAC key, or null when no

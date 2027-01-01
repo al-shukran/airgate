@@ -65,6 +65,8 @@ class RefusedProtectedWritesTest {
     private var elapsed = 5_000L
     private var alarmDue: Long? = null
     private var exactAlarms = true
+    private var bootCount = 1
+    private var bootId: String? = null
     private val seconds get() = (elapsed - start) / 1000
 
     private val binder = object : DhizukuBinderWrapper {
@@ -111,7 +113,10 @@ class RefusedProtectedWritesTest {
     }
 
     private fun open(from: SharedPreferences = prefs) =
-        SecurityStateRepository(from, crypto, pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed })
+        SecurityStateRepository(
+            from, crypto, bootCountProvider = { bootCount }, bootIdProvider = { bootId },
+            pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed }
+        )
 
     private fun restarted() = open(prefs.afterRestart())
 
@@ -161,6 +166,8 @@ class RefusedProtectedWritesTest {
             alarmDue = null
             start -= elapsed - 3_000L
             elapsed = 3_000L
+            bootCount++
+            bootId = bootId?.let { "boot-$bootCount" }
         }
         return open().also { engine(it).reconcilePendingWipe(); drainProtectedWrites() }
     }
@@ -553,6 +560,43 @@ class RefusedProtectedWritesTest {
         assertRunsOnToItsWipe(restart(reboot = false))
         assertEquals("at the first deadline", listOf(70L), wipes)
     }
+
+    /**
+     * A countdown on a full disk through [reboots] reboots, each 9 s after the last audit check
+     * and after one more start of the app: each may delay the wipe by 10 s, none brings it forward.
+     */
+    private fun endsInTimeAcrossReboots(reboots: Int) {
+        var watchdog = countdownOnAFullDisk()
+        repeat(reboots) {
+            watchdog = restart(reboot = false)
+            run(10, watchdog)
+            elapsed += 9_000L
+            watchdog = restart()
+            assertEquals(SecurityState.COUNTDOWN_WIPE, watchdog.getSecurityState())
+        }
+        run(120, watchdog)
+
+        assertEquals("one wipe", 1, wipes.size)
+        // [seconds] leaves out the 3 s each boot took before the app started; the clock counts them.
+        val at = wipes.single() + 3 * reboots
+        assertTrue("wiped at $at s", at in 70L..70L + 10 * reboots + 10)
+        assertFalse("no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_endsInTime_afterOneReboot() {
+        bootId = "boot-1"
+        endsInTimeAcrossReboots(1)
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_endsInTime_afterSeveralReboots() {
+        bootId = "boot-1"
+        endsInTimeAcrossReboots(3)
+    }
+
+    @Test
+    fun aCountdownThatCouldNotBeStored_endsInTime_withoutABootId() = endsInTimeAcrossReboots(3)
 
     @Test
     fun aCountdownThatCouldNotBeStored_runsOn_whenTheStateWasOpenedBefore() {

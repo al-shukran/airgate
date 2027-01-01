@@ -97,4 +97,14 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
     override fun recordClockFloor(floor: Long) {
         if ((recordedClockFloor ?: Long.MIN_VALUE) < floor) recordedClockFloor = floor
     }
+
+    /** The clock anchor the file refused; it lives in this object, not in the preferences. */
+    @Volatile
+    var refusedAnchor: ClockAnchor? = null
+
+    override fun refusedClockAnchor(): ClockAnchor? = refusedAnchor
+
+    override fun recordRefusedClockAnchor(anchor: ClockAnchor) {
+        if ((refusedAnchor?.reading ?: Long.MIN_VALUE) < anchor.reading) refusedAnchor = anchor
+    }
 }
