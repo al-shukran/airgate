@@ -349,6 +349,34 @@ class ReplacedKeyResponseTest {
     private var before = emptyMap<String, String>()
 
     @Test
+    fun `a change between a refused loss write and its retry starts its own response`() {
+        val changes = mapOf<String, (String) -> String?>(
+            "edited" to { "enc:" + it.removePrefix("enc:").reversed() },
+            "deleted" to { null },
+            "the value from before the loss" to { before.getValue(it) }
+        )
+        for (key in listOf("streak", "security_state", "config_wipe_threshold", "protected_vt_count_${TYPE.name}")) for ((name, change) in changes) {
+            val disk = FailingCommits()
+            armed(60, disk)
+            before = mapOf(key to prefs.getString(key, null)!!)
+            lose(MAC_KEY)
+            auditChecks(2)
+            disk.failCommits = true
+            auditChecks()
+            assertResponses(1, "$key $name: refused write")
+            disk.failCommits = false
+            disarmWithANewPin()
+            val value = if (name.startsWith("the value")) change(key) else change(prefs.getString(key, null)!!)
+            prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.commit()
+            auditChecks()
+            assertResponses(2, "$key $name: retry")
+            readEverything()
+            auditChecks()
+            assertResponses(2, "$key $name: after the retry")
+        }
+    }
+
+    @Test
     fun `a second replaced key starts its own response`() {
         armed(60)
         lose(MAC_KEY)

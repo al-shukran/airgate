@@ -16,6 +16,7 @@
 
 package com.airgate.data.repository
 
+import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.KeystoreManager
@@ -31,6 +32,11 @@ import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.crypto.FakeAndroidKeyStore.SpareKeyStep
 import com.airgate.ui.components.PinGateDecision
 import com.airgate.ui.components.resolvePinGate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -56,7 +62,7 @@ class KeystoreKeyReplacementTest {
     @get:Rule
     val keyStoreRule = AndroidKeyStoreRule()
 
-    private var prefs = InMemorySharedPreferences()
+    private var prefs: SharedPreferences = InMemorySharedPreferences()
     private val keys get() = FakeAndroidKeyStore.Registry.keys
 
     @Before
@@ -233,6 +239,175 @@ class KeystoreKeyReplacementTest {
             check!!.join()
             assertNotSame(key, keys[MAC_KEY])
             assertNothingLatchesTamper()
+        }
+    }
+
+    @Test
+    fun `a repository opens and a write lands while a key is being replaced`() {
+        val watchdog = SecurityStateRepository(prefs)
+        watchdog.saveConfig(CONFIG)
+        val app = SecurityStateRepository(prefs)
+        assertEquals(CONFIG, app.readConfig())
+        failTwice(watchdog)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val hooked = AtomicBoolean(false)
+        FakeAndroidKeyStore.Registry.onGenerate = { alias ->
+            if (alias == MAC_KEY && hooked.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val replaced = AtomicBoolean(false)
+        val replacement = thread {
+            ProtectedPrefsStore.markOperationalFailure()
+            replaced.set(watchdog.consumeKeystoreOutage())
+        }
+        var opener: Thread? = null
+        var writer: Thread? = null
+        try {
+            assertTrue("the replacement starts", entered.await(5, TimeUnit.SECONDS))
+            opener = thread { SecurityStateRepository(prefs) }
+            opener.join(1_000)
+            assertFalse("opening a repository waits for the key replacement", opener.isAlive)
+            val saved = CONFIG.copy(notificationTailMinutes = CONFIG.notificationTailMinutes + 5)
+            val wrote = AtomicBoolean(false)
+            writer = thread { wrote.set(app.saveConfig(saved) == saved) }
+            writer.join(1_000)
+            assertFalse("a protected write waits for the key replacement", writer.isAlive)
+            release.countDown()
+            replacement.join(10_000)
+            opener.join(10_000)
+            writer.join(10_000)
+            assertFalse("the replacement finishes", replacement.isAlive)
+            assertTrue("the response starts", replaced.get())
+            assertTrue("the write lands", wrote.get())
+            assertEquals(saved, SecurityStateRepository(prefs).readConfig())
+            assertFalse("a value lost with the key latched tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        } finally {
+            release.countDown()
+            replacement.join(10_000)
+            opener?.join(10_000)
+            writer?.join(10_000)
+            FakeAndroidKeyStore.Registry.onGenerate = {}
+        }
+    }
+
+    @Test
+    fun `a repository opens and a write lands while the lost values are rewritten`() {
+        val memory = InMemorySharedPreferences()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val hooked = AtomicBoolean(false)
+        val calls = AtomicInteger(0)
+        val storage = object : SharedPreferences by memory {
+            override fun getAll(): MutableMap<String, *> {
+                val all = memory.all
+                if (KeystoreManager.keyReplaced.get() && calls.incrementAndGet() == 2 && hooked.compareAndSet(false, true)) {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+                return all
+            }
+        }
+        val watchdog = SecurityStateRepository(storage)
+        watchdog.saveConfig(CONFIG)
+        val app = SecurityStateRepository(storage)
+        assertEquals(CONFIG, app.readConfig())
+        failTwice(watchdog)
+        val replaced = AtomicBoolean(false)
+        val replacement = thread {
+            ProtectedPrefsStore.markOperationalFailure()
+            replaced.set(watchdog.consumeKeystoreOutage())
+        }
+        var opener: Thread? = null
+        var writer: Thread? = null
+        try {
+            assertTrue("the rewrite starts", entered.await(5, TimeUnit.SECONDS))
+            opener = thread { SecurityStateRepository(storage) }
+            opener.join(1_000)
+            assertFalse("opening a repository waits for the rewrite", opener.isAlive)
+            val wrote = AtomicBoolean(false)
+            writer = thread {
+                app.setStreak(7)
+                wrote.set(true)
+            }
+            writer.join(1_000)
+            assertFalse("a protected write waits for the rewrite", writer.isAlive)
+            release.countDown()
+            replacement.join(10_000)
+            opener.join(10_000)
+            writer.join(10_000)
+            assertFalse("the replacement finishes", replacement.isAlive)
+            assertTrue("the response starts", replaced.get())
+            assertTrue("the write lands", wrote.get())
+            val reader = SecurityStateRepository(storage)
+            assertEquals(CONFIG, reader.readConfig())
+            assertEquals(7, reader.getStreak())
+            assertFalse("a value lost with the key latched tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        } finally {
+            release.countDown()
+            replacement.join(10_000)
+            opener?.join(10_000)
+            writer?.join(10_000)
+        }
+    }
+
+    @Test
+    fun `a key replacement races with a save, an open and a clock read without deadlock`() {
+        val storage = InMemorySharedPreferences()
+        prefs = storage
+        val watchdog = SecurityStateRepository(storage)
+        watchdog.saveConfig(CONFIG)
+        val app = SecurityStateRepository(storage)
+        assertEquals(CONFIG, app.readConfig())
+        failTwice(watchdog)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val hooked = AtomicBoolean(false)
+        FakeAndroidKeyStore.Registry.onGenerate = { alias ->
+            if (alias == MAC_KEY && hooked.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val replaced = AtomicBoolean(false)
+        val replacement = thread {
+            ProtectedPrefsStore.markOperationalFailure()
+            replaced.set(watchdog.consumeKeystoreOutage())
+        }
+        val saved = CONFIG.copy(notificationTailMinutes = CONFIG.notificationTailMinutes + 5)
+        val wrote = AtomicBoolean(false)
+        var saver: Thread? = null
+        var opener: Thread? = null
+        var reader: Thread? = null
+        var clockReader: Thread? = null
+        try {
+            assertTrue("the replacement starts", entered.await(5, TimeUnit.SECONDS))
+            saver = thread {
+                wrote.set(app.saveConfig(saved) == saved)
+                app.setStreak(9)
+            }
+            opener = thread { SecurityStateRepository(storage) }
+            reader = thread { app.consumeStateTamperFlag() }
+            clockReader = thread { app.getMonotonicNow() }
+            Thread.sleep(50)
+            release.countDown()
+            for (running in listOf(replacement, saver, opener, reader, clockReader)) running.join(10_000)
+            assertFalse("the replacement finishes", replacement.isAlive)
+            assertFalse("the save finishes", saver.isAlive)
+            assertFalse("the open finishes", opener.isAlive)
+            assertFalse("the tamper check finishes", reader.isAlive)
+            assertFalse("the clock read finishes", clockReader.isAlive)
+            assertTrue("the response starts", replaced.get())
+            assertTrue("the save lands", wrote.get())
+            val stored = SecurityStateRepository(storage)
+            assertEquals(saved, stored.readConfig())
+            assertEquals(9, stored.getStreak())
+        } finally {
+            release.countDown()
+            for (running in listOfNotNull(replacement, saver, opener, reader, clockReader)) running.join(10_000)
+            FakeAndroidKeyStore.Registry.onGenerate = {}
         }
     }
 

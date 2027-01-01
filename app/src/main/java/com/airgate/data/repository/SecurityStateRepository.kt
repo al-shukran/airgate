@@ -236,12 +236,13 @@ class SecurityStateRepository(
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
             // Storing the loss and the clock rewrite that follows are one step for
             // a clock reading: it sees the anchor before or after them, never between.
-            val stored = clock.underLock {
-                store.storeLostValues(::knownValues, mark).also { if (it) rewriteClockAnchor() }
+            val written = clock.underLock {
+                store.storeLostValues(::knownValues, mark).also { if (it.stored) rewriteClockAnchor() }
             }
-            if (stored) {
+            if (written.stored) {
                 keyLossStored()
-                ProtectedPrefsStore.consumeProcessTamperFlag()
+                // A change made since a refused write latched tamper of its own: keep it.
+                if (!written.changed) ProtectedPrefsStore.consumeProcessTamperFlag()
             }
         }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
@@ -258,22 +259,23 @@ class SecurityStateRepository(
     fun consumeKeystoreOutage(): Boolean {
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
         // In one step for [consumeStateTamperFlag]: a loss it stores in between would be kept as answered.
-        val lossStored = synchronized(pinWriteLock) {
+        val written = synchronized(pinWriteLock) {
             // The replacement, the loss store and the clock rewrite that follows
             // are one step for a clock reading: it sees the anchor before or after
             // them, never between.
-            val stored = clock.underLock {
-                store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also {
-                    if (it) rewriteClockAnchor()
+            val result = clock.underLock {
+                store.replaceLostKeysAndStore(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also {
+                    if (it.stored) rewriteClockAnchor()
                 }
             }
-            if (stored) keyLossStored()
+            if (result.stored) keyLossStored()
             else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
-            stored
+            result
         }
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
-        // What another thread read before the loss was stored is part of it.
-        if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()
+        // What another thread read before the loss was stored is part of it; a change made
+        // since a refused write keeps its own tamper latch.
+        if (written.stored && !written.changed) ProtectedPrefsStore.consumeProcessTamperFlag()
         return true
     }
 
