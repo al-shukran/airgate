@@ -5,7 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.6] - 2027-01-02
+
+### Security
+
+- A wipe countdown that only the deadline outside the settings file still holds is taken up from that deadline in the mode recorded for it, and in the mode of the Dry-Run setting in force only when no mode was recorded, so an earlier countdown's mode no longer decides a later one. Ending a countdown removes its stored mode, and a refused disarm restores it. While a lasting Keystore failure is being decided, a deadline outside the settings file that has its own recorded mode is taken up with that mode when the stored deadline cannot be read, before a new decision. The wipe alarm takes up such a countdown before it checks the state: at or after the deadline the wipe runs in the recorded mode, before it the alarm is set again for the time left, and while the deadline cannot be read the alarm is set again.
+- An answered PIN loss, or an answered new PIN, stays answered across one Keystore failure and a disarm that follows before the next audit check, so one loss no longer starts a second tamper response. An answer whose write failed or was refused stays in force for the same PIN record and is written again, also when the PIN is given up for a new one, and a mark retried at a later check never overwrites a PIN saved meanwhile; an answer for an earlier state of the PIN does not answer a later loss. A mark that cannot be read is not taken as missing and is never overwritten: after a lost PIN no new PIN is saved while its answered mark cannot be read, and a refused give-up keeps the stored PIN and its answer. A momentary key error right after the PIN key returns no longer reads as a lost PIN, and a lost PIN whose record could not be checked while its key is gone counts as answered when the response is decided.
+
+### Fixed
+
+- The alarm's siren and vibration now start from the watchdog service as soon as an alarm is raised, so a breach, a wipe countdown and a refused wipe sound and vibrate even when the alarm screen does not come up. The alarm screen shares the same siren instead of starting its own, and the siren stops when the alarm is disarmed or acknowledged, when the alarm screen is closed, and when a wipe starts.
 
 ## [0.1.5] - 2026-12-29
 
@@ -147,7 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/heyaibi/airgate/releases/tag/v0.1.6
 [0.1.5]: https://github.com/heyaibi/airgate/releases/tag/v0.1.5
 [0.1.4]: https://github.com/heyaibi/airgate/releases/tag/v0.1.4
 [0.1.3]: https://github.com/heyaibi/airgate/releases/tag/v0.1.3
