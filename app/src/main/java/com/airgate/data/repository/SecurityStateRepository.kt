@@ -624,7 +624,7 @@ class SecurityStateRepository(
      * True when the countdown of the current deadline is recorded only outside the file, null when that
      * cannot be read now. Unlike [readUnresumedDeadline] it does not need the state.
      */
-    fun isCountdownOnlyOutside(): Boolean? = readNow { enforcementStateStore.deadlineOnlyOutside() > 0L }
+    fun isCountdownOnlyOutside(): Boolean? = readNow { enforcementStateStore.isDeadlineOnlyOutside() }
 
     /**
      * Removes the deadline's record outside the file, before the file is changed: for a
@@ -685,7 +685,9 @@ class SecurityStateRepository(
             var live: Boolean? = null
             readNow { live = getCountdownLive() } ?: return
             val config = readConfig() ?: return
-            countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), live, config.includeFRPData)
+            // A mode the file lost (deleted or replaced) is still the one recorded outside it.
+            val mode = live ?: countdown.recordedLive(deadline)
+            countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), mode, config.includeFRPData)
         }
     }
 

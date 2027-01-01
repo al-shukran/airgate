@@ -105,6 +105,16 @@ class LockedBootCountdown internal constructor(
     }
 
     /**
+     * The mode recorded for the countdown [wipeDeadline], or null when the record
+     * belongs to another countdown or holds no mode.
+     */
+    fun recordedLive(wipeDeadline: Long): Boolean? = synchronized(lock) {
+        val recorded = runCatching { prefs.getLong(KEY_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
+        if (recorded != wipeDeadline) return@synchronized null
+        runCatching { if (prefs.contains(KEY_LIVE)) prefs.getBoolean(KEY_LIVE, false) else null }.getOrNull()
+    }
+
+    /**
      * The time left of the countdown [wipeDeadline], or null when the record is
      * missing or belongs to another countdown, so a record left from an earlier
      * countdown never shortens a new one.

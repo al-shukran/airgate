@@ -524,6 +524,32 @@ class WipeModeTest {
     }
 
     @Test
+    fun aPausedCountdownWhoseStoredModeWasLost_keepsItsRecordedMode() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            save(dryRun, graceSeconds = 60, enabled = false)
+            engine().executeWipeState()
+            val deadline = repository.getWipeDeadline()
+            assertEquals(name, SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+            assertEquals("$name: the recorded mode", !dryRun, countdown.pending()?.live)
+
+            prefs = prefs.afterRestart()
+            prefs.edit().remove("countdown_live").commit()
+            repository = open()
+            engine().reconcilePendingWipe()
+
+            assertEquals("$name: the countdown is not dropped", SecurityState.COUNTDOWN_WIPE, repository.getSecurityState())
+            assertEquals("$name: the same deadline", deadline, repository.getWipeDeadline())
+            assertEquals("$name: the recorded mode", !dryRun, countdown.pending()?.live)
+            assertEquals("$name: no wipe yet", 0, wipes)
+
+            passDeadline()
+            assertWiped("$name", live = !dryRun)
+        }
+    }
+
+    @Test
     fun anEarlyAlarmOfACountdownNotTakenUp_waitsForItsDeadline() {
         overdueNotTakenUp(dryRun = false, earlier = false, passedMs = 40_000L)
         val deadline = repository.getWipeDeadline()

@@ -314,6 +314,33 @@ class LockedBootSyncTest {
     }
 
     @Test
+    fun aDisarmCutShortBeforeTheKeystoreRecordIsRemoved_leavesNoCountdown() {
+        engine().executeWipeState()
+        val deadline = repository.getWipeDeadline()
+        val dying = DiesAfterStateWrite(prefs)
+        repository = SecurityStateRepository(
+            dying, crypto,
+            bootCountProvider = { boot },
+            bootIdProvider = { "boot-$boot" },
+            elapsedRealtimeProvider = { elapsed },
+            lockedBootCountdown = countdown
+        )
+        dying.armed = true
+
+        runCatching { engine().cancelPendingWipe() }
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository(withRecord = false).getSecurityState())
+        assertEquals("the record outside still holds the deadline", deadline, crypto.wipeDeadline())
+        elapsed += 300_000L
+        repository = repository()
+        engine().reconcilePendingWipe()
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertEquals(0L, repository.getWipeDeadline())
+        assertEquals("no wipe", 0, wipes)
+    }
+
+    @Test
     fun aStaleRecord_isDroppedAtTheNextWatchdogStart() {
         countdown.record(wipeDeadline = 1L, remainingMs = 0L, live = true, includeFrp = false)
 

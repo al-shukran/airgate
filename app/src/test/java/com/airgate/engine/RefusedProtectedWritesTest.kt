@@ -429,9 +429,12 @@ class RefusedProtectedWritesTest {
     @Test
     fun aDeadlineLeftWithoutACountdown_isDroppedAtTheNextStart() {
         val watchdog = provision()
+        crypto.failWipeDeadlineWrite = true
         watchdog.setWipeDeadline(elapsed + 60_000L)
-        engine(open()).reconcilePendingWipe()
-        assertEquals(0L, open().getWipeDeadline())
+        crypto.failWipeDeadlineWrite = false
+        val restarted = restart(reboot = false)
+        assertEquals(0L, restarted.getWipeDeadline())
+        assertEquals(SecurityState.ARMED_COMPLIANT, restarted.getSecurityState())
     }
 
     private fun outageDuringACountdown(outageSeconds: Int) {
@@ -899,13 +902,43 @@ class RefusedProtectedWritesTest {
     fun anOlderCopyDuringACountdown_keepsTheDeadline_whenItCannotBeReadAtTheStart() =
         anOlderCopyKeepsTheDeadline(readableAtStart = false)
 
+    // --- A countdown whose stored state was changed ---
+
+    private fun aCountdownWhoseStateIsChangedStillRuns(change: (older: FailingCommits) -> Unit) {
+        val watchdog = provision()
+        val older = prefs.afterRestart()
+        engine(watchdog).processSelfDefenseBreach("start a countdown")
+        val deadline = start + 60_000L
+        assertEquals(SecurityState.COUNTDOWN_WIPE, watchdog.getSecurityState())
+        assertEquals(deadline, watchdog.getWipeDeadline())
+        change(older)
+        val restarted = restart(reboot = false)
+        assertTrue("the change latches tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        assertEquals("the countdown is taken up", SecurityState.COUNTDOWN_WIPE, restarted.getSecurityState())
+        assertEquals("the same deadline", deadline, restarted.getWipeDeadline())
+        run(120, restarted)
+        assertEquals("one wipe at the first deadline", listOf(60L), wipes)
+    }
+
+    @Test
+    fun aCountdownWhoseStoredStateWasDeleted_runsOnToItsWipe() =
+        aCountdownWhoseStateIsChangedStillRuns {
+            prefs.edit().remove("security_state").commit()
+        }
+
+    @Test
+    fun aCountdownWhoseStoredStateWasPutBackFromAnOlderCopy_runsOnToItsWipe() =
+        aCountdownWhoseStateIsChangedStillRuns { older ->
+            prefs.edit().putString("security_state", older.getString("security_state", null)).commit()
+        }
+
     // --- A deadline that must not be taken up ---
 
     @Test
     fun aDeadlineLeftWithoutACountdown_isNotTakenUp_whenItsRecordCannotBeRemoved() {
         val watchdog = provision()
-        watchdog.setWipeDeadline(elapsed + 60_000L)
         crypto.failWipeDeadlineWrite = true
+        watchdog.setWipeDeadline(elapsed + 60_000L)
         restart(reboot = false)
         val again = restart(reboot = false)
         crypto.failWipeDeadlineWrite = false
