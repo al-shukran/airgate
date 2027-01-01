@@ -110,6 +110,9 @@ internal class ProtectedPrefsStore(
          */
         private val lastManifest = java.util.WeakHashMap<SharedPreferences, CachedManifest>()
 
+        /** Preferences files whose state marker this process has seen set. */
+        private val anchoredFiles = java.util.WeakHashMap<SharedPreferences, Boolean>()
+
         /**
          * True when any previously integrity-protected value failed to verify/decrypt
          * across any store instance in the process. Consumed by the periodic audit;
@@ -500,7 +503,15 @@ internal class ProtectedPrefsStore(
      * damaged" and does not keep a fail-closed value it read during an outage.
      */
     fun readProtectedValue(key: String): String? {
-        val stored = readStoredString(key) ?: storedIfRecorded(key) ?: return null
+        // Whether the manifest already listed the key before this read: a value
+        // found absent then and there again under the write lock was deleted and
+        // written again meanwhile, not written for the first time.
+        val listedBefore = try {
+            readManifestOrThrow()?.contains(key)
+        } catch (e: CryptoUnavailableException) {
+            null
+        }
+        val stored = readStoredString(key) ?: storedIfRecorded(key, listedBefore) ?: return null
         return unprotectOrThrow(key, stored)
     }
 
@@ -508,16 +519,25 @@ internal class ProtectedPrefsStore(
      * For a [key] just read as absent: null when the manifest does not list it,
      * and when it was deleted (tamper is latched). A write can store the value
      * between the two reads, so a listed key is looked up again under
-     * [manifestLock], which every write holds: only one still listed and still
-     * absent was deleted. An unreadable manifest already latched tamper, or
-     * throws when the Keystore failed.
+     * [manifestLock], which every write holds: a key not listed before this read
+     * that is there now was written meanwhile; one listed before and absent then
+     * was deleted, even if written again since. An unreadable manifest already
+     * latched tamper, or throws when the Keystore failed.
      */
-    private fun storedIfRecorded(key: String): String? {
+    private fun storedIfRecorded(key: String, listedBefore: Boolean?): String? {
         if (readManifestOrThrow()?.contains(key) != true) return null
         return synchronized(manifestLock) {
-            readStoredString(key) ?: run {
-                if (readManifestOrThrow()?.contains(key) == true) markTampered()
-                null
+            val current = readStoredString(key)
+            when {
+                current == null -> {
+                    if (readManifestOrThrow()?.contains(key) == true) markTampered()
+                    null
+                }
+                listedBefore == true -> {
+                    markTampered()
+                    current
+                }
+                else -> current
             }
         }
     }
@@ -705,9 +725,19 @@ internal class ProtectedPrefsStore(
             } catch (e: IllegalStateException) {
                 return
             }
+            val before = (present + listOf(KEY_MANIFEST, KEY_GENERATION)).associateWith { readStoredString(it) }
             if (editor.commit()) {
                 recordGeneration(generation)
                 manifestWrite?.let { (blob, keys) -> noteStoredManifest(blob, keys) }
+            } else {
+                // A failed commit still changes the values in memory: put the earlier
+                // ones back, so a marker that stays on disk is still seen by this process.
+                markOperationalFailure()
+                prefs.edit().also { undo ->
+                    before.forEach { (key, stored) ->
+                        if (stored == null) undo.remove(key) else undo.putString(key, stored)
+                    }
+                }.commit()
             }
         }
     }
@@ -767,20 +797,29 @@ internal class ProtectedPrefsStore(
      * reads as lost, not as tampered.
      */
     private fun readManifestOrThrow(toWrite: Boolean = false): Set<String>? {
+        val anchorKnown = synchronized(anchoredFiles) { anchoredFiles[prefs] == true }
         var raw = readStoredString(KEY_MANIFEST)
         if (raw == null) {
             val anchored = readNow { isAnchored() }
                 ?: throw CryptoUnavailableException("the state marker could not be read", null)
-            if (!anchored) return emptySet()
-            // The first write stores the manifest before it sets the marker, so a
-            // manifest written since the read above is found now.
-            raw = readStoredString(KEY_MANIFEST) ?: synchronized(manifestLock) {
-                // A write can store the manifest between the reads above and the
-                // latch: only a manifest still absent under the write lock is deleted.
-                readStoredString(KEY_MANIFEST) ?: run {
-                    markTampered()
-                    return null
+            if (!anchored) {
+                // A read that overlaps the very first write reads the manifest again
+                // once that write is done, instead of returning the empty default.
+                raw = synchronized(manifestLock) { readStoredString(KEY_MANIFEST) } ?: return emptySet()
+            } else {
+                // The first write stores the manifest before it sets the marker, so a
+                // manifest written since the read above is found now.
+                raw = readStoredString(KEY_MANIFEST) ?: synchronized(manifestLock) {
+                    // A write can store the manifest between the reads above and the
+                    // latch: only a manifest still absent under the write lock is deleted.
+                    readStoredString(KEY_MANIFEST) ?: run {
+                        markTampered()
+                        return null
+                    }
                 }
+                // The manifest was absent at the first read though the marker was
+                // already known set before it: it was deleted and written again.
+                if (anchorKnown) markTampered()
             }
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
@@ -906,6 +945,13 @@ internal class ProtectedPrefsStore(
             val present = presentProtectedKeys()
             // A marker that cannot be read now may exist: the manifest is not rebuilt.
             if (present.isEmpty() || readNow { isAnchored() } != false) return
+            // A file the store already wrote (its generation is in the file or outside
+            // it) lost its manifest after the first write: that is deletion, not an
+            // install from before the manifest.
+            if (readStoredString(KEY_GENERATION) != null || outsideGenerationAtOpen > 0L) {
+                markTampered()
+                return
+            }
             val blob = try {
                 protectString(KEY_MANIFEST, encodeManifest(present))
             } catch (e: IllegalStateException) {
@@ -1097,12 +1143,18 @@ internal class ProtectedPrefsStore(
     private fun isAnchored(): Boolean {
         if (anchorSeen) return true
         val anchored = markerOrFalse { it.isStateAnchored() }
-        if (anchored) anchorSeen = true
+        if (anchored) {
+            anchorSeen = true
+            synchronized(anchoredFiles) { anchoredFiles[prefs] = true }
+        }
         return anchored
     }
 
     private fun anchor() {
-        if (runCatching { keystore?.anchorState() }.isSuccess && isAnchored()) anchorSeen = true
+        if (runCatching { keystore?.anchorState() }.isSuccess && isAnchored()) {
+            anchorSeen = true
+            synchronized(anchoredFiles) { anchoredFiles[prefs] = true }
+        }
     }
 
     private fun readStoredString(key: String): String? {

@@ -83,6 +83,9 @@ class PostureAudit(
         retryRejectedWipe()
 
         if (!config.isEnabled) {
+            // A pause whose disarm could not read the settings tries again here,
+            // on the audit alarm that is still scheduled for it.
+            runCatching { WatchdogDisarm.retryIfPending(context) }
             return false
         }
 

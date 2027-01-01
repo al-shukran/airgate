@@ -168,9 +168,11 @@ class ThreatEngine(
                         if (!decided && origin == BreachOrigin.ORDINARY) repository.waitingBreach = event.violationType
                         return decided
                     }
-                    // The point that reaches the limit was not stored: the next audit check counts it again.
+                    // The point that reaches the limit was not stored, or the streak could
+                    // not be read: the next audit check counts it again. A failed read is
+                    // kept waiting too, never taken as below the limit.
                     if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
-                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } == true
+                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } != false
                     ) {
                         repository.waitingBreach = event.violationType
                     }

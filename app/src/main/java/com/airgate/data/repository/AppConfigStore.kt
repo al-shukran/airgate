@@ -39,6 +39,9 @@ import com.airgate.domain.model.ResponseTier
  * instead, so the next [getConfig] rebuilds from the actual on-disk state and
  * never serves a value that never landed.
  */
+/** Outcome of [AppConfigStore.saveConfig]: committed and read back, committed but not verified, or not committed. */
+internal enum class ConfigSave { STORED, STORED_UNVERIFIED, REFUSED }
+
 internal class AppConfigStore(
     private val prefs: SharedPreferences,
     private val store: ProtectedPrefsStore
@@ -238,8 +241,13 @@ internal class AppConfigStore(
     fun knownValues(): Map<String, String> =
         synchronized(lastConfig) { lastConfig[prefs] }?.takeIf { it.raw == rawConfig() }?.let { entriesOf(it.config).toMap() }.orEmpty()
 
-    /** Stores [config]; true when it was stored and reads back. */
-    fun saveConfig(config: AppConfig): Boolean = synchronized(markerLock) {
+    /**
+     * Stores [config]: [ConfigSave.STORED] when it was stored and reads back,
+     * [ConfigSave.STORED_UNVERIFIED] when the write committed but the read-back
+     * check failed (a Keystore failure, not a refused write), [ConfigSave.REFUSED]
+     * when it was not stored.
+     */
+    fun saveConfig(config: AppConfig): ConfigSave = synchronized(markerLock) {
         // The marker is cleared before a non-live config is written, and a
         // non-live config is not written while the marker cannot be cleared:
         // the marker never claims a live config the owner replaced. It is set
@@ -247,7 +255,7 @@ internal class AppConfigStore(
         val live = config.isEnabled && !config.dryRunMode
         if (!live && !store.recordLiveArmed(false)) {
             configCache = null
-            return false
+            return ConfigSave.REFUSED
         }
         val committed = store.protectedPutAll(entriesOf(config))
         // Purge the removed setting's legacy persisted value (a no-op on fresh
@@ -262,9 +270,9 @@ internal class AppConfigStore(
         if (committed && buildConfig() == config) {
             if (live) store.recordLiveArmed(true)
             cache(config, rawConfig())
-            return true
+            return ConfigSave.STORED
         }
         configCache = null
-        return false
+        return if (committed) ConfigSave.STORED_UNVERIFIED else ConfigSave.REFUSED
     }
 }

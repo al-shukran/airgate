@@ -249,7 +249,16 @@ fun DashboardScreen(
                 onVerifiedConfigChange = { updated ->
                     if (!configRead) return@MasterActivationCard reportConfigUnread()
                     val saved = SecurityStateRepository.writeAsync { repository.saveConfig(updated, armedPinVerified = true) }
-                    coroutineScope.launch { currentConfig = saved.await() }
+                    coroutineScope.launch {
+                        val effective = saved.await()
+                        currentConfig = effective
+                        if (!updated.isEnabled && effective.isEnabled) {
+                            snackbarHostState.showSnackbar(
+                                message = "The pause could not be saved. Try again.",
+                                duration = SnackbarDuration.Short
+                            )
+                        }
+                    }
                 }
             )
 
