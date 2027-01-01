@@ -64,6 +64,9 @@ internal class EnforcementStateStore(
         private const val KEY_COUNTDOWN_LIVE = "countdown_live"
         private const val KEY_WIPE_RAN_LIVE = "wipe_ran_live"
 
+        /** Marks a value to remove in a refused write kept for [storeUnstored]. */
+        private const val REMOVED = "\u0000"
+
         /** "true" from the replacement of a Keystore key until the tamper response to it was decided. */
         const val KEY_LOSS_UNANSWERED = "key_loss_unanswered"
 
@@ -152,7 +155,8 @@ internal class EnforcementStateStore(
     @Volatile
     private var securityStateCache: CachedSecurityState? = null
 
-    private fun unstored(key: String): String? = synchronized(unstored) { unstored[prefs]?.get(key) }
+    private fun unstored(key: String): String? =
+        synchronized(unstored) { unstored[prefs]?.get(key) }?.takeIf { it != REMOVED }
 
     private fun keepUnstored(entries: List<Pair<String, String>>) =
         synchronized(unstored) { unstored.getOrPut(prefs) { mutableMapOf() }.putAll(entries) }
@@ -161,15 +165,24 @@ internal class EnforcementStateStore(
         synchronized(unstored) { unstored[prefs]?.keys?.removeAll(keys.toSet()) }
     }
 
-    /** Stores [entries] in one write; true when stored. Until they are, every read in this process returns them. */
+    /**
+     * Stores [entries] in one write; true when stored. An entry with [REMOVED] removes its
+     * key in that write. Until it is stored, every read in this process sees the entries.
+     */
     private fun put(entries: List<Pair<String, String>>): Boolean {
         keepUnstored(entries)
-        val stored = store.protectedPutAll(entries)
+        val remove = entries.filter { it.second == REMOVED }.map { it.first }
+        val values = entries.filter { it.second != REMOVED }
+        val stored = if (remove.isEmpty()) store.protectedPutAll(values) else store.protectedPutAll(values, remove = remove)
         if (stored) forgetUnstored(entries.map { it.first })
         return stored
     }
 
-    private fun get(key: String, default: String): String = unstored(key) ?: store.protectedGetString(key, default)
+    private fun get(key: String, default: String): String {
+        val pending = synchronized(unstored) { unstored[prefs]?.get(key) }
+        if (pending != null) return if (pending == REMOVED) default else pending
+        return store.protectedGetString(key, default)
+    }
 
     /** Writes the refused values again, in one write: a countdown is stored with its deadline or not at all. */
     fun storeUnstored(): Unit = synchronized(deadlineLock) {
@@ -189,7 +202,7 @@ internal class EnforcementStateStore(
      * caller holds [deadlineLock] and [securityStateLock].
      */
     private fun putWithDeadline(entries: List<Pair<String, String>>): Boolean {
-        val deadline = entries.toMap()[KEY_WIPE_DEADLINE]?.toLong() ?: return put(entries)
+        val deadline = entries.toMap()[KEY_WIPE_DEADLINE]?.takeIf { it != REMOVED }?.toLong() ?: return put(entries)
         val recorded = deadline <= 0L || store.recordWipeDeadline(deadline)
         if (!put(entries)) return false
         lastDeadline[prefs] = deadline
@@ -281,7 +294,13 @@ internal class EnforcementStateStore(
      */
     fun setSecurityState(state: SecurityState): Boolean {
         synchronized(securityStateLock) {
-            val stored = put(listOf(KEY_SECURITY_STATE to state.name))
+            // Leaving the countdown drops its mode in the same write.
+            val entries = if (state != SecurityState.COUNTDOWN_WIPE) {
+                listOf(KEY_SECURITY_STATE to state.name, KEY_COUNTDOWN_LIVE to REMOVED)
+            } else {
+                listOf(KEY_SECURITY_STATE to state.name)
+            }
+            val stored = put(entries)
             if (stored) cacheState(state, store.readRawPref(KEY_SECURITY_STATE))
             _securityStateFlow.value = state
             return stored
@@ -291,18 +310,28 @@ internal class EnforcementStateStore(
     /**
      * Starts or ends a countdown: stores [state], its [deadline] (0: none) and, when
      * given, whether the countdown is [live], in one write, so the file never holds
-     * one without the other. True when they are stored in the file and outside it;
-     * until then they hold in this process, and [storeUnstored] tries again.
+     * one without the other. A write that ends the countdown removes the stored mode;
+     * [clearLive] removes it for a countdown taken up without one. True when they are
+     * stored in the file and outside it; until then they hold in this process, and
+     * [storeUnstored] tries again.
      */
-    fun setStateAndDeadline(state: SecurityState, deadline: Long, live: Boolean?): Boolean = synchronized(deadlineLock) {
+    fun setStateAndDeadline(
+        state: SecurityState,
+        deadline: Long,
+        live: Boolean?,
+        clearLive: Boolean = false
+    ): Boolean = synchronized(deadlineLock) {
         synchronized(securityStateLock) {
-            val stored = putWithDeadline(
-                listOfNotNull(
-                    KEY_SECURITY_STATE to state.name,
-                    KEY_WIPE_DEADLINE to deadline.toString(),
-                    live?.let { KEY_COUNTDOWN_LIVE to it.toString() }
-                )
-            )
+            val entries = buildList {
+                add(KEY_SECURITY_STATE to state.name)
+                add(KEY_WIPE_DEADLINE to deadline.toString())
+                when {
+                    state != SecurityState.COUNTDOWN_WIPE || clearLive ->
+                        add(KEY_COUNTDOWN_LIVE to (live?.toString() ?: REMOVED))
+                    live != null -> add(KEY_COUNTDOWN_LIVE to live.toString())
+                }
+            }
+            val stored = putWithDeadline(entries)
             if (stored) cacheState(state, store.readRawPref(KEY_SECURITY_STATE))
             _securityStateFlow.value = state
             stored

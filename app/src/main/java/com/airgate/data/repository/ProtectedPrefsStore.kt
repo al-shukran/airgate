@@ -573,7 +573,8 @@ internal class ProtectedPrefsStore(
     fun protectedPutAll(
         entries: List<Pair<String, String>>,
         keyLost: Boolean = false,
-        undoRefused: Boolean = false
+        undoRefused: Boolean = false,
+        remove: Collection<String> = emptyList()
     ): Boolean {
         // Encrypted under the lock too, as in [protectedPutString].
         synchronized(manifestLock) {
@@ -585,15 +586,17 @@ internal class ProtectedPrefsStore(
             }
             val editor = prefs.edit()
             protected.forEach { (key, blob) -> editor.putString(key, blob) }
+            remove.forEach { editor.remove(it) }
             var manifest: WrittenManifest? = null
             val generation = try {
                 val changes = protected.toMap<String, String?>().toMutableMap()
-                manifest = recordWritten(editor, protected.map { it.first }, changes, keyLost)
+                remove.forEach { changes[it] = null }
+                manifest = recordWritten(editor, protected.map { it.first }, changes, keyLost, remove)
                 stampGeneration(editor, changes)
             } catch (e: IllegalStateException) {
                 return false
             }
-            val before = (protected.map { it.first } + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
+            val before = (protected.map { it.first } + remove + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
             val committed = editor.commit()
             if (!committed) markOperationalFailure()
             if (!committed && undoRefused) {
@@ -755,13 +758,16 @@ internal class ProtectedPrefsStore(
         editor: SharedPreferences.Editor,
         keys: Collection<String>,
         changes: MutableMap<String, String?>,
-        keyLost: Boolean = false
+        keyLost: Boolean = false,
+        removed: Collection<String> = emptyList()
     ): WrittenManifest? {
         val absent = readStoredString(KEY_MANIFEST) == null
         val current = readManifestOrThrow(toWrite = true)
         val firstManifest = absent && current != null
-        if (!keyLost && !absent && current != null && current.containsAll(keys)) return null
-        val updated = (if (absent || current == null) presentProtectedKeys() else current) + keys
+        val removedSet = removed.toSet()
+        if (!keyLost && !absent && current != null && current.containsAll(keys) && removedSet.none { it in current }) return null
+        val base = if (absent || current == null) presentProtectedKeys() - removedSet else current
+        val updated = (base + keys) - removedSet
         val blob = protectString(KEY_MANIFEST, encodeManifest(updated))
         editor.putString(KEY_MANIFEST, blob)
         changes[KEY_MANIFEST] = blob

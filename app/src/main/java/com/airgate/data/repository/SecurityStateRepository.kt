@@ -587,14 +587,21 @@ class SecurityStateRepository(
 
     /**
      * Starts or ends a countdown: stores [state], [deadline] (0: none) and the mode of a
-     * started one ([live]) in one write; true when they are stored. A refused write
-     * leaves the file as it was, and holds in this process until it is stored.
+     * started one ([live]) in one write; true when they are stored. A write that ends a
+     * countdown removes the stored mode, and [clearLive] removes it for a countdown
+     * taken up without one. A refused write leaves the file as it was, and holds in
+     * this process until it is stored.
      */
-    fun setStateAndDeadline(state: SecurityState, deadline: Long, live: Boolean? = null): Boolean {
+    fun setStateAndDeadline(
+        state: SecurityState,
+        deadline: Long,
+        live: Boolean? = null,
+        clearLive: Boolean = false
+    ): Boolean {
         // See [setSecurityState].
         if (state != SecurityState.COUNTDOWN_WIPE) lockedBootCountdown?.clear()
         if (deadline > 0L) clock.persistNow()
-        val stored = enforcementStateStore.setStateAndDeadline(state, deadline, live)
+        val stored = enforcementStateStore.setStateAndDeadline(state, deadline, live, clearLive)
         syncLockedBootCountdown()
         return stored
     }
