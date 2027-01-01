@@ -29,7 +29,9 @@ import com.airgate.domain.model.SecurityState
 import com.airgate.engine.GraceWipeScheduler
 import com.airgate.engine.LockedCountdown
 import com.airgate.service.LockedCountdownService
+import com.airgate.service.WatchdogService
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.destroyAndWait
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -38,7 +40,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ServiceController
 import org.robolectric.shadows.ShadowAlarmManager
 
 /**
@@ -61,16 +65,21 @@ class LockedBootTest {
 
     private val wipes = mutableListOf<com.airgate.domain.model.AppConfig>()
     private var wipeResult = com.airgate.domain.model.WipeResult.REJECTED
+    private var watchdog: ServiceController<WatchdogService>? = null
 
     @Before
     fun setUp() {
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         LockedCountdown.background = Runnable::run
         LockedCountdown.wipeFactory = { { config -> wipes += config; wipeResult } }
+        WatchdogService.isRunning = false
     }
 
     @After
     fun tearDown() {
+        watchdog?.destroyAndWait()
+        watchdog = null
+        WatchdogService.isRunning = false
         LockedCountdown.background = { Thread(it, LockedCountdown.THREAD_NAME).start() }
         LockedCountdown.wipeFactory = { context ->
             { config ->
@@ -102,8 +111,14 @@ class LockedBootTest {
         setUnlocked(false)
     }
 
-    private fun lockedBoot(target: Context = context) =
+    private fun lockedBoot(target: Context = context) {
         BootReceiver().onReceive(target, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+        assertEquals(
+            WatchdogService::class.java.name,
+            shadowOf(context).nextStartedService?.component?.className
+        )
+        watchdog = Robolectric.buildService(WatchdogService::class.java).create().startCommand(0, 1)
+    }
 
     private fun graceWipeAlarm() = alarms.scheduledAlarms.single {
         shadowOf(it.operation).savedIntent.component?.className == GraceWipeReceiver::class.java.name
@@ -121,7 +136,7 @@ class LockedBootTest {
         assertTrue("re-armed for the time left, was $remaining ms", remaining in 89_000L..90_000L)
         assertTrue("no wipe while time is left", wipes.isEmpty())
         assertEquals(
-            "only the countdown's clock is saved; the watchdog starts at the first unlock",
+            "the watchdog starts at locked boot; only the countdown's clock is saved by LockedCountdownService",
             LockedCountdownService::class.java.name,
             shadowOf(context).nextStartedService?.component?.className
         )
@@ -132,6 +147,10 @@ class LockedBootTest {
     fun theLockedPath_readsNoCredentialEncryptedStorage() {
         startCountdown(graceMs = 120_000L)
         restartLocked()
+        // Credential-encrypted storage cannot be read before the first unlock: only the
+        // device-protected countdown record is left for the locked boot path.
+        val secure = context.getSharedPreferences("airgate_secure_prefs", Context.MODE_PRIVATE)
+        secure.edit().clear().commit()
         val locked = object : ContextWrapper(context) {
             override fun getApplicationContext(): Context = this
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
@@ -141,6 +160,7 @@ class LockedBootTest {
         lockedBoot(locked)
 
         graceWipeAlarm()
+        assertTrue("the locked boot path does not touch credential-encrypted storage", secure.all.isEmpty())
     }
 
     @Test

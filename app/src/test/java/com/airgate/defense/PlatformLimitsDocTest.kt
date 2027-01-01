@@ -48,7 +48,8 @@ class PlatformLimitsDocTest {
 
     @Test
     fun `SECURITY md states what runs before the first unlock after a restart`() {
-        assertTrue(limits.contains("Before the first unlock after a restart, only a running countdown runs"))
+        assertTrue(limits.contains("Before the first unlock after a restart, the watchdog service runs only a running countdown"))
+        assertTrue(limits.contains("the direct-boot-aware watchdog service starts at locked boot"))
         assertTrue(limits.contains("learns whether a countdown runs, its mode and when it ends"))
         assertTrue(limits.contains("A countdown can be cancelled only after unlocking"))
         assertTrue(limits.contains("each restart delays the wipe by about 10 seconds at most"))
@@ -59,6 +60,7 @@ class PlatformLimitsDocTest {
     @Test
     fun `the user guide says how to cancel a countdown after a restart`() {
         assertTrue(doc("user-guide.md").contains("unlock the phone and disarm with your Armed PIN before the deadline"))
+        assertTrue(doc("user-guide.md").contains("the watchdog service starts at boot"))
     }
 
     @Test
