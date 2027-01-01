@@ -421,18 +421,63 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * Runs [block] under the write lock every store write holds, so the stored
+     * values, the manifest and the generation do not change while it runs.
+     */
+    fun <T> underWriteLock(block: () -> T): T = synchronized(manifestLock) { block() }
+
+    /** The raw stored value for [key], without verifying it; null when absent. */
+    fun rawStored(key: String): String? = readStoredString(key)
+
+    /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
-     * verification. Null too, latching nothing, for a value lost with its key
+     * verification, or was marked lost. A value that fails verification is read
+     * again under the write lock: when a write replaced it, the bytes stored now
+     * are verified instead, and tamper latches only when those fail or the same
+     * failed bytes are still stored. A key a store write removed (no longer in
+     * the manifest) is absent, not tampered; a value deleted outside the store
+     * latches tamper. Null too, latching nothing, for a value lost with its key
      * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed,
      * and while the loss of a replaced key is not stored ([throwWhileLossUnstored]).
      */
     fun unprotectOrThrow(key: String, stored: String): String? {
         val value = tryUnprotect(key, stored)
-        if (value == null) {
-            throwWhileLossUnstored(key)
-            markTampered()
+        if (value != null) return value.takeIf { it != LOST }
+        return synchronized(manifestLock) {
+            val current = readStoredString(key)
+            when {
+                current == null -> {
+                    // While the loss of a replaced key is not stored, this is no
+                    // verdict on the value, as before.
+                    throwWhileLossUnstored(key)
+                    // Removed through the store: its key left the manifest in the
+                    // same write. A key the manifest still lists was deleted
+                    // outside the store, and a blob passed with no manifest ever
+                    // written was no stored value.
+                    val manifest = readManifestOrThrow()
+                    if (manifest != null && (key in manifest || readStoredString(KEY_MANIFEST) == null)) {
+                        markTampered()
+                    }
+                    null
+                }
+                current == stored -> {
+                    // The same bytes that failed are still stored.
+                    throwWhileLossUnstored(key)
+                    markTampered()
+                    null
+                }
+                else -> {
+                    // A write replaced the value since it was read: verify what
+                    // is stored now.
+                    val currentValue = tryUnprotect(key, current)
+                    if (currentValue == null) {
+                        throwWhileLossUnstored(key)
+                        markTampered()
+                    }
+                    currentValue?.takeIf { it != LOST }
+                }
+            }
         }
-        return value.takeIf { it != LOST }
     }
 
     /**
@@ -715,32 +760,77 @@ internal class ProtectedPrefsStore(
      * can then be a deleted one. A manifest lost with a replaced key throws too
      * ([throwWhileLossUnstored]), except [toWrite]: a write goes on with the one this
      * process last read, so a value deleted before the loss stays deleted, or makes it again.
+     * A manifest that fails verification is read again under the write lock:
+     * tamper latches only while the same failed bytes are still stored or none
+     * is, and a manifest a write replaced is verified as stored now. While a
+     * replaced key's loss is not stored, the base behavior stays: the manifest
+     * reads as lost, not as tampered.
      */
     private fun readManifestOrThrow(toWrite: Boolean = false): Set<String>? {
-        val raw = readStoredString(KEY_MANIFEST) ?: run {
+        var raw = readStoredString(KEY_MANIFEST)
+        if (raw == null) {
             val anchored = readNow { isAnchored() }
                 ?: throw CryptoUnavailableException("the state marker could not be read", null)
             if (!anchored) return emptySet()
             // The first write stores the manifest before it sets the marker, so a
             // manifest written since the read above is found now.
-            readStoredString(KEY_MANIFEST) ?: run {
-                markTampered()
-                return null
+            raw = readStoredString(KEY_MANIFEST) ?: synchronized(manifestLock) {
+                // A write can store the manifest between the reads above and the
+                // latch: only a manifest still absent under the write lock is deleted.
+                readStoredString(KEY_MANIFEST) ?: run {
+                    markTampered()
+                    return null
+                }
             }
         }
         manifestCache?.let { if (it.raw == raw) return it.keys }
-        val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
-            if (!toWrite) throwWhileLossUnstored(KEY_MANIFEST)
-            val known = synchronized(lastManifest) { lastManifest[prefs] }
-            if (isLossUnstored() && known?.raw == raw) return known.keys
-            markTampered()
-            return null
+        val decoded = tryUnprotect(KEY_MANIFEST, raw)
+        if (decoded != null) {
+            val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
+            val cached = CachedManifest(raw, keys)
+            manifestCache = cached
+            synchronized(lastManifest) { lastManifest[prefs] = cached }
+            return keys
         }
-        val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
-        val cached = CachedManifest(raw, keys)
-        manifestCache = cached
-        synchronized(lastManifest) { lastManifest[prefs] = cached }
-        return keys
+        // A write may have replaced the manifest since it was read: verify what
+        // is stored now under the write lock.
+        return synchronized(manifestLock) {
+            val current = readStoredString(KEY_MANIFEST)
+            if (current == null) {
+                // A loss not stored yet stays no verdict, as before; otherwise the
+                // manifest is gone now: it was deleted.
+                if (isLossUnstored()) return manifestLost(raw, toWrite)
+                markTampered()
+                return null
+            }
+            if (current == raw || isLossUnstored()) {
+                manifestLost(raw, toWrite)
+            } else {
+                val currentDecoded = tryUnprotect(KEY_MANIFEST, current)
+                if (currentDecoded == null) {
+                    manifestLost(current, toWrite)
+                } else {
+                    val keys = currentDecoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
+                    val cached = CachedManifest(current, keys)
+                    manifestCache = cached
+                    synchronized(lastManifest) { lastManifest[prefs] = cached }
+                    keys
+                }
+            }
+        }
+    }
+
+    /**
+     * A manifest whose bytes fail verification: throws while a replaced key's
+     * loss is not stored (unless [toWrite], which goes on with the manifest this
+     * process last read, if it is [raw]), and latches tamper otherwise.
+     */
+    private fun manifestLost(raw: String, toWrite: Boolean): Set<String>? {
+        if (!toWrite) throwWhileLossUnstored(KEY_MANIFEST)
+        val known = synchronized(lastManifest) { lastManifest[prefs] }
+        if (isLossUnstored() && known?.raw == raw) return known.keys
+        markTampered()
+        return null
     }
 
     /**
@@ -884,11 +974,25 @@ internal class ProtectedPrefsStore(
 
     /**
      * The sealed generation and content digest, or null when absent or
-     * unreadable. Throws [CryptoUnavailableException] when the Keystore failed.
+     * unreadable. A record that fails verification is read again under the write
+     * lock and the bytes now stored are verified when a write replaced it; null
+     * when those fail too, or while a replaced key's loss is not stored. Throws
+     * [CryptoUnavailableException] when the Keystore failed.
      */
     private fun readGenerationRecord(): Pair<Long, String>? {
         val raw = readStoredString(KEY_GENERATION) ?: return null
-        val parts = tryUnprotect(KEY_GENERATION, raw)?.split(GENERATION_SEPARATOR) ?: return null
+        val decoded = tryUnprotect(KEY_GENERATION, raw)
+        if (decoded != null) return parseGeneration(decoded)
+        return synchronized(manifestLock) {
+            val current = readStoredString(KEY_GENERATION)
+            if (current == null || current == raw || isLossUnstored()) null
+            else parseGeneration(tryUnprotect(KEY_GENERATION, current))
+        }
+    }
+
+    /** The generation and content digest sealed in [decoded], or null when it is malformed. */
+    private fun parseGeneration(decoded: String?): Pair<Long, String>? {
+        val parts = decoded?.split(GENERATION_SEPARATOR) ?: return null
         val generation = parts.first().toLongOrNull() ?: return null
         return generation to parts.getOrElse(1) { "" }
     }

@@ -234,7 +234,12 @@ class SecurityStateRepository(
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
-            if (store.storeLostValues(::knownValues, mark)) {
+            // Storing the loss and the clock rewrite that follows are one step for
+            // a clock reading: it sees the anchor before or after them, never between.
+            val stored = clock.underLock {
+                store.storeLostValues(::knownValues, mark).also { if (it) rewriteClockAnchor() }
+            }
+            if (stored) {
                 keyLossStored()
                 ProtectedPrefsStore.consumeProcessTamperFlag()
             }
@@ -254,9 +259,17 @@ class SecurityStateRepository(
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
         // In one step for [consumeStateTamperFlag]: a loss it stores in between would be kept as answered.
         val lossStored = synchronized(pinWriteLock) {
-            store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also { stored ->
-                if (stored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
+            // The replacement, the loss store and the clock rewrite that follows
+            // are one step for a clock reading: it sees the anchor before or after
+            // them, never between.
+            val stored = clock.underLock {
+                store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also {
+                    if (it) rewriteClockAnchor()
+                }
             }
+            if (stored) keyLossStored()
+            else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
+            stored
         }
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
         // What another thread read before the loss was stored is part of it.
@@ -267,11 +280,25 @@ class SecurityStateRepository(
     /** What this process read before a key was replaced, and is still stored: the settings and the threat score. */
     private fun knownValues(): Map<String, String> = configStore.knownValues() + enforcementStateStore.knownValues()
 
+    /**
+     * Rewrites the clock anchor under the replaced MAC key. The caller holds
+     * [MonotonicClock.underLock] across the loss store and this rewrite, so a
+     * clock reading sees the anchor before or after them, never between.
+     */
+    private fun rewriteClockAnchor() {
+        // The clock anchor is kept under the MAC key too, outside the protected values.
+        ProtectedPrefsStore.withoutTamperLatch { clock.persistNow() }
+    }
+
+    /**
+     * After the loss and the clock anchor were stored: forgets an earlier answer
+     * and reads a kept score under the new key, so it is known at a next loss too.
+     * Never runs under the clock lock: it takes the streak lock, and a score write
+     * holds the streak lock while it reads the clock.
+     */
     private fun keyLossStored() {
         enforcementStateStore.forgetEarlierKeyLossAnswer()
-        // The clock anchor is kept under the MAC key too, outside the protected values.
         ProtectedPrefsStore.withoutTamperLatch {
-            clock.persistNow()
             // Reads a kept score under the new key, so it is known at a next loss too.
             enforcementStateStore.getStreak()
         }
