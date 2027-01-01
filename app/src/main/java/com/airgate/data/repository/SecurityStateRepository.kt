@@ -288,14 +288,15 @@ class SecurityStateRepository(
     fun keepStateTamper() = ProtectedPrefsStore.markTampered()
 
     /**
-     * Called on every audit tick: writes again the enforcement state and the PIN
-     * count whose write was refused. Until then every repository of this process
-     * reads them as they should be stored. The repeats of one refused write do
-     * not count toward the outage response.
+     * Called on every audit tick: writes again the enforcement state, the PIN
+     * count and the PIN record mark whose write was refused. Until then every
+     * repository of this process reads them as they should be stored. The repeats
+     * of one refused write do not count toward the outage response.
      */
     fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
         synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
-        pinStore.storeUnstored()
+        // Under the PIN record lock, so a retried mark never overwrites a PIN saved meanwhile.
+        synchronized(pinWriteLock) { pinStore.storeUnstored() }
     }
 
     // --- PIN credentials & lockout ---
@@ -331,6 +332,20 @@ class SecurityStateRepository(
             if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered()
             StoredPin.Lost
         } catch (e: Exception) {
+            // A momentary key error right after the key came back is no lost key: ask once more.
+            val keyBack = try {
+                pinKeyAvailable()
+            } catch (_: Exception) {
+                null
+            }
+            if (keyBack == true) return pin
+            if (keyBack == false) {
+                val marked = runCatching { pinStore.isMarked() }
+                if (marked.isSuccess) {
+                    if (!marked.getOrThrow()) ProtectedPrefsStore.markTampered()
+                    return StoredPin.Lost
+                }
+            }
             // A damaged key is a lost one only once an audit tick marked it ([markPinLoss]).
             if (e is UnrecoverableKeyException && isPinLossMarked()) return StoredPin.Lost
             ProtectedPrefsStore.markOperationalFailure()
@@ -338,8 +353,11 @@ class SecurityStateRepository(
         }
     }
 
-    /** False too while the Keystore cannot read it. */
-    private fun isPinLossAnswered(): Boolean = runCatching { pinStore.isLossAnswered() }.getOrDefault(false)
+    /** Null while the Keystore cannot read the mark: the answer is not guessed on a failed read. */
+    private fun isPinLossAnswered(): Boolean? = pinStore.isLossAnswered()
+
+    /** True when the PIN key is gone; false when it is there or cannot be told now. */
+    private fun isPinKeyMissing(): Boolean = runCatching { !pinKeyAvailable() }.getOrDefault(false)
 
     private fun isPinLossMarked(): Boolean = runCatching { pinStore.isLossMarked() }.getOrDefault(false)
 
@@ -377,7 +395,7 @@ class SecurityStateRepository(
     /** Called when the PIN was found usable: a loss that was answered is over, and the next one is new. */
     fun endPinLoss() {
         synchronized(pinWriteLock) {
-            if (isPinLossAnswered() && ProtectedPrefsStore.withoutTamperLatch { readPin() } is StoredPin.Usable) pinStore.endLoss()
+            if (isPinLossAnswered() == true && ProtectedPrefsStore.withoutTamperLatch { readPin() } is StoredPin.Usable) pinStore.endLoss()
         }
     }
 
@@ -389,14 +407,16 @@ class SecurityStateRepository(
      * set next is not followed by another one. While the PIN cannot be checked, a
      * waiting loss counts as answered too, as the response was decided, and
      * [endPinLoss] removes that mark once the PIN reads usable; a new PIN only
-     * stops waiting.
+     * stops waiting. A loss the Keystore could not check whose key is gone is
+     * answered as a lost one.
      */
     fun answerTamper() {
         enforcementStateStore.answerKeyLoss()
         synchronized(pinWriteLock) {
             when (ProtectedPrefsStore.withoutTamperLatch { readPin() }) {
                 is StoredPin.Lost -> pinStore.answerLoss()
-                is StoredPin.CouldNotCheck -> pinStore.answerUnchecked()
+                is StoredPin.CouldNotCheck ->
+                    if (isPinKeyMissing()) pinStore.answerLoss() else pinStore.answerUnchecked()
                 else -> pinStore.answerUnanswered()
             }
         }
@@ -422,8 +442,11 @@ class SecurityStateRepository(
         currentPinVerified: Boolean = false
     ): Boolean = synchronized(pinWriteLock) {
         val lost = ProtectedPrefsStore.withoutTamperLatch { readPin() } is StoredPin.Lost
+        val answered = if (lost) isPinLossAnswered() else null
+        // A mark that cannot be read now is no missing one: nothing is saved then.
+        if (lost && answered == null) return false
         val unverifiedReplace = !currentPinVerified && pinStore.isPinStored() && !lost
-        val unanswered = unverifiedReplace || lost && !isPinLossAnswered()
+        val unanswered = unverifiedReplace || lost && answered != true
         val saved = pinStore.savePin(pinHash, salt, iterations, algorithm, unanswered)
         if (saved && unverifiedReplace) ProtectedPrefsStore.markTampered()
         saved
