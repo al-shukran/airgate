@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-29
+
 ### Security
 
 - A Keystore key that is replaced after three failed audit checks starts one tamper response. The threat score, the violation records and the other values lost with the key no longer start it again when they are read after a disarm or a restart, and the settings and the threat score the running app had read stay in force. With Alarm + Streak the loss then adds one point to that score; a score the app had not read still counts as the highest Threat Limit. A later change of a stored value still starts the response. While the loss cannot be stored yet, the running app counts a value or score that fails its check as unreadable: no threat point is counted and no wipe or countdown starts or is cancelled because of it. As with a failing Keystore, three audit checks in a row that meet such a value start the tamper response. If the app restarts before the loss was stored, the lost values read as damaged and can start the response again.
@@ -145,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Paranoid Mode preset** — one tap enforces the strictest posture and arms the watchdog.
 - **100% offline** — no `INTERNET` permission; nothing ever leaves the device.
 
-[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/heyaibi/airgate/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/heyaibi/airgate/releases/tag/v0.1.5
 [0.1.4]: https://github.com/heyaibi/airgate/releases/tag/v0.1.4
 [0.1.3]: https://github.com/heyaibi/airgate/releases/tag/v0.1.3
 [0.1.2]: https://github.com/heyaibi/airgate/releases/tag/v0.1.2
