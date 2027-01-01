@@ -144,6 +144,13 @@ internal class MonotonicClock(
      */
     fun checkpoint() = persist(FLOOR_STEP_MS)
 
+    /**
+     * Runs [block] under the same lock as every reading and write, so no reading
+     * sees the persisted anchor between a replaced key's loss store and the
+     * rewrite of the anchor that follows it.
+     */
+    fun <T> underLock(block: () -> T): T = synchronized(lock) { block() }
+
     private fun persist(floorStepMs: Long, keepRefused: Boolean = false) {
         synchronized(lock) {
             val (value, elapsed) = reading()
@@ -290,6 +297,9 @@ internal class MonotonicClock(
 
     /** Null when the Keystore could not check it now. */
     private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean? {
+        // While a replaced key's loss is not stored, the anchor may still be the
+        // one written under the old key: no check can tell tamper from it.
+        if (store.isLossUnstored()) return null
         // Once MACs are in use, every persisted anchor carries one.
         if (values.mac == null) {
             return macOn || prefs in markerQueued ||
