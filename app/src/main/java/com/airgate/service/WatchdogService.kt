@@ -34,15 +34,27 @@ import com.airgate.detector.SystemSettingsDetector
 import com.airgate.detector.UsbDetector
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.BreachEvent
+import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
 import com.airgate.policy.DevicePolicyEnforcer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class WatchdogService : Service(), SignalListener {
 
     companion object {
         private const val POLL_INTERVAL_MS = LockedBootCountdown.CHECKPOINT_MS
+
+        /** How often the running siren checks the stored alarm state for a stored disarm or acknowledgement. */
+        private const val ALARM_STOP_CHECK_MS = 500L
 
         /** True once the audit loop, which saves the countdown clock, runs in this process. */
         @Volatile
@@ -57,6 +69,8 @@ class WatchdogService : Service(), SignalListener {
     private lateinit var repository: SecurityStateRepository
     private lateinit var threatEngine: ThreatEngine
     private lateinit var postureAudit: PostureAudit
+    private lateinit var alarmSiren: AlarmSiren
+    private val alarmWatchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private lateinit var networkDetector: NetworkDetector
     private lateinit var radioStateDetector: RadioStateDetector
@@ -106,6 +120,9 @@ class WatchdogService : Service(), SignalListener {
     override fun onCreate() {
         super.onCreate()
         repository = SecurityStateRepository(applicationContext)
+        alarmSiren = AlarmSiren.obtain(applicationContext)
+        AlarmSiren.install(alarmSiren)
+        startAlarmWatch()
         val dhizukuManager = DhizukuManager(applicationContext)
         threatEngine = ThreatEngine(applicationContext, repository, dhizukuManager)
         postureAudit = PostureAudit(
@@ -181,9 +198,44 @@ class WatchdogService : Service(), SignalListener {
         }
     }
 
+    /**
+     * Stops the alarm siren once the stored alarm is over: a disarm or acknowledgement
+     * clears the pending alarm, and a wipe that reaches WIPING ends it too. The state flow
+     * signals those transitions at once; the pending-alarm marker has no flow, so while the
+     * siren runs the stored marker is checked, fail-audible on an unreadable value.
+     */
+    private fun startAlarmWatch() {
+        val siren = alarmSiren
+        alarmWatchScope.launch {
+            launch {
+                repository.securityStateFlow.drop(1).collect { state ->
+                    if (state == SecurityState.WIPING || state == SecurityState.ARMED_COMPLIANT) {
+                        siren.stop()
+                    }
+                }
+            }
+            launch {
+                while (isActive) {
+                    delay(ALARM_STOP_CHECK_MS)
+                    if (siren.isRunning && alarmEnded()) siren.stop()
+                }
+            }
+        }
+    }
+
+    private fun alarmEnded(): Boolean {
+        val state = repository.readNow { repository.getSecurityState() } ?: return false
+        if (state == SecurityState.WIPING) return true
+        val pending = repository.readNow { repository.getPendingAlarm() != null } ?: return false
+        return !pending
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        alarmWatchScope.cancel()
+        alarmSiren.stop()
+        AlarmSiren.uninstall(alarmSiren)
         // Safety-net alarm is intentionally NOT cancelled here: it must
         // survive service lifecycle events so the periodic posture audit
         // continues firing even if the service is destroyed and restarted.

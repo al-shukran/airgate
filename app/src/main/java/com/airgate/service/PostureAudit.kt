@@ -17,6 +17,7 @@
 package com.airgate.service
 
 import android.content.Context
+import android.util.Log
 import com.airgate.BuildConfig
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.data.repository.StoredPin
@@ -173,8 +174,20 @@ class PostureAudit(
     }
 
     private fun reportLoss(lost: Boolean, reported: Boolean, reason: () -> String): Boolean {
-        if (lost && !reported) threatEngine.processProtectionLoss(reason())
+        if (lost && !reported) {
+            val message = reason()
+            logWarning(message)
+            threatEngine.processProtectionLoss(message)
+        }
         return lost
+    }
+
+    private fun logWarning(message: String) {
+        try {
+            Log.w(TAG, message)
+        } catch (_: RuntimeException) {
+            // Unmocked Log in JVM tests — logging is best-effort.
+        }
     }
 
     private fun processPendingStateTamper(): Boolean {
@@ -216,5 +229,9 @@ class PostureAudit(
         )
         if (decided) repository.answerTamper()
         return true
+    }
+
+    private companion object {
+        const val TAG = "PostureAudit"
     }
 }
