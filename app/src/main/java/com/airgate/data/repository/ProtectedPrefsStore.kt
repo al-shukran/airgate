@@ -421,16 +421,35 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * Runs [block] under the write lock that every write holds, so the stored
+     * values do not change while it runs.
+     */
+    fun <T> underWriteLock(block: () -> T): T = synchronized(manifestLock) { block() }
+
+    /** The raw stored value for [key], without verifying it; null when none. */
+    fun rawStored(key: String): String? = readStoredString(key)
+
+    /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
-     * verification. Null too, latching nothing, for a value lost with its key
-     * ([replaceLostKeys]). Throws [CryptoUnavailableException] when the Keystore failed,
-     * and while the loss of a replaced key is not stored ([throwWhileLossUnstored]).
+     * verification. A value that was replaced by a write since it was read is
+     * read again under the write lock and verified there: tamper latches only
+     * when the bytes of the value just read are still the ones stored. Null too,
+     * latching nothing, for a value lost with its key ([replaceLostKeys]). Throws
+     * [CryptoUnavailableException] when the Keystore failed, and while the loss
+     * of a replaced key is not stored ([throwWhileLossUnstored]).
      */
     fun unprotectOrThrow(key: String, stored: String): String? {
-        val value = tryUnprotect(key, stored)
+        var value = tryUnprotect(key, stored)
         if (value == null) {
-            throwWhileLossUnstored(key)
-            markTampered()
+            value = synchronized(manifestLock) {
+                val current = readStoredString(key)
+                val checked = if (current == null || current == stored) null else tryUnprotect(key, current)
+                if (checked == null) {
+                    throwWhileLossUnstored(key)
+                    markTampered()
+                }
+                checked
+            }
         }
         return value.takeIf { it != LOST }
     }
@@ -592,7 +611,7 @@ internal class ProtectedPrefsStore(
                 val changes = protected.toMap<String, String?>().toMutableMap()
                 remove.forEach { changes[it] = null }
                 manifest = recordWritten(editor, protected.map { it.first }, changes, keyLost, remove)
-                stampGeneration(editor, changes)
+                stampGeneration(editor, changes, keyLost)
             } catch (e: IllegalStateException) {
                 return false
             }
@@ -717,30 +736,44 @@ internal class ProtectedPrefsStore(
      * process last read, so a value deleted before the loss stays deleted, or makes it again.
      */
     private fun readManifestOrThrow(toWrite: Boolean = false): Set<String>? {
-        val raw = readStoredString(KEY_MANIFEST) ?: run {
+        var raw = readStoredString(KEY_MANIFEST) ?: run {
             val anchored = readNow { isAnchored() }
                 ?: throw CryptoUnavailableException("the state marker could not be read", null)
             if (!anchored) return emptySet()
             // The first write stores the manifest before it sets the marker, so a
             // manifest written since the read above is found now.
-            readStoredString(KEY_MANIFEST) ?: run {
+            readStoredString(KEY_MANIFEST) ?: synchronized(manifestLock) {
+                // A write can store the manifest between the reads above and the
+                // latch: only a manifest still absent under the write lock is deleted.
+                readStoredString(KEY_MANIFEST) ?: run {
+                    markTampered()
+                    return null
+                }
+            }
+        }
+        while (true) {
+            manifestCache?.let { if (it.raw == raw) return it.keys }
+            val decoded = tryUnprotect(KEY_MANIFEST, raw)
+            if (decoded != null) {
+                val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
+                val cached = CachedManifest(raw, keys)
+                manifestCache = cached
+                synchronized(lastManifest) { lastManifest[prefs] = cached }
+                return keys
+            }
+            // A write may have replaced the manifest since it was read: verify
+            // what is stored now under the write lock, and latch tamper only
+            // while the bytes that failed are still the ones stored.
+            raw = synchronized(manifestLock) {
+                val current = readStoredString(KEY_MANIFEST)
+                if (current != null && current != raw) return@synchronized current
+                if (!toWrite) throwWhileLossUnstored(KEY_MANIFEST)
+                val known = synchronized(lastManifest) { lastManifest[prefs] }
+                if (isLossUnstored() && known?.raw == raw) return known.keys
                 markTampered()
                 return null
             }
         }
-        manifestCache?.let { if (it.raw == raw) return it.keys }
-        val decoded = tryUnprotect(KEY_MANIFEST, raw) ?: run {
-            if (!toWrite) throwWhileLossUnstored(KEY_MANIFEST)
-            val known = synchronized(lastManifest) { lastManifest[prefs] }
-            if (isLossUnstored() && known?.raw == raw) return known.keys
-            markTampered()
-            return null
-        }
-        val keys = decoded.split(MANIFEST_SEPARATOR).filter { it.isNotEmpty() }.toSet()
-        val cached = CachedManifest(raw, keys)
-        manifestCache = cached
-        synchronized(lastManifest) { lastManifest[prefs] = cached }
-        return keys
     }
 
     /**
@@ -856,7 +889,7 @@ internal class ProtectedPrefsStore(
      * from before. Installs from before the generation have neither record and are
      * not judged.
      */
-    private fun checkGeneration() {
+    private fun checkGeneration(keyLost: Boolean = false) {
         generationUnchecked = true
         val ks = keystore ?: return
         val outside = runCatching { ks.stateGeneration() }.getOrElse { return }
@@ -869,7 +902,7 @@ internal class ProtectedPrefsStore(
         // A Keystore failure is recorded as operational; the check runs again
         // before the next write and at the next audit tick.
         val record = try {
-            readGenerationRecord()
+            readGenerationRecord(keyLost)
         } catch (e: CryptoUnavailableException) {
             return
         }
@@ -884,13 +917,29 @@ internal class ProtectedPrefsStore(
 
     /**
      * The sealed generation and content digest, or null when absent or
-     * unreadable. Throws [CryptoUnavailableException] when the Keystore failed.
+     * unreadable. A value that fails verification is read again under the write
+     * lock, and verified there if a write replaced it: null only when the bytes
+     * still stored fail. Throws [CryptoUnavailableException] when the Keystore
+     * failed, and while the loss of a replaced key is not stored
+     * ([throwWhileLossUnstored]) unless [keyLost], the loss that is being stored.
      */
-    private fun readGenerationRecord(): Pair<Long, String>? {
-        val raw = readStoredString(KEY_GENERATION) ?: return null
-        val parts = tryUnprotect(KEY_GENERATION, raw)?.split(GENERATION_SEPARATOR) ?: return null
-        val generation = parts.first().toLongOrNull() ?: return null
-        return generation to parts.getOrElse(1) { "" }
+    private fun readGenerationRecord(keyLost: Boolean = false): Pair<Long, String>? {
+        var raw = readStoredString(KEY_GENERATION) ?: return null
+        while (true) {
+            val decoded = tryUnprotect(KEY_GENERATION, raw)
+            if (decoded != null) {
+                val parts = decoded.split(GENERATION_SEPARATOR)
+                val generation = parts.first().toLongOrNull() ?: return null
+                return generation to parts.getOrElse(1) { "" }
+            }
+            val current = synchronized(manifestLock) { readStoredString(KEY_GENERATION) }
+            if (current != null && current != raw) {
+                raw = current
+                continue
+            }
+            if (!keyLost) throwWhileLossUnstored(KEY_GENERATION)
+            return null
+        }
     }
 
     /** Every protected value in the file, the generation record itself excluded. */
@@ -919,15 +968,15 @@ internal class ProtectedPrefsStore(
      * and returns it. Throws [IllegalStateException] when it cannot be
      * protected.
      */
-    private fun stampGeneration(editor: SharedPreferences.Editor, changes: Map<String, String?>): Long {
+    private fun stampGeneration(editor: SharedPreferences.Editor, changes: Map<String, String?>, keyLost: Boolean = false): Long {
         if (generationUnchecked) {
-            checkGeneration()
+            checkGeneration(keyLost)
             if (generationUnchecked) {
                 markOperationalFailure()
                 throw CryptoUnavailableException("the file generation could not be checked", null)
             }
         }
-        val next = maxOf(readGenerationRecord()?.first ?: 0L, outsideGenerationAtOpen) + 1
+        val next = maxOf(readGenerationRecord(keyLost)?.first ?: 0L, outsideGenerationAtOpen) + 1
         val after = protectedValues().toMutableMap()
         changes.forEach { (key, value) -> if (value == null) after.remove(key) else after[key] = value }
         val record = next.toString() + GENERATION_SEPARATOR + digestOf(after)

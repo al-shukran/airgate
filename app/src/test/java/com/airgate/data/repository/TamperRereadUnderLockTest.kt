@@ -1,0 +1,202 @@
+/*
+ * Copyright (C) 2026 The Airgate project contributors
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package com.airgate.data.repository
+
+import android.content.SharedPreferences
+import com.airgate.data.crypto.JvmPrefsCrypto
+import com.airgate.data.crypto.PinManager
+import com.airgate.testutil.FailingCommits
+import com.airgate.testutil.InMemorySharedPreferences
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * A reader that took the stored bytes of the PIN record without the store write
+ * lock verifies them after another write changed the record: a refused save put
+ * back, or the save of the new PIN. The old bytes must latch no tamper and
+ * start no response.
+ */
+class TamperRereadUnderLockTest {
+
+    private val crypto = JvmPrefsCrypto()
+
+    @Before
+    fun clearLatch() {
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    private fun pinStore(prefs: SharedPreferences, store: ProtectedPrefsStore) =
+        PinStore(prefs, store, MonotonicClock(prefs) { 0L })
+
+    private fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    /**
+     * Pauses a reader right after its raw read of a key, runs [then] on a thread
+     * of its own to completion, and returns the bytes read before it.
+     */
+    private class PausedRead(private val inner: SharedPreferences) : SharedPreferences by inner {
+        private var pending: Pair<String, () -> Unit>? = null
+
+        fun after(key: String, then: () -> Unit) {
+            pending = key to then
+        }
+
+        val ran: Boolean get() = pending == null
+
+        override fun getString(key: String?, defValue: String?): String? {
+            val value = inner.getString(key, defValue)
+            val (awaited, then) = pending ?: return value
+            if (key != awaited) return value
+            pending = null
+            var failure: Throwable? = null
+            Thread(then).apply { setUncaughtExceptionHandler { _, e -> failure = e } }.also { it.start() }.join()
+            failure?.let { throw it }
+            return value
+        }
+    }
+
+    /**
+     * Runs a refused save of a new PIN and a read of the PIN together. The writer
+     * pauses in the refused commit, when the new record is in memory, so the
+     * reader starts before the values are put back and is held at its read of
+     * the PIN record until they have been.
+     */
+    private fun refusedSaveWhileReading(legacy: Boolean) {
+        val disk = FailingCommits()
+        val setup = ProtectedPrefsStore(disk, crypto)
+        if (legacy) {
+            assertTrue(setup.protectedPutString("pin_hash", base64(byteArrayOf(1, 2, 3, 4))))
+            assertTrue(setup.protectedPutString("pin_salt", base64(byteArrayOf(5, 6, 7, 8))))
+        }
+        disk.failCommits = true
+
+        val windowEntered = CountDownLatch(1)
+        val readerHeld = CountDownLatch(1)
+        val undoDone = CountDownLatch(1)
+        val readerWasHeld = AtomicBoolean(false)
+        val commitPaused = AtomicBoolean(false)
+        val recordChecks = AtomicInteger(0)
+
+        val writerPrefs = object : SharedPreferences by disk {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = disk.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun commit(): Boolean {
+                        val committed = editor.commit()
+                        if (!committed && commitPaused.compareAndSet(false, true)) {
+                            windowEntered.countDown()
+                            assertTrue(
+                                "the reader must reach its read before the put-back",
+                                readerHeld.await(5, TimeUnit.SECONDS)
+                            )
+                        }
+                        return committed
+                    }
+                }
+            }
+        }
+        val readerPrefs = object : SharedPreferences by disk {
+            private fun hold(key: String?) {
+                if (key != "pin_record" || !readerWasHeld.compareAndSet(false, true)) return
+                readerHeld.countDown()
+                assertTrue("the put-back must finish", undoDone.await(5, TimeUnit.SECONDS))
+            }
+
+            override fun getString(key: String?, defValue: String?): String? {
+                val value = disk.getString(key, defValue)
+                hold(key)
+                return value
+            }
+
+            override fun contains(key: String?): Boolean {
+                val value = disk.contains(key)
+                // A second presence check is the one that enters the record path.
+                if (key == "pin_record" && recordChecks.incrementAndGet() == 2) hold(key)
+                return value
+            }
+        }
+
+        val writerPin = pinStore(writerPrefs, ProtectedPrefsStore(writerPrefs, crypto))
+        val readerPin = pinStore(readerPrefs, ProtectedPrefsStore(readerPrefs, crypto))
+        val saved = AtomicBoolean(true)
+        val result = AtomicReference<StoredPin>()
+        val writer = thread {
+            saved.set(writerPin.savePin(ByteArray(32) { 4 }, ByteArray(16) { 2 }, PinManager.DEFAULT_ITERATIONS, PinManager.DEFAULT_ALGORITHM))
+            undoDone.countDown()
+        }
+        assertTrue("the refused commit must be reached", windowEntered.await(5, TimeUnit.SECONDS))
+        val reader = thread { result.set(readerPin.readPin()) }
+        writer.join(5_000)
+        reader.join(5_000)
+
+        assertFalse("the save is refused", saved.get())
+        assertTrue("the reader must have been held at its read", readerWasHeld.get())
+        assertNotEquals("the PIN is not lost by the read", StoredPin.Lost, result.get())
+        disk.failCommits = false
+        assertFalse(
+            "no tamper response may start",
+            SecurityStateRepository(disk, crypto, elapsedRealtimeProvider = { 0L }).consumeStateTamperFlag()
+        )
+    }
+
+    @Test
+    fun `a read of the first PIN held across a refused save put back latches no tamper`() {
+        refusedSaveWhileReading(legacy = false)
+    }
+
+    @Test
+    fun `a read of a PIN under the separate keys held across a refused save put back latches no tamper`() {
+        refusedSaveWhileReading(legacy = true)
+    }
+
+    @Test
+    fun `a read of an answered lost PIN held across the save of a new PIN latches no tamper`() {
+        val prefs = InMemorySharedPreferences()
+        val writerStore = ProtectedPrefsStore(prefs, crypto)
+        assertTrue(writerStore.protectedPutString("pin_record", "answered:lost"))
+        val writerPin = pinStore(prefs, writerStore)
+
+        val paused = PausedRead(prefs)
+        val readerPin = pinStore(paused, ProtectedPrefsStore(paused, crypto))
+        val hash = ByteArray(32) { 4 }
+        val salt = ByteArray(16) { 2 }
+        paused.after("pin_record") {
+            assertTrue(writerPin.savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+        }
+
+        val result = readerPin.readPin()
+
+        assertTrue("the save must have run during the read", paused.ran)
+        assertEquals(StoredPin.Lost, result)
+        assertTrue("the new PIN is stored", writerPin.readPin() is StoredPin.Usable)
+        assertFalse(
+            "no second tamper response may start",
+            SecurityStateRepository(prefs, crypto, elapsedRealtimeProvider = { 0L }).consumeStateTamperFlag()
+        )
+    }
+}

@@ -229,18 +229,86 @@ internal class PinStore(
      * The stored credential; the keystore key of a keyed record is not checked
      * here. A record that cannot be read latches tamper, unless its value carries
      * a mark ([isMarked]). A Keystore failure does not.
+     *
+     * The raw stored values are read once; a lost PIN latches tamper only after
+     * its value is read again under the write lock and the same bytes are still
+     * stored, so a refused save put back or a new PIN saved meanwhile latches
+     * nothing.
      */
     fun readPin(): StoredPin = try {
-        if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
-            StoredPin.NotSet
-        } else {
-            readPinData()?.let { StoredPin.Usable(it) } ?: run {
-                if (!isMarked()) ProtectedPrefsStore.markTampered()
-                StoredPin.Lost
-            }
-        }
+        readPinConfirmed()
     } catch (e: CryptoUnavailableException) {
         StoredPin.CouldNotCheck
+    }
+
+    /** The raw stored PIN values read at one moment: the single record, or the pair of legacy keys. */
+    private data class PinRaw(val record: String?, val hash: String?, val salt: String?)
+
+    private sealed class PinRead {
+        class Usable(val data: PinData, val marked: Boolean = false) : PinRead()
+        object NotSet : PinRead()
+
+        /** Lost: [marked] when the value carries a mark answering its loss, [deleted] when a recorded record is gone. */
+        class Lost(val marked: Boolean, val deleted: Boolean = false) : PinRead()
+    }
+
+    private fun readPinConfirmed(): StoredPin {
+        while (true) {
+            val raw = readPinRaw()
+            when (val read = readPinOnce(raw)) {
+                is PinRead.Usable -> return StoredPin.Usable(read.data)
+                PinRead.NotSet -> return StoredPin.NotSet
+                is PinRead.Lost -> {
+                    if (read.marked) return StoredPin.Lost
+                    val unchanged = store.underWriteLock {
+                        val same = readPinRaw() == raw && (!read.deleted || store.wasWrittenOrThrow(KEY_PIN_RECORD))
+                        if (same) ProtectedPrefsStore.markTampered()
+                        same
+                    }
+                    if (unchanged) return StoredPin.Lost
+                }
+            }
+        }
+    }
+
+    private fun readPinRaw(): PinRaw = PinRaw(
+        record = store.rawStored(KEY_PIN_RECORD),
+        hash = store.rawStored(KEY_PIN_HASH),
+        salt = store.rawStored(KEY_PIN_SALT)
+    )
+
+    /** One read of the PIN from [raw]; throws [CryptoUnavailableException] when the Keystore failed. */
+    private fun readPinOnce(raw: PinRaw): PinRead {
+        val record = raw.record
+        if (record != null) {
+            // The record is the source of truth once written. A present-but-
+            // unreadable or deleted record is tamper/corruption and fails closed:
+            // it never falls through to a legacy credential, so a downgrade
+            // cannot mask a corrupted or deleted record.
+            val value = store.unprotectOrThrow(KEY_PIN_RECORD, record) ?: return PinRead.Lost(marked = false)
+            val marked = MARKS.any { value.startsWith(it) }
+            val data = parseRecord(MARKS.fold(value) { v, mark -> v.removePrefix(mark) })
+            return if (data != null) PinRead.Usable(data, marked) else PinRead.Lost(marked)
+        }
+        if (store.wasWrittenOrThrow(KEY_PIN_RECORD)) return PinRead.Lost(marked = false, deleted = true)
+        val hash = raw.hash
+        val salt = raw.salt
+        if (hash == null || salt == null) return PinRead.NotSet
+        val hashB64 = store.unprotectOrThrow(KEY_PIN_HASH, hash) ?: return PinRead.Lost(marked = false)
+        val saltB64 = store.unprotectOrThrow(KEY_PIN_SALT, salt) ?: return PinRead.Lost(marked = false)
+        if (hashB64.isEmpty() || saltB64.isEmpty()) return PinRead.Lost(marked = false)
+        return try {
+            val data = PinData(
+                hash = Base64.getDecoder().decode(hashB64),
+                salt = Base64.getDecoder().decode(saltB64),
+                iterations = prefs.getInt(KEY_PIN_ITERATIONS, PinManager.DEFAULT_ITERATIONS),
+                algorithm = prefs.getString(KEY_PIN_ALGORITHM, PinManager.DEFAULT_ALGORITHM)
+                    ?: PinManager.DEFAULT_ALGORITHM
+            )
+            PinRead.Usable(data)
+        } catch (e: Exception) {
+            PinRead.Lost(marked = false)
+        }
     }
 
     /**
