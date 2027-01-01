@@ -37,6 +37,9 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
     /** The markers held outside the preferences file cannot be read. */
     var failMarkers = false
 
+    /** Runs after each successful MAC, with its input. */
+    var onMac: (String) -> Unit = {}
+
     private var anchored = false
     private var generation: Long? = null
 
@@ -47,7 +50,7 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
         val input = String(data, Charsets.ISO_8859_1)
         if (failMacFor.any { input.startsWith(it) }) fail()
         if (failMacOnceFor.removeAll { input.startsWith(it) }) fail()
-        return working.hmac(data)
+        return working.hmac(data).also { onMac(input) }
     }
 
     override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {

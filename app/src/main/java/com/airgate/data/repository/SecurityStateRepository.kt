@@ -331,8 +331,21 @@ class SecurityStateRepository(
             if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered()
             StoredPin.Lost
         } catch (e: Exception) {
-            // A damaged key is a lost one only once an audit tick marked it ([markPinLoss]).
-            if (e is UnrecoverableKeyException && isPinLossMarked()) return StoredPin.Lost
+            // A momentary key error after the key came back is no lost key: read it again once.
+            if (e is UnrecoverableKeyException) {
+                val keyAgain = try {
+                    pinKeyAvailable()
+                } catch (_: Exception) {
+                    null
+                }
+                if (keyAgain == true) return pin
+                if (keyAgain == false) {
+                    if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered()
+                    return StoredPin.Lost
+                }
+                // A damaged key is a lost one only once an audit tick marked it ([markPinLoss]).
+                if (isPinLossMarked()) return StoredPin.Lost
+            }
             ProtectedPrefsStore.markOperationalFailure()
             StoredPin.CouldNotCheck
         }
