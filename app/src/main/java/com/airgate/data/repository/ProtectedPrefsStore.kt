@@ -503,25 +503,30 @@ internal class ProtectedPrefsStore(
      * damaged" and does not keep a fail-closed value it read during an outage.
      */
     fun readProtectedValue(key: String): String? {
-        // Whether the manifest already listed the key before this read: a value
-        // found absent then and there again under the write lock was deleted and
-        // written again meanwhile, not written for the first time.
-        val listedBefore = try {
-            readManifestOrThrow()?.contains(key)
-        } catch (e: CryptoUnavailableException) {
-            null
+        // The manifest snapshot and the value read share the write lock every
+        // write holds: a removal or rewrite by the store itself cannot land
+        // between them, so only an edit outside the store can.
+        val (listedBefore, read) = synchronized(manifestLock) {
+            // Whether the manifest already listed the key: in the same lock section
+            // as the value read, so a listed key read as absent was deleted outside
+            // the store, not removed and rewritten by the store itself.
+            val listed = try {
+                readManifestOrThrow()?.contains(key)
+            } catch (e: CryptoUnavailableException) {
+                null
+            }
+            listed to readStoredString(key)
         }
-        val stored = readStoredString(key) ?: storedIfRecorded(key, listedBefore) ?: return null
+        val stored = read ?: storedIfRecorded(key, listedBefore) ?: return null
         return unprotectOrThrow(key, stored)
     }
 
     /**
      * For a [key] just read as absent: null when the manifest does not list it,
-     * and when it was deleted (tamper is latched). A write can store the value
-     * between the two reads, so a listed key is looked up again under
-     * [manifestLock], which every write holds: a key not listed before this read
-     * that is there now was written meanwhile; one listed before and absent then
-     * was deleted, even if written again since. An unreadable manifest already
+     * and when it was deleted (tamper is latched). The snapshot and the read
+     * above shared [manifestLock], so a listed key absent there was deleted
+     * outside the store, even if written again since; a key not listed before
+     * that is there now was written meanwhile. An unreadable manifest already
      * latched tamper, or throws when the Keystore failed.
      */
     private fun storedIfRecorded(key: String, listedBefore: Boolean?): String? {

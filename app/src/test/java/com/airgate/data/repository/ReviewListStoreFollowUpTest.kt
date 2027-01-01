@@ -25,7 +25,11 @@ import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.afterRestart
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,20 +61,94 @@ class ReviewListStoreFollowUpTest {
     private fun pinStore(on: SharedPreferences = prefs, c: PrefsCrypto = crypto) =
         PinStore(on, ProtectedPrefsStore(on, c), MonotonicClock(on) { 1_000L })
 
-    // --- item 35: an answer landed during a lost PIN read latches nothing ---
+    // --- item 35: a stale tamper latch never overtakes an answer to the PIN loss ---
 
     @Test
-    fun `an answer written during a lost PIN read latches no tamper`() {
-        assertTrue(ProtectedPrefsStore(prefs, crypto).protectedPutAll(listOf("pin_record" to "lost")))
-        val paused = PausedRead(prefs)
-        val readerPin = pinStore(paused)
-        paused.after("pin_record") {
-            assertTrue(ProtectedPrefsStore(prefs, crypto).protectedPutAll(listOf("pin_record" to "answered:lost")))
+    fun `an answer during a missing-key PIN read is not overtaken by a stale latch`() {
+        val disk = InMemorySharedPreferences()
+        val base = JvmPrefsCrypto()
+        val aLocked = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        val rPaused = CountDownLatch(1)
+        val releaseR = CountDownLatch(1)
+        val aPausedOnce = AtomicBoolean(false)
+        val rPausedOnce = AtomicBoolean(false)
+        val skipPauseR = AtomicBoolean(false)
+        val rDecrypts = AtomicInteger(0)
+        val threadA = AtomicReference<Thread?>()
+        val threadR = AtomicReference<Thread?>()
+        val crypto = object : PrefsCrypto by base {
+            override fun decrypt(ciphertext: ByteArray, iv: ByteArray, aad: ByteArray): ByteArray {
+                val value = base.decrypt(ciphertext, iv, aad)
+                if (String(aad, Charsets.UTF_8) == "pin_record") {
+                    val current = Thread.currentThread()
+                    if (current === threadA.get() && aPausedOnce.compareAndSet(false, true)) {
+                        aLocked.countDown()
+                        releaseA.await(5, TimeUnit.SECONDS)
+                    } else if (
+                        current === threadR.get() && rDecrypts.incrementAndGet() == 2 &&
+                        !skipPauseR.get() && rPausedOnce.compareAndSet(false, true)
+                    ) {
+                        rPaused.countDown()
+                        releaseR.await(5, TimeUnit.SECONDS)
+                    }
+                }
+                return value
+            }
         }
+        val repo = SecurityStateRepository(
+            disk,
+            crypto,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+        assertTrue(
+            repo.savePin(
+                ByteArray(32) { 1 },
+                ByteArray(16) { 2 },
+                PinManager.CURRENT_ITERATIONS,
+                PinManager.KEYED_ALGORITHM
+            )
+        )
+        ProtectedPrefsStore.consumeProcessTamperFlag()
 
-        assertEquals(StoredPin.Lost, readerPin.readPin())
-        assertTrue(paused.ran)
-        assertFalse("the answer must latch no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        val answerFailure = AtomicReference<Throwable?>()
+        val readFailure = AtomicReference<Throwable?>()
+        val readResult = AtomicReference<StoredPin?>()
+        val answer = Thread {
+            try {
+                repo.answerTamper()
+            } catch (t: Throwable) {
+                answerFailure.set(t)
+            }
+        }.also { threadA.set(it); it.start() }
+        assertTrue("the answer must hold the PIN write lock", aLocked.await(5, TimeUnit.SECONDS))
+        val reader = Thread {
+            try {
+                readResult.set(repo.readPin())
+            } catch (t: Throwable) {
+                readFailure.set(t)
+            }
+        }.also { threadR.set(it); it.start() }
+        // A reader outside the lock reaches its unmarked check while the answer is held.
+        val reachedWhileAnswered = rPaused.await(3, TimeUnit.SECONDS)
+        if (!reachedWhileAnswered) skipPauseR.set(true)
+        releaseA.countDown()
+        answer.join(5_000)
+        if (reachedWhileAnswered) releaseR.countDown()
+        reader.join(5_000)
+
+        assertNull(answerFailure.get())
+        assertNull(readFailure.get())
+        assertEquals(StoredPin.Lost, readResult.get())
+        assertTrue(
+            "the answer must have been stored",
+            ProtectedPrefsStore(disk, crypto).readProtectedValue("pin_record")!!.startsWith("answered:")
+        )
+        assertFalse(
+            "an answer that landed during the read must not leave a stale tamper latch",
+            ProtectedPrefsStore.consumeProcessTamperFlag()
+        )
     }
 
     // --- item 36: a read during the one-time lockout move is never 0 ---
@@ -174,6 +252,78 @@ class ReviewListStoreFollowUpTest {
         assertTrue(reader.wasWritten("k"))
         assertTrue(paused.ran)
         assertTrue("the deletion must latch", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    // --- the store's own removal and rewrite during a read is not tamper ---
+
+    @Test
+    fun `a removal and rewrite by the store during a read latches no tamper`() {
+        val writer = ProtectedPrefsStore(prefs, crypto)
+        assertTrue(writer.protectedPutString("k", "OLD"))
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        val removeDone = CountDownLatch(1)
+        val rewriteGo = CountDownLatch(1)
+        val rewriteDone = CountDownLatch(1)
+        val appFailure = AtomicReference<Throwable?>()
+        val appThread = AtomicReference<Thread?>()
+        fun startApp() {
+            if (appThread.get() != null) return
+            appThread.set(
+                Thread {
+                    try {
+                        val app = ProtectedPrefsStore(prefs, crypto)
+                        app.removeProtected("k")
+                        removeDone.countDown()
+                        rewriteGo.await(5, TimeUnit.SECONDS)
+                        assertTrue(app.protectedPutString("k", "NEW"))
+                    } catch (t: Throwable) {
+                        appFailure.set(t)
+                    } finally {
+                        rewriteDone.countDown()
+                    }
+                }.also { it.start() }
+            )
+        }
+        val keyReads = AtomicInteger(0)
+        val racing = object : SharedPreferences by prefs {
+            override fun getString(key: String?, defValue: String?): String? {
+                if (key == "protected_key_manifest") {
+                    val value = prefs.getString(key, defValue)
+                    startApp()
+                    return value
+                }
+                if (key == "k" && keyReads.getAndIncrement() == 0) {
+                    startApp()
+                    // Wait for the store's removal where it can run; under the
+                    // read lock it cannot, and the read sees the value before it.
+                    removeDone.await(2, TimeUnit.SECONDS)
+                    val value = prefs.getString(key, defValue)
+                    if (value == null) {
+                        rewriteGo.countDown()
+                        rewriteDone.await(5, TimeUnit.SECONDS)
+                    }
+                    return value
+                }
+                return prefs.getString(key, defValue)
+            }
+        }
+
+        var value: String? = null
+        try {
+            value = ProtectedPrefsStore(racing, crypto).readProtectedValue("k")
+        } finally {
+            rewriteGo.countDown()
+            assertTrue("the store's rewrite must finish", rewriteDone.await(5, TimeUnit.SECONDS))
+            appThread.get()?.join(5_000)
+        }
+
+        assertNull(appFailure.get())
+        assertFalse(
+            "the store's own removal and rewrite must not latch tamper",
+            ProtectedPrefsStore.consumeProcessTamperFlag()
+        )
+        assertEquals("OLD", value)
     }
 
     // --- item 33: a missing manifest on a file that was already written ---
@@ -300,7 +450,7 @@ class ReviewListStoreFollowUpTest {
     }
 }
 
-/** Runs [then] on another thread, once, right after a read of [key] took its value. */
+/** Runs [then] once, right after a read of [key] took its value. */
 private class PausedRead(private val inner: SharedPreferences) : SharedPreferences by inner {
     private var pending: Pair<String, () -> Unit>? = null
 
@@ -318,9 +468,7 @@ private class PausedRead(private val inner: SharedPreferences) : SharedPreferenc
         val (awaited, then) = pending ?: return value
         if (key == awaited) {
             pending = null
-            var failure: Throwable? = null
-            Thread(then).apply { setUncaughtExceptionHandler { _, e -> failure = e } }.also { it.start() }.join()
-            failure?.let { throw it }
+            then()
         }
         return value
     }

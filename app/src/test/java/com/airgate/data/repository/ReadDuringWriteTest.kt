@@ -33,7 +33,7 @@ import org.junit.Test
  */
 class ReadDuringWriteTest {
 
-    /** Runs [then] on another thread, once, right after a read of [key] took its value. */
+    /** Runs [then] once, right after a read of [key] took its value, in the read's lock. */
     private class PausedRead(private val inner: SharedPreferences) : SharedPreferences by inner {
         private var pending: Pair<String, () -> Unit>? = null
 
@@ -48,9 +48,7 @@ class ReadDuringWriteTest {
             val (awaited, then) = pending ?: return value
             if (key == awaited) {
                 pending = null
-                var failure: Throwable? = null
-                Thread(then).apply { setUncaughtExceptionHandler { _, e -> failure = e } }.also { it.start() }.join()
-                failure?.let { throw it }
+                then()
             }
             return value
         }
