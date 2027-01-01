@@ -231,7 +231,15 @@ class SecurityStateRepository(
      * so one save is never seen in part and answered twice. First, a loss that could not
      * be stored when the key was replaced is stored: what was read of it since is part of it.
      */
+    /**
+     * The raw PIN record a tamper response was decided for, captured under
+     * [pinWriteLock] when the tamper was consumed: a PIN saved later is a new
+     * state whose mark the answer must not remove.
+     */
+    private var decidedPinRaw: String? = null
+
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
+        decidedPinRaw = null
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
             // Storing the loss and the clock rewrite that follows are one step for
@@ -245,6 +253,7 @@ class SecurityStateRepository(
             }
         }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
+        decidedPinRaw = pinStore.rawRecordNow()
         store.consumeTamperFlag() || unanswered
     }
 
@@ -272,6 +281,7 @@ class SecurityStateRepository(
             stored
         }
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
+        synchronized(pinWriteLock) { decidedPinRaw = pinStore.rawRecordNow() }
         // What another thread read before the loss was stored is part of it.
         if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()
         return true
@@ -356,7 +366,9 @@ class SecurityStateRepository(
         if (pin !is StoredPin.Usable || pin.data.algorithm != PinManager.KEYED_ALGORITHM) return pin
         return try {
             if (pinKeyAvailable()) return pin
-            if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered()
+            // Under the PIN write lock, so an answer or a new PIN saved meanwhile
+            // is never overtaken by a stale tamper latch.
+            synchronized(pinWriteLock) { if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered() }
             StoredPin.Lost
         } catch (e: Exception) {
             // A momentary key error right after the key came back is no lost key: ask once more.
@@ -440,6 +452,11 @@ class SecurityStateRepository(
     fun answerTamper() {
         enforcementStateStore.answerKeyLoss()
         synchronized(pinWriteLock) {
+            val expected = decidedPinRaw
+            decidedPinRaw = null
+            // A PIN saved after the response was decided is a new state with its own
+            // mark: the answer to the earlier state must not remove it.
+            if (expected != null && pinStore.rawRecordNow() != expected) return
             when (ProtectedPrefsStore.withoutTamperLatch { readPin() }) {
                 is StoredPin.Lost -> pinStore.answerLoss()
                 is StoredPin.CouldNotCheck ->
@@ -921,9 +938,19 @@ class SecurityStateRepository(
         // Under the wipe lock, so no wipe is decided or left waiting while the pause
         // is stored, and no decision reads a refused one.
         synchronized(wipeTransitionLock) {
-            if (configStore.saveConfig(effective)) {
-                if (!effective.isEnabled) waitingBreach = null
-                return effective
+            when (configStore.saveConfig(effective)) {
+                ConfigSave.STORED -> {
+                    if (!effective.isEnabled) waitingBreach = null
+                    return effective
+                }
+                ConfigSave.STORED_UNVERIFIED -> {
+                    // The write committed; only the read-back check failed, so the new
+                    // setting is what is stored. No put-back, which would be a second
+                    // write of the old settings and could fail too.
+                    if (!effective.isEnabled) waitingBreach = null
+                    return effective
+                }
+                ConfigSave.REFUSED -> Unit
             }
             // A failed commit leaves the refused values in memory, where every reader
             // of this process finds them: the stored config is put back.

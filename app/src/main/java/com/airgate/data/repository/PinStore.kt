@@ -292,20 +292,15 @@ internal class PinStore(
         val raw = readPinRaw()
         val read = readPinOnce(raw)
         if (read !is PinRead.Lost) return read.toStored()
-        var same = false
         val outcome = store.underWriteLock {
             val current = readPinRaw()
-            same = current == raw
-            readPinOnce(current)
+            val again = readPinOnce(current)
+            // Latched under the write lock, so a mark written meanwhile (the audit's
+            // answer to the loss) is never overtaken by a stale latch.
+            if (again is PinRead.Lost && current == raw && !again.marked) ProtectedPrefsStore.markTampered()
+            again
         }
-        return when (outcome) {
-            is PinRead.Usable -> StoredPin.Usable(outcome.data)
-            PinRead.NotSet -> StoredPin.NotSet
-            is PinRead.Lost -> {
-                if (same && !outcome.marked) ProtectedPrefsStore.markTampered()
-                StoredPin.Lost
-            }
-        }
+        return outcome.toStored()
     }
 
     private fun readPinRaw(): PinRaw = PinRaw(
@@ -518,6 +513,9 @@ internal class PinStore(
     /** The raw stored record as the preferences hold it now, without decrypting it. */
     private fun rawRecord(): String? = runCatching { store.readRawPref(KEY_PIN_RECORD) }.getOrNull()
 
+    /** The raw stored record, for a caller that answers a response decided for this exact record. */
+    fun rawRecordNow(): String? = rawRecord()
+
     /** The answer waiting to be stored, unless the stored record is no longer the one it answered. */
     private fun pendingConsistent(): PendingAnswer? {
         val pending = synchronized(pendingAnswers) { pendingAnswers[prefs] } ?: return null
@@ -637,9 +635,10 @@ internal class PinStore(
      */
     fun getPinFailedAttempts(): Int {
         pendingAttempts()?.let { return it }
-        if (!isMigrated(KEY_PIN_FAILED_ATTEMPTS)) {
-            return runCatching { prefs.getInt(LEGACY_KEY_PIN_FAILED_ATTEMPTS, 0) }.getOrDefault(0).coerceAtLeast(0)
-        }
+        // Read the plain value before asking whether it was moved: a move between
+        // the two would remove it and read as 0.
+        val legacy = runCatching { prefs.getInt(LEGACY_KEY_PIN_FAILED_ATTEMPTS, 0) }.getOrDefault(0).coerceAtLeast(0)
+        if (!isMigrated(KEY_PIN_FAILED_ATTEMPTS)) return legacy
         return store.readProtectedValueOrNull(KEY_PIN_FAILED_ATTEMPTS)?.toIntOrNull()?.coerceAtLeast(0)
             ?: PinLockoutPolicy.MAX_ATTEMPTS
     }
@@ -755,10 +754,11 @@ internal class PinStore(
      */
     fun readPinLockoutUntil(): Long? {
         val failedAttempts = ProtectedPrefsStore.readNow { getPinFailedAttempts() } ?: return null
+        // Read the plain value before asking whether it was moved: a move between
+        // the two would remove it and read as 0.
+        val legacy = runCatching { prefs.getLong(LEGACY_KEY_PIN_LOCKOUT_UNTIL, 0L) }.getOrDefault(0L)
         val migrated = ProtectedPrefsStore.readNow { isMigrated(KEY_PIN_LOCKOUT_UNTIL) } ?: return null
-        if (!migrated) {
-            return runCatching { prefs.getLong(LEGACY_KEY_PIN_LOCKOUT_UNTIL, 0L) }.getOrDefault(0L)
-        }
+        if (!migrated) return legacy
         synchronized(pendingDeadlines) { pendingDeadlines[prefs] }?.let { return it }
         val stored = readStoredLockout() ?: return null
         if (stored != DAMAGED) return stored

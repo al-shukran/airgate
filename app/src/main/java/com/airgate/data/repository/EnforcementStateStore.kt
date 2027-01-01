@@ -64,6 +64,7 @@ internal class EnforcementStateStore(
         private const val KEY_COUNTDOWN_LIVE = "countdown_live"
         private const val KEY_ENDED_WIPE_DEADLINE = "wipe_ended_deadline_protected"
         private const val KEY_WIPE_RAN_LIVE = "wipe_ran_live"
+        private const val KEY_WAITING_BREACH = "waiting_breach"
 
         /** Marks a value to remove in a refused write kept for [storeUnstored]. */
         private const val REMOVED = "\u0000"
@@ -98,9 +99,6 @@ internal class EnforcementStateStore(
          * stored yet. Guarded by itself, never held across keystore work.
          */
         private val unstored = java.util.WeakHashMap<SharedPreferences, MutableMap<String, String>>()
-
-        /** See [waitingBreach]; by preferences file. */
-        private val waitingBreaches = java.util.WeakHashMap<SharedPreferences, ViolationType>()
 
         /**
          * The wipe deadline last read or stored, by preferences file: tells a running
@@ -362,13 +360,22 @@ internal class EnforcementStateStore(
 
     /**
      * The breach that reached the Threat Limit while its point could not be stored or
-     * its wipe could not be decided; the next audit check decides it. Held in this
-     * process only. Read and set under [SecurityStateRepository.wipeTransitionLock].
+     * its wipe could not be decided; the next audit check decides it. Protected state,
+     * so a process restart keeps a waiting wipe and deleting it starts the tamper
+     * response. A value that cannot be read now reads as none: no decision is made
+     * and the breach waits for a later check. Read and set under
+     * [SecurityStateRepository.wipeTransitionLock].
      */
     var waitingBreach: ViolationType?
-        get() = synchronized(waitingBreaches) { waitingBreaches[prefs] }
-        set(type) = synchronized(waitingBreaches) {
-            if (type != null) waitingBreaches[prefs] = type else waitingBreaches.remove(prefs)
+        get() = get(KEY_WAITING_BREACH, "")
+            .takeIf { it.isNotEmpty() }
+            ?.let { name -> runCatching { ViolationType.valueOf(name) }.getOrNull() }
+        set(type) = synchronized(securityStateLock) {
+            if (type != null) {
+                put(listOf(KEY_WAITING_BREACH to type.name))
+            } else if (prefs.contains(KEY_WAITING_BREACH) || store.wasWritten(KEY_WAITING_BREACH)) {
+                put(listOf(KEY_WAITING_BREACH to REMOVED))
+            }
         }
 
     /** [stored]: false for a score whose write was refused, which only this instance goes on with. */

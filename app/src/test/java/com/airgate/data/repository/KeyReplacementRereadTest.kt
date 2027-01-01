@@ -109,7 +109,7 @@ class KeyReplacementRereadTest {
     @Test
     fun `a protected value read held across a key replacement latches no tamper`() {
         assertTrue(writer.protectedPutString(KEY, "VALUE"))
-        paused.after(KEY) { replaceKeys() }
+        paused.after(KEY, sameThread = true) { replaceKeys() }
 
         assertNull(reader.readProtectedValueOrNull(KEY))
 
@@ -143,7 +143,7 @@ class KeyReplacementRereadTest {
     @Test
     fun `a protected value removed by a store write held across a key replacement latches no tamper`() {
         assertTrue(writer.protectedPutString(KEY, "VALUE"))
-        paused.after(KEY) {
+        paused.after(KEY, sameThread = true) {
             writer.removeProtected(KEY)
             replaceKeys()
         }
@@ -159,7 +159,7 @@ class KeyReplacementRereadTest {
         val writerState = EnforcementStateStore(prefs, writer)
         writerState.setCountdownLive(true)
         val readerState = EnforcementStateStore(paused, ProtectedPrefsStore(paused))
-        paused.after("countdown_live") {
+        paused.after("countdown_live", sameThread = true) {
             writerState.setStateAndDeadline(SecurityState.ARMED_COMPLIANT, 0L, null, clearLive = true)
             replaceKeys()
         }
@@ -173,7 +173,7 @@ class KeyReplacementRereadTest {
     @Test
     fun `a protected value deleted outside the store held across a key replacement still latches tamper`() {
         assertTrue(writer.protectedPutString(KEY, "VALUE"))
-        paused.after(KEY) {
+        paused.after(KEY, sameThread = true) {
             prefs.edit().remove(KEY).commit()
             replaceKeys()
         }

@@ -35,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +60,7 @@ import com.airgate.data.repository.StoredPin
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.policy.DevicePolicyEnforcer
+import com.airgate.ui.components.ClearAirSnackbarHost
 import com.airgate.service.WatchdogDisarm
 import com.airgate.service.WatchdogService
 import com.airgate.ui.components.BackNavigationTopAppBar
@@ -131,6 +134,7 @@ fun SettingsScreen(
     var blockStatus by remember { mutableStateOf("") }
     var blockIsError by remember { mutableStateOf(false) }
     val settingsScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     // Debounce config persistence: dragging a slider fires onValueChange many
     // times per second, and each repository.saveConfig() performs ~17 keystore
@@ -209,6 +213,12 @@ fun SettingsScreen(
         settingsScope.launch {
             val effective = saved.await()
             if (config == newConfig) config = effective
+            if (!newConfig.isEnabled && effective.isEnabled) {
+                snackbarHostState.showSnackbar(
+                    message = "The pause could not be saved. Try again.",
+                    duration = SnackbarDuration.Short
+                )
+            }
         }
     }
     // Hands the last change to the write thread if the debounce timer hadn't fired yet.
@@ -403,6 +413,7 @@ fun SettingsScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { ClearAirSnackbarHost(snackbarHostState) },
 
         topBar = {
             BackNavigationTopAppBar(
