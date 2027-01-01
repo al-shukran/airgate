@@ -62,6 +62,7 @@ internal class EnforcementStateStore(
         private const val KEY_PENDING_ALARM_IS_COUNTDOWN = "pending_alarm_is_countdown"
         private const val KEY_WIPE_RETRY_PENDING = "wipe_retry_pending"
         private const val KEY_COUNTDOWN_LIVE = "countdown_live"
+        private const val KEY_ENDED_WIPE_DEADLINE = "wipe_ended_deadline_protected"
         private const val KEY_WIPE_RAN_LIVE = "wipe_ran_live"
 
         /** Marks a value to remove in a refused write kept for [storeUnstored]. */
@@ -196,19 +197,40 @@ internal class EnforcementStateStore(
      * Like [put], and keeps the record outside the file in step with a deadline in
      * [entries]. A new deadline is recorded there before the file write and stays when
      * that is refused: it is all that is left of the countdown when the process ends
-     * before [storeUnstored] stores it. An ended one is removed there only once the
-     * file no longer holds the countdown. So the record exists at every moment of a
-     * countdown. False when either copy was refused: both are then tried again. The
-     * caller holds [deadlineLock] and [securityStateLock].
+     * before [storeUnstored] stores it. An ended deadline is stored in the same write,
+     * when the record outside holds it, so a process that ends before that record is
+     * removed does not run the countdown again ([deadlineOnlyOutside]); the record is
+     * removed there only once the file no longer holds the countdown. So the record
+     * exists at every moment of a countdown. False when either copy was refused: both
+     * are then tried again. The caller holds [deadlineLock] and [securityStateLock].
      */
     private fun putWithDeadline(entries: List<Pair<String, String>>): Boolean {
         val deadline = entries.toMap()[KEY_WIPE_DEADLINE]?.takeIf { it != REMOVED }?.toLong() ?: return put(entries)
+        val base = entries.filter { it.first != KEY_ENDED_WIPE_DEADLINE }
+        val ending = if (deadline <= 0L) store.wipeDeadline() else null
+        val ended = when {
+            ending == null -> null
+            ending.isSuccess -> ending.getOrNull()
+            else -> lastDeadline[prefs]
+        }
+        val all = if (deadline > 0L) {
+            base + (KEY_ENDED_WIPE_DEADLINE to REMOVED)
+        } else if (ended != null && ended > 0L) {
+            base + (KEY_ENDED_WIPE_DEADLINE to ended.toString())
+        } else {
+            base
+        }
         val recorded = deadline <= 0L || store.recordWipeDeadline(deadline)
-        if (!put(entries)) return false
+        if (!put(all)) {
+            // The new deadline is recorded outside: a marker of a countdown that ended
+            // must not hide it ([deadlineOnlyOutside]) when the file write was refused.
+            if (deadline > 0L && recorded) store.removeProtected(KEY_ENDED_WIPE_DEADLINE)
+            return false
+        }
         lastDeadline[prefs] = deadline
         prefs.edit { remove(KEY_PLAIN_WIPE_DEADLINE) }
         if (recorded && (deadline > 0L || store.recordWipeDeadline(0L))) return true
-        keepUnstored(entries)
+        keepUnstored(all)
         return false
     }
 
@@ -504,14 +526,31 @@ internal class EnforcementStateStore(
     }
 
     /**
-     * The deadline recorded outside the file when the file does not hold the same one, else
-     * 0: the write of a started countdown was refused, or the file was changed. 0 too
-     * while this process still has a deadline to store: it knows the countdown.
+     * The deadline recorded outside the file, whatever deadline the file holds, else
+     * 0: while the state is not COUNTDOWN_WIPE or WIPING it is the deadline of a
+     * countdown to take up, also when only the stored state was deleted or replaced
+     * ([SecurityStateRepository.readUnresumedDeadline]). 0 too for the record of an
+     * ended countdown whose removal was cut short ([putWithDeadline]), and while this
+     * process still has a deadline to store: it knows the countdown.
      */
     fun deadlineOnlyOutside(): Long = synchronized(deadlineLock) {
         if (unstored(KEY_WIPE_DEADLINE) != null) return@synchronized 0L
+        // Read too, so a Keystore failure meets [ProtectedPrefsStore.readNow].
+        store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)
         val outside = store.wipeDeadline().getOrNull() ?: return@synchronized 0L
-        if (store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull() == outside) 0L else outside
+        if (store.readProtectedValueOrNull(KEY_ENDED_WIPE_DEADLINE)?.toLongOrNull() == outside) 0L else outside
+    }
+
+    /**
+     * True when the deadline recorded outside the file is not the one the file
+     * holds, and is no record of an ended countdown: only then it is the countdown's
+     * ([SecurityStateRepository.isCountdownOnlyOutside]).
+     */
+    fun isDeadlineOnlyOutside(): Boolean = synchronized(deadlineLock) {
+        if (unstored(KEY_WIPE_DEADLINE) != null) return@synchronized false
+        val outside = store.wipeDeadline().getOrNull() ?: return@synchronized false
+        if (store.readProtectedValueOrNull(KEY_ENDED_WIPE_DEADLINE)?.toLongOrNull() == outside) return@synchronized false
+        store.readProtectedValueOrNull(KEY_WIPE_DEADLINE)?.toLongOrNull() != outside
     }
 
     /** Removes the record outside the file only; false when that failed. */

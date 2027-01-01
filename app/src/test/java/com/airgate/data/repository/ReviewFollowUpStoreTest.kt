@@ -16,6 +16,7 @@
 
 package com.airgate.data.repository
 
+import android.content.SharedPreferences
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
@@ -105,6 +106,54 @@ class ReviewFollowUpStoreTest {
         repository()
 
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    private class FailingCommitPrefs(private val inner: InMemorySharedPreferences = InMemorySharedPreferences()) : SharedPreferences by inner {
+        var failCommits = false
+        override fun edit(): SharedPreferences.Editor {
+            val editor = inner.edit()
+            return object : SharedPreferences.Editor by editor {
+                override fun commit(): Boolean = editor.commit() && !failCommits
+            }
+        }
+    }
+
+    private fun restore(prefs: SharedPreferences, copy: Map<String, Any?>) {
+        val editor = prefs.edit().clear()
+        copy.forEach { (key, value) ->
+            when (value) {
+                is String -> editor.putString(key, value)
+                is Long -> editor.putLong(key, value)
+                is Int -> editor.putInt(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+            }
+        }
+        editor.commit()
+    }
+
+    @Test
+    fun `a generation record that could not be saved is tried again at the next audit check`() {
+        val disk = FailingCommitPrefs()
+        val crypto = GenerationCrypto()
+        val first = SecurityStateRepository(disk, crypto) { 0L }
+        first.setStreak(1)
+        val old = HashMap(disk.all)
+        val recorded = crypto.generation ?: error("no generation was recorded")
+        first.setStreak(2)
+        crypto.generation = recorded
+        disk.failCommits = true
+
+        val opened = SecurityStateRepository(disk, crypto) { 0L }
+        assertEquals("not raised before the file is committed", recorded, crypto.generation)
+
+        disk.failCommits = false
+        opened.consumeStateTamperFlag()
+        assertEquals("tried again at the audit check", recorded + 1, crypto.generation)
+        assertFalse(ProtectedPrefsStore.consumeProcessTamperFlag())
+
+        restore(disk, old)
+        SecurityStateRepository(disk, crypto) { 0L }
+        assertTrue("the older copy is told apart", ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
     @Test

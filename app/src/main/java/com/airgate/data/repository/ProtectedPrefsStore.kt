@@ -350,8 +350,11 @@ internal class ProtectedPrefsStore(
      * Consumed by the periodic audit; consuming clears the flag across all repository instances.
      */
     fun consumeTamperFlag(): Boolean {
-        // A generation check a Keystore failure interrupted runs again at each audit tick.
-        if (generationUnchecked) synchronized(manifestLock) { if (generationUnchecked) checkGeneration() }
+        // A generation check a Keystore failure interrupted, and a record outside the file
+        // the file is ahead of, run again at each audit tick.
+        if (generationUnchecked || generationBehind) synchronized(manifestLock) {
+            if (generationUnchecked || generationBehind) checkGeneration()
+        }
         return consumeProcessTamperFlag()
     }
 
@@ -933,6 +936,14 @@ internal class ProtectedPrefsStore(
     private var generationUnchecked = false
 
     /**
+     * True while the file was found ahead of the generation held outside it and
+     * that record could not be raised yet: the file could not be put on disk, or
+     * the Keystore refused it. It runs again at each audit tick.
+     */
+    @Volatile
+    private var generationBehind = false
+
+    /**
      * Compares the file's write generation and content digest with the
      * generation held outside the file. Each protected write raises both, the
      * outside one only after the file is on disk, so the file can be ahead (a
@@ -943,8 +954,8 @@ internal class ProtectedPrefsStore(
      * latched. A good file that is ahead has its generation recorded now, so the
      * previous copy cannot be put back, but only once it is on disk: after a
      * refused write only this process sees it ahead, and a restart finds the file
-     * from before. Installs from before the generation have neither record and are
-     * not judged.
+     * from before; when that fails the record is tried again at each audit tick.
+     * Installs from before the generation have neither record and are not judged.
      */
     private fun checkGeneration() {
         generationUnchecked = true
@@ -953,6 +964,7 @@ internal class ProtectedPrefsStore(
         if (outside != null) outsideGenerationAtOpen = outside
         if (readStoredString(KEY_GENERATION) == null) {
             generationUnchecked = false
+            generationBehind = false
             if (outside != null) markTampered()
             return
         }
@@ -966,10 +978,23 @@ internal class ProtectedPrefsStore(
         generationUnchecked = false
         val inFile = record?.first
         if (inFile == null || inFile < (outside ?: 0L) || record.second != digestOf(protectedValues())) {
+            generationBehind = false
             markTampered()
-        } else if (inFile > (outside ?: 0L) && prefs.edit().commit()) {
-            recordGeneration(inFile)
+        } else if (inFile > (outside ?: 0L)) {
+            generationBehind = true
+            if (raiseOutsideGeneration(inFile)) generationBehind = false
+        } else {
+            generationBehind = false
         }
+    }
+
+    /**
+     * Puts the file on disk, then raises the generation held outside it to
+     * [generation]; false when either failed, so the next audit check tries again.
+     */
+    private fun raiseOutsideGeneration(generation: Long): Boolean {
+        if (!prefs.edit().commit()) return false
+        return recordGeneration(generation)
     }
 
     /**
@@ -1039,9 +1064,11 @@ internal class ProtectedPrefsStore(
         return next
     }
 
-    private fun recordGeneration(generation: Long) {
-        runCatching { keystore?.recordStateGeneration(generation) }
+    private fun recordGeneration(generation: Long): Boolean {
+        val ks = keystore ?: return false
+        return runCatching { ks.recordStateGeneration(generation) }
             .onSuccess { outsideGenerationAtOpen = maxOf(outsideGenerationAtOpen, generation) }
+            .isSuccess
     }
 
     /**

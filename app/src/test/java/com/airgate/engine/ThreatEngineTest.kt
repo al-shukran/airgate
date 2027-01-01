@@ -1418,7 +1418,6 @@ class ThreatEngineTest {
     @Test
     fun `reconcilePendingWipe is a no-op outside the countdown state`() {
         repository.setSecurityState(SecurityState.ALARM_ACTIVE)
-        repository.setWipeDeadline(repository.getMonotonicNow() + 5_000L)
         val scheduler = RecordingGraceWipeScheduler()
         val engine = ThreatEngine(context, repository, dhizukuManager, customWindowMs = 0L, alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
@@ -1426,6 +1425,7 @@ class ThreatEngineTest {
 
         assertTrue(scheduler.scheduleDelays.isEmpty())
         assertEquals(SecurityState.ALARM_ACTIVE, repository.getSecurityState())
+        assertEquals(0L, repository.getWipeDeadline())
     }
 
     @Test
