@@ -111,6 +111,14 @@ open class GraceWipeReceiver(
         deadline: Long,
         now: Long
     ) {
+        // A countdown that only the deadline outside the settings file still holds (its
+        // write was refused, or an older copy of the file was put back) is taken up
+        // before the state check, so an alarm that fires before the watchdog reconciles
+        // it is not spent.
+        val takenUp = managerFactory(context.applicationContext).use { dhizukuManager ->
+            ThreatEngine(context.applicationContext, repository, dhizukuManager).takeUpRecordedCountdown()
+        }
+        if (takenUp == null) return retryUnread(context, deadline, now)
         // A scheduled wipe is only valid while the countdown is still pending (the
         // owner never disarmed with the PIN) and the grace window has actually
         // elapsed. Pausing the watchdog does not stop a running countdown: only a
