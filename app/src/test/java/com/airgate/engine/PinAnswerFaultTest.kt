@@ -31,14 +31,19 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.service.PostureAudit
+import com.airgate.testutil.FailingCommits
 import com.airgate.testutil.FailingReadsCrypto
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
 import com.airgate.testutil.drainProtectedWrites
 import com.airgate.ui.components.AuthPinSubmitDecision
 import com.airgate.ui.components.decideAuthPinSubmit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -126,6 +131,14 @@ class PinAnswerFaultTest {
         drainProtectedWrites()
     }
 
+    /** A new process on the stored values only. */
+    private fun restart() {
+        prefs = prefs.afterRestart()
+        clearLatches()
+        watchdog = open()
+        app = open()
+    }
+
     private fun keyGone() { keys.remove(PIN_KEY) }
     private fun keyBack() { keys[PIN_KEY] = KEY }
 
@@ -192,7 +205,7 @@ class PinAnswerFaultTest {
         assertResponses(1)
         assertEquals(SecurityState.ARMED_COMPLIANT, state())
 
-        // The mark cannot be read while the new PIN is saved.
+        // The mark cannot be read while the new PIN is saved: the save is refused, not guessed.
         fresh()
         armed()
         keyGone()
@@ -205,6 +218,8 @@ class PinAnswerFaultTest {
                 if (reads == 2) crypto!!.failMacOnceFor += "pin_record"
             }
         }
+        assertFalse("the mark could not be read", app.releasePinKey())
+        crypto!!.onMac = {}
 
         setNewPin()
         assertEquals(AuthPinSubmitDecision.Unlock, tryPin())
@@ -258,6 +273,144 @@ class PinAnswerFaultTest {
         assertEquals(SecurityState.ARMED_COMPLIANT, state())
         auditChecks(30)
 
+        assertResponses(1)
+        assertEquals(SecurityState.ARMED_COMPLIANT, state())
+    }
+
+    /** A retried answer mark writes under the PIN lock and never overwrites a PIN saved meanwhile. */
+    @Test
+    fun `a retried answer mark does not overwrite a PIN saved meanwhile`() {
+        fresh()
+        armed()
+        setNewPin()
+        val firstHash = app.getPinData()!!.hash
+        crypto!!.failEncryptFor += "pin_record"
+        auditChecks()
+        assertResponses(1)
+        crypto!!.failEncryptFor.clear()
+
+        val manager = PinManager()
+        val salt = manager.generateSalt()
+        val hash = manager.hashPin(NEW_PIN + "1", salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM)
+        val reached = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var pause = true
+        crypto!!.onMac = { input ->
+            if (pause && input.startsWith("pin_record")) {
+                reached.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val retry = Thread { watchdog.storeUnstored() }.also { it.start() }
+        assertTrue("the retried mark reads the record", reached.await(5, TimeUnit.SECONDS))
+        pause = false
+        val saved = CountDownLatch(1)
+        var saveResult = false
+        val save = Thread {
+            saveResult = app.savePin(hash, salt, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM, currentPinVerified = true)
+            saved.countDown()
+        }.also { it.start() }
+        // A serialized save waits for the retried mark; either order keeps the newer PIN.
+        saved.await(500, TimeUnit.MILLISECONDS)
+        release.countDown()
+        retry.join(5_000)
+        save.join(5_000)
+        crypto!!.onMac = {}
+
+        assertTrue("the newer PIN was saved", saveResult)
+        val stored = app.getPinData()
+        assertFalse("the newer PIN is a new one", stored != null && stored.hash.contentEquals(firstHash))
+        assertTrue("the newer PIN stays stored", stored != null && stored.hash.contentEquals(hash))
+    }
+
+    /** A mark write refused by a full disk is tried again at the next check, before a restart. */
+    @Test
+    fun `a refused mark write is stored at the next check`() {
+        prefs = FailingCommits()
+        responses = 0
+        onResponse = {}
+        crypto = FailingReadsCrypto()
+        clearLatches()
+        armed()
+        val disk = prefs as FailingCommits
+        keyGone()
+        onResponse = { disk.failCommits = true }
+        auditChecks()
+        assertResponses(1)
+        onResponse = {}
+        disk.failCommits = false
+
+        watchdog.storeUnstored()
+        prefs = disk.afterRestart()
+        clearLatches()
+        watchdog = open()
+        app = open()
+
+        setNewPin()
+        assertEquals(AuthPinSubmitDecision.Unlock, tryPin())
+        disarm()
+        auditChecks(30)
+        assertResponses(1)
+        assertEquals(SecurityState.ARMED_COMPLIANT, state())
+    }
+
+    /** After a restart, a read fault at the new PIN save refuses the save and keeps the answered mark. */
+    @Test
+    fun `a read fault at the new PIN save after a restart refuses the save`() {
+        fresh()
+        armed()
+        keyGone()
+        auditChecks()
+        assertResponses(1)
+        restart()
+
+        var reads = 0
+        crypto!!.onMac = { input ->
+            if (input.startsWith("pin_record")) {
+                reads++
+                if (reads == 2) crypto!!.failMacOnceFor += "pin_record"
+            }
+        }
+        assertFalse("the mark could not be read", app.releasePinKey())
+        crypto!!.onMac = {}
+
+        assertTrue(app.releasePinKey())
+        reads = 0
+        crypto!!.onMac = { input ->
+            if (input.startsWith("pin_record")) {
+                reads++
+                if (reads == 2) crypto!!.failMacOnceFor += "pin_record"
+            }
+        }
+        assertFalse(app.savePin(ByteArray(32) { 5 }, SALT, PinManager.CURRENT_ITERATIONS, PinManager.KEYED_ALGORITHM))
+        crypto!!.onMac = {}
+
+        setNewPin()
+        assertEquals(AuthPinSubmitDecision.Unlock, tryPin())
+        disarm()
+        auditChecks(30)
+        assertResponses(1)
+        assertEquals(SecurityState.ARMED_COMPLIANT, state())
+    }
+
+    /** An answer decided for a usable PIN does not answer a later loss of it. */
+    @Test
+    fun `a stale answer does not hide a later loss of a plain PIN`() {
+        fresh()
+        armed()
+        crypto!!.failAll()
+        app.answerTamper()
+        crypto!!.failAll(false)
+        clearLatches()
+
+        keyGone()
+        setNewPin()
+        assertEquals(AuthPinSubmitDecision.Unlock, tryPin())
+        clearLatches()
+        auditChecks()
+        assertResponses(1)
+        disarm()
+        auditChecks(30)
         assertResponses(1)
         assertEquals(SecurityState.ARMED_COMPLIANT, state())
     }

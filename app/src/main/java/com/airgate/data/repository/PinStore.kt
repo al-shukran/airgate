@@ -213,20 +213,28 @@ internal class PinStore(
          */
         private val pendingAttempts = java.util.WeakHashMap<SharedPreferences, Int>()
 
-        /**
-         * The answered state of the PIN loss of each preferences file in this
-         * process: set when the tamper response for a lost PIN or for a PIN set
-         * without the old one is decided ([answerLoss], [answerUnanswered],
-         * [answerUnchecked]), and kept until the PIN is usable again ([endLoss]),
-         * a new PIN is saved ([savePin]) or a new loss is marked ([markLoss]).
-         * While set, every read reports the answer, also when the stored mark
-         * cannot be read now, and [storeUnstored] stores it once the Keystore can.
-         * Guarded by itself, never held across keystore work.
-         */
-        private val answeredPins = java.util.WeakHashMap<SharedPreferences, Boolean>()
+        /** What an answer decided in this process means for the stored PIN record. */
+        private enum class AnswerKind {
+            /** A loss was answered: `answered:` goes before the record ([answerLoss]). */
+            LOSS,
 
-        private fun isAnswered(prefs: SharedPreferences): Boolean =
-            synchronized(answeredPins) { answeredPins[prefs] == true }
+            /** How the PIN was set was answered: its mark goes ([answerUnanswered], [endLoss]). */
+            STRIP,
+
+            /** A response was decided while the record could not be read ([answerUnchecked]). */
+            UNCHECKED
+        }
+
+        /**
+         * An answer decided in this process whose mark is not stored yet: the raw
+         * stored record it was decided for, and what it means. The mark is the truth
+         * once stored; this only bridges a mark write that failed or was refused
+         * until [storeUnstored] stores it, and is dropped as soon as the stored
+         * record is a different one. Guarded by itself, never held across keystore work.
+         */
+        private class PendingAnswer(val raw: String?, val kind: AnswerKind)
+
+        private val pendingAnswers = java.util.WeakHashMap<SharedPreferences, PendingAnswer>()
     }
 
     /**
@@ -261,13 +269,30 @@ internal class PinStore(
     /**
      * Stores that the PIN is lost in place of its record, so a PIN key created
      * later never makes it read as a usable PIN that no try matches. The mark
-     * stays; an answer decided in this process is kept also when the mark cannot
-     * be read now. Returns false when it could not be stored.
+     * stays. A record that cannot be read now is left as it is: nothing is
+     * written over a mark that could not be read. Returns false when it could
+     * not be stored.
      */
     fun giveUpPin(): Boolean {
-        val value = runCatching { storedValue() }.getOrNull()
-        val mark = if (isAnsweredInMemory()) ANSWERED else MARKS.firstOrNull { value?.startsWith(it) == true }
-        return putRecord(mark.orEmpty() + LOST)
+        val value = try {
+            storedValue()
+        } catch (e: CryptoUnavailableException) {
+            return false
+        }
+        val pending = pendingConsistent()
+        val plain = value != null && MARKS.none { value.startsWith(it) }
+        val mark = when {
+            // An earlier answer is not about a plain record now on file.
+            plain -> {
+                forgetPending()
+                null
+            }
+            pending != null -> ANSWERED
+            else -> MARKS.firstOrNull { value?.startsWith(it) == true }
+        }
+        val stored = putRecord(mark.orEmpty() + LOST)
+        if (stored) forgetPending()
+        return stored
     }
 
     /**
@@ -278,32 +303,66 @@ internal class PinStore(
         val value = runCatching { storedValue() }.getOrElse { return }
         if (LOSS_MARKS.none { value?.startsWith(it) == true }) {
             // A waiting loss is a new one: an earlier answer does not answer it.
-            forgetAnswered()
+            forgetPending()
             putRecord(UNANSWERED + (value?.removePrefix(NEW_UNANSWERED) ?: LOST))
         }
     }
 
     /** Marks the loss of the stored PIN as answered: the tamper response for it was decided. */
     fun answerLoss() {
-        rememberAnswered()
-        val value = runCatching { storedValue() }.getOrElse { return }
-        if (value?.startsWith(ANSWERED) == true) return
-        putRecord(ANSWERED + (value?.removePrefix(UNANSWERED)?.removePrefix(NEW_UNANSWERED) ?: LOST))
+        val value = try {
+            storedValue()
+        } catch (e: CryptoUnavailableException) {
+            rememberPending(AnswerKind.LOSS)
+            return
+        }
+        if (value?.startsWith(ANSWERED) == true) {
+            forgetPending()
+            return
+        }
+        val target = ANSWERED + (value?.removePrefix(UNANSWERED)?.removePrefix(NEW_UNANSWERED) ?: LOST)
+        if (putRecord(target)) forgetPending() else rememberPending(AnswerKind.LOSS)
     }
 
     /** Removes the mark of [answerLoss]: the PIN is usable again, so its next loss is a new one. */
     fun endLoss() {
-        val value = runCatching { storedValue() }.getOrElse { return }
-        val mark = MARKS.firstOrNull { value?.startsWith(it) == true } ?: return forgetAnswered()
-        if (putRecord(value!!.removePrefix(mark))) forgetAnswered()
+        val value = try {
+            storedValue()
+        } catch (e: CryptoUnavailableException) {
+            return
+        }
+        val mark = MARKS.firstOrNull { value?.startsWith(it) == true } ?: run {
+            forgetPending()
+            return
+        }
+        if (putRecord(value!!.removePrefix(mark))) forgetPending() else rememberPending(AnswerKind.STRIP)
     }
 
-    /** True too while an answer was decided in this process and the mark cannot be read now. */
-    fun isLossAnswered(): Boolean {
-        if (isAnsweredInMemory()) return true
-        val answered = storedValue()?.startsWith(ANSWERED) == true
-        if (answered) rememberAnswered()
-        return answered
+    /**
+     * True when the loss of the stored PIN, or how a PIN set without the old one
+     * was set, was answered; null when the Keystore cannot read the mark: the
+     * answer is never guessed on a failed read.
+     */
+    fun isLossAnswered(): Boolean? = try {
+        val value = storedValue()
+        val pending = pendingConsistent()
+        when {
+            value?.startsWith(ANSWERED) == true -> {
+                forgetPending()
+                true
+            }
+            pending == null -> false
+            value == null -> pending.kind != AnswerKind.STRIP
+            value.startsWith(UNANSWERED) || value.startsWith(NEW_UNANSWERED) -> true
+            pending.kind == AnswerKind.LOSS -> true
+            else -> {
+                // A plain record: an answer decided for another one is not about it.
+                forgetPending()
+                false
+            }
+        }
+    } catch (e: CryptoUnavailableException) {
+        null
     }
 
     /**
@@ -321,70 +380,109 @@ internal class PinStore(
 
     /** True while no audit check has answered how the stored PIN was set; false too while that cannot be read. */
     fun isUnanswered(): Boolean {
-        if (isAnsweredInMemory()) return false
-        return runCatching { storedValue() }.getOrNull()?.let { it.startsWith(UNANSWERED) || it.startsWith(NEW_UNANSWERED) } == true
+        val value = runCatching { storedValue() }.getOrNull()
+        val pending = pendingConsistent()
+        if (value?.startsWith(ANSWERED) == true) {
+            forgetPending()
+            return false
+        }
+        if (value?.startsWith(UNANSWERED) == true || value?.startsWith(NEW_UNANSWERED) == true) {
+            return pending == null
+        }
+        if (value != null && pending != null && pending.kind != AnswerKind.LOSS) forgetPending()
+        return false
     }
 
     /** The tamper response for a PIN that [isUnanswered] was decided. */
     fun answerUnanswered() {
-        val value = runCatching { storedValue() }.getOrNull()
-        if (value == null) {
-            if (prefs.contains(KEY_PIN_RECORD)) rememberAnswered()
+        val value = try {
+            storedValue()
+        } catch (e: CryptoUnavailableException) {
+            rememberPending(AnswerKind.STRIP)
             return
         }
-        if (value.startsWith(ANSWERED)) return rememberAnswered()
-        val mark = when {
-            value.startsWith(UNANSWERED) -> UNANSWERED
-            value.startsWith(NEW_UNANSWERED) -> NEW_UNANSWERED
-            else -> return forgetAnswered()
+        when {
+            value == null -> if (prefs.contains(KEY_PIN_RECORD)) rememberPending(AnswerKind.UNCHECKED) else forgetPending()
+            value.startsWith(ANSWERED) -> forgetPending()
+            value.startsWith(UNANSWERED) || value.startsWith(NEW_UNANSWERED) -> {
+                val target = value.removePrefix(UNANSWERED).removePrefix(NEW_UNANSWERED)
+                if (putRecord(target)) forgetPending() else rememberPending(AnswerKind.STRIP)
+            }
+            else -> forgetPending()
         }
-        rememberAnswered()
-        if (putRecord(value.removePrefix(mark))) forgetAnswered()
     }
 
     /**
      * The tamper response was decided while the PIN could not be checked: a waiting
      * loss counts as answered, and a waiting new PIN stops waiting without becoming
-     * a lost one. Kept in memory until it can be stored.
+     * a lost one. Stored when the record can be written, and tried again until then.
      */
     fun answerUnchecked() {
-        val value = runCatching { storedValue() }.getOrNull()
-        if (value == null) {
-            if (prefs.contains(KEY_PIN_RECORD)) rememberAnswered()
+        val value = try {
+            storedValue()
+        } catch (e: CryptoUnavailableException) {
+            rememberPending(AnswerKind.UNCHECKED)
             return
         }
         when {
-            value.startsWith(ANSWERED) -> rememberAnswered()
+            value == null -> if (prefs.contains(KEY_PIN_RECORD)) rememberPending(AnswerKind.UNCHECKED) else forgetPending()
+            value.startsWith(ANSWERED) -> forgetPending()
             value.startsWith(UNANSWERED) -> answerLoss()
             value.startsWith(NEW_UNANSWERED) -> {
-                rememberAnswered()
-                if (putRecord(value.removePrefix(NEW_UNANSWERED))) forgetAnswered()
+                if (putRecord(value.removePrefix(NEW_UNANSWERED))) forgetPending() else rememberPending(AnswerKind.STRIP)
             }
-            else -> forgetAnswered()
+            else -> forgetPending()
         }
     }
 
-    private fun isAnsweredInMemory(): Boolean = isAnswered(prefs)
+    /** The raw stored record, as the file holds it now: what tells one record from another. */
+    private fun rawRecord(): String? = runCatching { prefs.getString(KEY_PIN_RECORD, null) }.getOrNull()
 
-    private fun rememberAnswered() {
-        synchronized(answeredPins) { answeredPins[prefs] = true }
+    /** The answer waiting to be stored, unless the stored record is no longer the one it answered. */
+    private fun pendingConsistent(): PendingAnswer? {
+        val pending = synchronized(pendingAnswers) { pendingAnswers[prefs] } ?: return null
+        if (pending.raw != rawRecord()) {
+            synchronized(pendingAnswers) { if (pendingAnswers[prefs] === pending) pendingAnswers.remove(prefs) }
+            return null
+        }
+        return pending
     }
 
-    private fun forgetAnswered() {
-        synchronized(answeredPins) { answeredPins.remove(prefs) }
+    private fun rememberPending(kind: AnswerKind) {
+        synchronized(pendingAnswers) { pendingAnswers[prefs] = PendingAnswer(rawRecord(), kind) }
     }
 
-    /** Stores the answer kept in memory when the stored mark is not there yet. */
+    private fun forgetPending() {
+        synchronized(pendingAnswers) { pendingAnswers.remove(prefs) }
+    }
+
+    /** Stores an answer decided in this process whose mark write failed or was refused. */
     private fun storeAnswer() {
-        if (!isAnsweredInMemory() || !prefs.contains(KEY_PIN_RECORD)) return
-        val value = runCatching { storedValue() }.getOrElse { return }
-        when {
-            value == null -> putRecord(ANSWERED + LOST)
-            value.startsWith(UNANSWERED) -> putRecord(ANSWERED + value.removePrefix(UNANSWERED).removePrefix(NEW_UNANSWERED))
-            value.startsWith(NEW_UNANSWERED) -> if (putRecord(value.removePrefix(NEW_UNANSWERED))) forgetAnswered()
-            value.startsWith(ANSWERED) -> Unit
-            else -> forgetAnswered()
+        val pending = pendingConsistent() ?: return
+        val value = try {
+            storedValue()
+        } catch (e: CryptoUnavailableException) {
+            return
         }
+        val target: String? = when {
+            value?.startsWith(ANSWERED) == true -> null
+            value == null -> when {
+                pending.kind == AnswerKind.LOSS -> ANSWERED + LOST
+                pending.kind == AnswerKind.UNCHECKED && prefs.contains(KEY_PIN_RECORD) -> ANSWERED + LOST
+                else -> null
+            }
+            pending.kind == AnswerKind.LOSS ||
+                pending.kind == AnswerKind.UNCHECKED && value.startsWith(UNANSWERED) ->
+                ANSWERED + value.removePrefix(UNANSWERED).removePrefix(NEW_UNANSWERED)
+            value.startsWith(UNANSWERED) || value.startsWith(NEW_UNANSWERED) ->
+                value.removePrefix(UNANSWERED).removePrefix(NEW_UNANSWERED)
+            else -> null
+        }
+        if (target == null) {
+            forgetPending()
+            return
+        }
+        if (putRecord(target)) forgetPending()
     }
 
     /**
@@ -395,7 +493,8 @@ internal class PinStore(
         if (prefs.contains(KEY_PIN_RECORD)) store.readProtectedValue(KEY_PIN_RECORD) else null
     }
 
-    private fun putRecord(value: String): Boolean = store.protectedPutAll(listOf(KEY_PIN_RECORD to value))
+    private fun putRecord(value: String): Boolean =
+        store.protectedPutAll(listOf(KEY_PIN_RECORD to value), undoRefused = true)
 
     /**
      * Persists the complete PIN credential as one atomic, versioned record.
@@ -425,7 +524,7 @@ internal class PinStore(
         val waiting = unanswered || (ProtectedPrefsStore.readNow { isUnanswered() } ?: return false)
         val value = if (waiting) NEW_UNANSWERED + record else record
         val saved = store.protectedPutAll(listOf(KEY_PIN_RECORD to value), undoRefused = true)
-        if (saved) forgetAnswered()
+        if (saved) forgetPending()
         return saved
     }
 
@@ -549,7 +648,7 @@ internal class PinStore(
 
     /**
      * Writes again a count that could not be stored, such as the reset after the right
-     * PIN, and an answered state kept in memory whose mark could not be stored yet.
+     * PIN, and an answer decided in this process whose mark write failed or was refused.
      */
     fun storeUnstored() {
         synchronized(lockoutLock) {
