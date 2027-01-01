@@ -234,10 +234,12 @@ class SecurityStateRepository(
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
-            if (store.storeLostValues(::knownValues, mark)) {
-                keyLossStored()
-                ProtectedPrefsStore.consumeProcessTamperFlag()
+            // Storing the loss and the clock rewrite that follows are one step for
+            // a clock reading: it sees the anchor before or after it, never between.
+            val stored = synchronized(MonotonicClock.lock) {
+                store.storeLostValues(::knownValues, mark).also { if (it) keyLossStored() }
             }
+            if (stored) ProtectedPrefsStore.consumeProcessTamperFlag()
         }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
         store.consumeTamperFlag() || unanswered
@@ -254,8 +256,12 @@ class SecurityStateRepository(
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
         // In one step for [consumeStateTamperFlag]: a loss it stores in between would be kept as answered.
         val lossStored = synchronized(pinWriteLock) {
-            store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also { stored ->
-                if (stored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
+            // The replacement and the clock rewrite that follows are one step for
+            // a clock reading: it sees the anchor before or after it, never between.
+            synchronized(MonotonicClock.lock) {
+                store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also { stored ->
+                    if (stored) keyLossStored() else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
+                }
             }
         }
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))

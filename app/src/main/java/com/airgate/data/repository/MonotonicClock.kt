@@ -95,7 +95,7 @@ internal class MonotonicClock(
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
 
-    private companion object {
+    internal companion object {
         const val KEY_ANCHOR = "monotonic_clock_anchor"
         const val KEY_ANCHOR_ELAPSED = "monotonic_clock_anchor_elapsed"
         const val KEY_ANCHOR_BOOT = "monotonic_clock_anchor_boot"
@@ -290,6 +290,9 @@ internal class MonotonicClock(
 
     /** Null when the Keystore could not check it now. */
     private fun isTampered(store: ProtectedPrefsStore, values: Persisted): Boolean? {
+        // While a replaced key's loss is not stored, the anchor may still be the
+        // one written under the old key: no check can tell tamper from it.
+        if (store.isLossUnstored()) return null
         // Once MACs are in use, every persisted anchor carries one.
         if (values.mac == null) {
             return macOn || prefs in markerQueued ||

@@ -229,18 +229,103 @@ internal class PinStore(
      * The stored credential; the keystore key of a keyed record is not checked
      * here. A record that cannot be read latches tamper, unless its value carries
      * a mark ([isMarked]). A Keystore failure does not.
+     *
+     * A lost PIN latches tamper only after the stored values are read again
+     * under the store write lock and the same bytes are still stored, so a
+     * refused save put back or a new PIN saved meanwhile latches nothing.
      */
     fun readPin(): StoredPin = try {
-        if (!isPinStored() && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
-            StoredPin.NotSet
-        } else {
-            readPinData()?.let { StoredPin.Usable(it) } ?: run {
-                if (!isMarked()) ProtectedPrefsStore.markTampered()
-                StoredPin.Lost
-            }
-        }
+        readPinConfirmed()
     } catch (e: CryptoUnavailableException) {
         StoredPin.CouldNotCheck
+    }
+
+    /** The raw stored PIN values read at one moment: the single record, or the pair of legacy keys. */
+    private data class PinRaw(val record: String?, val hash: String?, val salt: String?)
+
+    private sealed class PinRead {
+        class Usable(val data: PinData) : PinRead()
+        object NotSet : PinRead()
+
+        /** Lost: [marked] when the value carries a mark answering its loss. */
+        class Lost(val marked: Boolean) : PinRead()
+
+        fun toStored(): StoredPin = when (this) {
+            is Usable -> StoredPin.Usable(data)
+            NotSet -> StoredPin.NotSet
+            is Lost -> StoredPin.Lost
+        }
+    }
+
+    private fun readPinConfirmed(): StoredPin {
+        while (true) {
+            val raw = readPinRaw()
+            when (val read = readPinOnce(raw)) {
+                is PinRead.Usable, PinRead.NotSet -> return read.toStored()
+                is PinRead.Lost -> {
+                    if (read.marked) return StoredPin.Lost
+                    var same = false
+                    var confirmed: PinRead? = null
+                    store.underWriteLock {
+                        val current = readPinRaw()
+                        same = current == raw
+                        confirmed = readPinOnce(current)
+                    }
+                    val outcome = confirmed!!
+                    when {
+                        outcome !is PinRead.Lost -> return outcome.toStored()
+                        outcome.marked -> return StoredPin.Lost
+                        same -> {
+                            ProtectedPrefsStore.markTampered()
+                            return StoredPin.Lost
+                        }
+                        // The stored values changed meanwhile: verify what is stored now.
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readPinRaw(): PinRaw = PinRaw(
+        record = store.rawStored(KEY_PIN_RECORD),
+        hash = store.rawStored(KEY_PIN_HASH),
+        salt = store.rawStored(KEY_PIN_SALT)
+    )
+
+    /** One read of the PIN from [raw]; throws [CryptoUnavailableException] when the Keystore failed. */
+    private fun readPinOnce(raw: PinRaw): PinRead {
+        if (raw.record == null) {
+            val stored = raw.hash != null && raw.salt != null
+            if (!stored && !store.wasWrittenOrThrow(KEY_PIN_RECORD)) return PinRead.NotSet
+        }
+        if (raw.record != null || store.wasWrittenOrThrow(KEY_PIN_RECORD)) {
+            // The record is the source of truth once written. A present-but-
+            // unreadable or deleted record is tamper/corruption and fails closed:
+            // it never falls through to a legacy credential, so a downgrade
+            // cannot mask a corrupted or deleted record.
+            val record = raw.record ?: return PinRead.Lost(marked = false)
+            val value = store.unprotectOrThrow(KEY_PIN_RECORD, record) ?: return PinRead.Lost(marked = false)
+            val marked = MARKS.any { value.startsWith(it) }
+            val data = parseRecord(MARKS.fold(value) { v, mark -> v.removePrefix(mark) })
+            return if (data != null) PinRead.Usable(data) else PinRead.Lost(marked)
+        }
+        val hashRaw = raw.hash ?: return PinRead.Lost(marked = false)
+        val saltRaw = raw.salt ?: return PinRead.Lost(marked = false)
+        val hashB64 = store.unprotectOrThrow(KEY_PIN_HASH, hashRaw) ?: return PinRead.Lost(marked = false)
+        val saltB64 = store.unprotectOrThrow(KEY_PIN_SALT, saltRaw) ?: return PinRead.Lost(marked = false)
+        if (hashB64.isEmpty() || saltB64.isEmpty()) return PinRead.Lost(marked = false)
+        return try {
+            val data = PinData(
+                hash = Base64.getDecoder().decode(hashB64),
+                salt = Base64.getDecoder().decode(saltB64),
+                iterations = prefs.getInt(KEY_PIN_ITERATIONS, PinManager.DEFAULT_ITERATIONS),
+                algorithm = prefs.getString(KEY_PIN_ALGORITHM, PinManager.DEFAULT_ALGORITHM)
+                    ?: PinManager.DEFAULT_ALGORITHM
+            )
+            PinRead.Usable(data)
+        } catch (e: Exception) {
+            PinRead.Lost(marked = false)
+        }
     }
 
     /**
