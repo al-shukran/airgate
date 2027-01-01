@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- A phone whose key was replaced under 0.1.3 or 0.1.4 keeps starting the tamper response after the update: those versions did not store the lost values again under the new key, so the values still fail their check and start the response again when they are read. They are not repaired silently, because that would hide a real edit.
+
 ## [0.1.7] - 2027-01-02
 
 ### Security
