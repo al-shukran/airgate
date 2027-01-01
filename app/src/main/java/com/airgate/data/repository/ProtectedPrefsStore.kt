@@ -118,6 +118,20 @@ internal class ProtectedPrefsStore(
         private val refusedLoss = java.util.WeakHashMap<SharedPreferences, Map<String, String>>()
 
         /**
+         * Protected writes made while a key replacement switches keys, by preferences
+         * file: the plaintext they stored (null for a removal) and the raw old-key value
+         * they committed. [storeLostValues] stores them again under the new key instead
+         * of losing them. Guarded by [manifestLock].
+         */
+        private val pendingWrites = java.util.WeakHashMap<SharedPreferences, MutableMap<String, PendingWrite>>()
+
+        /** Key replacements between their start and their key switch. Guarded by [manifestLock]. */
+        private var activeKeyReplacements = 0
+
+        /** A protected write made during a key switch: [plain] null is a removal. */
+        private class PendingWrite(val plain: String?, val raw: String?)
+
+        /**
          * True when any previously integrity-protected value failed to verify/decrypt
          * across any store instance in the process. Consumed by the periodic audit;
          * consuming clears the flag atomically.
@@ -294,8 +308,8 @@ internal class ProtectedPrefsStore(
      * The replacement and its proof run outside [manifestLock], so protected writes
      * and opening a repository do not wait for them. Only switching the stores to the
      * new keys holds the lock: a write that began with the old keys is stored before
-     * that switch or waits for it, so no value encrypted under an old key lands after
-     * the switch without being seen by [storeLostValues].
+     * that switch, or recorded in [pendingWrites] while the switch runs and stored
+     * under the new key by [storeLostValues].
      */
     fun replaceLostKeys(known: () -> Map<String, String>, unanswered: String): Boolean =
         replaceLostKeysAndStore(known, unanswered).stored
@@ -303,8 +317,18 @@ internal class ProtectedPrefsStore(
     /** Like [replaceLostKeys], also reporting [LossWrite.changed]. */
     fun replaceLostKeysAndStore(known: () -> Map<String, String>, unanswered: String): LossWrite {
         if (injectedCrypto != null) return LossWrite(false)
-        cryptoFactory(KeyCreation.REPLACE)
-        synchronized(manifestLock) { keyReplacements.incrementAndGet() }
+        synchronized(manifestLock) { activeKeyReplacements++ }
+        try {
+            cryptoFactory(KeyCreation.REPLACE)
+        } finally {
+            synchronized(manifestLock) {
+                keyReplacements.incrementAndGet()
+                activeKeyReplacements--
+                if (activeKeyReplacements == 0 && !KeystoreManager.keyReplaced.get()) {
+                    pendingWrites.clear()
+                }
+            }
+        }
         if (!isLossUnstored()) return LossWrite(false)
         return storeLostValues(known, unanswered to "true")
     }
@@ -325,11 +349,34 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * Records a protected write made while a key replacement switches keys. Caller holds [manifestLock].
+     * Its outcome is preserved under the new key by [storeLostValues].
+     */
+    private fun notePendingWritesLocked(entries: List<Pair<String, String>>, removals: Collection<String>) {
+        if (activeKeyReplacements == 0) return
+        val pending = pendingWrites.getOrPut(prefs) { HashMap() }
+        for ((key, plain) in entries) {
+            val raw = readStoredString(key) ?: continue
+            pending[key] = PendingWrite(plain, raw)
+        }
+        for (key in removals) pending[key] = PendingWrite(null, null)
+    }
+
+    /** Forgets pending writes that a newer successful write replaced. Caller holds [manifestLock]. */
+    private fun forgetPendingWritesLocked(keys: Collection<String>) {
+        if (activeKeyReplacements != 0) return
+        val pending = pendingWrites[prefs] ?: return
+        keys.forEach { pending.remove(it) }
+        if (pending.isEmpty()) pendingWrites.remove(prefs)
+    }
+
+    /**
      * Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys].
      * The values are checked and encrypted outside [manifestLock]; only committing the values,
      * the manifest and the generation holds it. A tampered value changed since a refused write
      * of the lost values, or while this runs, is stored as [LOST] and gets a response of its
-     * own; a valid write made while this runs is kept.
+     * own; a valid write made while this runs is kept. A write made while the keys were
+     * being switched ([pendingWrites]) is stored under the new key as written.
      */
     fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): LossWrite =
         // Quiet: the manifest and the generation are lost too, and the mark stands for all of it.
@@ -340,10 +387,18 @@ internal class ProtectedPrefsStore(
         val epoch = keyReplacements.get()
         val snapshot: Map<String, String>
         val prior: Map<String, String>?
+        val pending: Map<String, PendingWrite>
         synchronized(manifestLock) {
             snapshot = protectedValues().filterKeys { it != KEY_MANIFEST && it != KEY_GENERATION && it != mark.first }
             prior = refusedLoss[prefs]?.filterKeys { it != mark.first }
+            pending = pendingWrites[prefs]
+                ?.filterKeys { it != KEY_MANIFEST && it != KEY_GENERATION && it != mark.first }
+                ?.toMap()
+                .orEmpty()
         }
+        val pendingRemovals = pending.filterValues { it.plain == null }.keys
+        fun pendingPut(key: String, raw: String?): String? =
+            pending[key]?.takeIf { it.plain != null && it.raw == raw }?.plain
         val verified = HashMap<String, String?>()
         for ((key, raw) in snapshot) {
             verified[key] = try {
@@ -356,19 +411,29 @@ internal class ProtectedPrefsStore(
         val deleted = mutableSetOf<String>()
         if (prior != null) {
             for (key in prior.keys + snapshot.keys) {
+                if (key in pendingRemovals) continue
                 val before = prior[key]
                 val now = snapshot[key]
                 if (before == now) continue
-                if (now == null) deleted += key else if (verified[key] == null) changed = true
+                if (now == null) deleted += key
+                else if (pendingPut(key, now) == null && verified[key] == null) changed = true
             }
         }
         val values = known()
         val prepared = HashMap<String, String>()
         val toEncrypt = LinkedHashMap<String, String>()
         for ((key, raw) in snapshot) {
-            if (verified[key] == null) toEncrypt[key] = values[key] ?: LOST
+            if (key in pendingRemovals) continue
+            val pendingPlain = pendingPut(key, raw)
+            if (pendingPlain != null) {
+                toEncrypt[key] = pendingPlain
+            } else if (verified[key] == null) {
+                toEncrypt[key] = values[key] ?: LOST
+            }
         }
-        for (key in deleted) toEncrypt[key] = LOST
+        for (key in deleted) {
+            if (key !in pendingRemovals) toEncrypt[key] = LOST
+        }
         for ((key, plain) in toEncrypt) {
             try {
                 prepared[key] = protectString(key, plain)
@@ -421,20 +486,25 @@ internal class ProtectedPrefsStore(
         } catch (e: CryptoUnavailableException) {
             return failedCommit(snapshot, initialChanged, keepPrior = true)
         }
+        val pendingRemovals = pendingWrites[prefs]
+            ?.filterKeys { it != KEY_MANIFEST && it != KEY_GENERATION && it != mark.first }
+            ?.filterValues { it.plain == null }
+            ?.keys
+            .orEmpty()
         // The generation in the file is lost: the next one follows the one outside it, read again now.
         generationUnchecked = true
         var tampered = initialChanged
         val toPut = LinkedHashMap<String, String>()
         try {
             for (key in deleted) {
-                if (key == mark.first || key in snapshot || key in current) continue
+                if (key == mark.first || key in snapshot || key in current || key in pendingRemovals) continue
                 if (manifestKeys?.contains(key) == true) {
                     tampered = true
                     toPut[key] = prepared[key] ?: protectString(key, LOST)
                 }
             }
             for ((key, raw) in snapshot) {
-                if (key == mark.first) continue
+                if (key == mark.first || key in pendingRemovals) continue
                 val now = current[key]
                 if (now == raw) {
                     prepared[key]?.let { toPut[key] = it }
@@ -445,7 +515,7 @@ internal class ProtectedPrefsStore(
                 }
             }
             for ((key, now) in current) {
-                if (key == mark.first || key in snapshot) continue
+                if (key == mark.first || key in snapshot || key in pendingRemovals) continue
                 val triage = triageChanged(key, now, manifestKeys)
                 if (triage.tamper) tampered = true
                 triage.blob?.let { toPut[key] = it }
@@ -454,9 +524,14 @@ internal class ProtectedPrefsStore(
         } catch (e: IllegalStateException) {
             return failedCommit(current, tampered, keepPrior = false)
         }
-        val stored = writeProtectedLocked(toPut.map { (key, blob) -> key to blob }, keyLost = true)
+        val stored = writeProtectedLocked(
+            toPut.map { (key, blob) -> key to blob },
+            keyLost = true,
+            remove = pendingRemovals
+        )
         if (stored) {
             refusedLoss.remove(prefs)
+            pendingWrites.remove(prefs)
             KeystoreManager.keyReplaced.set(false)
             return LossWrite(true, tampered)
         }
@@ -735,6 +810,11 @@ internal class ProtectedPrefsStore(
                     markOperationalFailure()
                     return false
                 }
+                if (activeKeyReplacements > 0) {
+                    notePendingWritesLocked(listOf(key to value), emptyList())
+                } else {
+                    forgetPendingWritesLocked(listOf(key))
+                }
                 if (manifest?.first == true) anchor()
                 manifest?.let { noteStoredManifest(it.blob, it.keys) }
                 recordGeneration(generation)
@@ -778,7 +858,15 @@ internal class ProtectedPrefsStore(
                 // protectString already recorded the failure; nothing was written.
                 return false
             }
-            return writeProtectedLocked(protected, keyLost, undoRefused, remove)
+            val committed = writeProtectedLocked(protected, keyLost, undoRefused, remove)
+            if (committed) {
+                if (activeKeyReplacements > 0) {
+                    notePendingWritesLocked(entries, remove)
+                } else {
+                    forgetPendingWritesLocked(entries.map { it.first } + remove)
+                }
+            }
+            return committed
         }
     }
 
@@ -840,6 +928,8 @@ internal class ProtectedPrefsStore(
      */
     fun removeProtected(vararg keys: String) {
         synchronized(manifestLock) {
+            val replacing = activeKeyReplacements > 0
+            if (replacing) notePendingWritesLocked(emptyList(), keys.toList())
             // A manifest the Keystore cannot read now is not rewritten: the values stay.
             val manifest = try {
                 readManifestOrThrow(toWrite = true)
@@ -847,7 +937,10 @@ internal class ProtectedPrefsStore(
                 return
             }
             val present = keys.filter { prefs.contains(it) || manifest?.contains(it) == true }
-            if (present.isEmpty()) return
+            if (present.isEmpty()) {
+                if (!replacing) forgetPendingWritesLocked(keys.toList())
+                return
+            }
             val editor = prefs.edit()
             val changes = mutableMapOf<String, String?>()
             present.forEach {
@@ -868,6 +961,7 @@ internal class ProtectedPrefsStore(
                 return
             }
             if (editor.commit()) {
+                if (!replacing) forgetPendingWritesLocked(keys.toList())
                 recordGeneration(generation)
                 manifestWrite?.let { (blob, keys) -> noteStoredManifest(blob, keys) }
             }

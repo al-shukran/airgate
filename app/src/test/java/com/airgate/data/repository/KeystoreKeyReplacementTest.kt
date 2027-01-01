@@ -294,6 +294,65 @@ class KeystoreKeyReplacementTest {
     }
 
     @Test
+    fun `a protected value outside the known ones written while a key is replaced is kept`() {
+        val watchdog = SecurityStateRepository(prefs)
+        watchdog.saveConfig(CONFIG)
+        val values = ProtectedPrefsStore(prefs)
+        val keptKey = "protected_value_kept"
+        val batchKey = "protected_value_batch"
+        val removedKey = "protected_value_removed"
+        assertTrue(values.protectedPutString(keptKey, "before"))
+        assertTrue(values.protectedPutString(removedKey, "before"))
+        assertEquals("before", values.protectedGetString(keptKey, ""))
+        failTwice(watchdog)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val hooked = AtomicBoolean(false)
+        FakeAndroidKeyStore.Registry.onGenerate = { alias ->
+            if (alias == MAC_KEY && hooked.compareAndSet(false, true)) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val replaced = AtomicBoolean(false)
+        val replacement = thread {
+            ProtectedPrefsStore.markOperationalFailure()
+            replaced.set(watchdog.consumeKeystoreOutage())
+        }
+        val wrote = AtomicBoolean(false)
+        var writer: Thread? = null
+        try {
+            assertTrue("the replacement starts", entered.await(5, TimeUnit.SECONDS))
+            writer = thread {
+                val put = values.protectedPutString(keptKey, "kept")
+                val batch = values.protectedPutAll(listOf(batchKey to "batched", keptKey to "updated"))
+                values.removeProtected(removedKey)
+                wrote.set(put && batch)
+            }
+            writer.join(1_000)
+            assertFalse("a protected write waits for the key replacement", writer.isAlive)
+            release.countDown()
+            replacement.join(10_000)
+            writer.join(10_000)
+            assertFalse("the replacement finishes", replacement.isAlive)
+            assertFalse("the write finishes", writer.isAlive)
+            assertTrue("the response starts", replaced.get())
+            assertTrue("the write lands", wrote.get())
+            val reader = ProtectedPrefsStore(prefs)
+            assertEquals("updated", reader.protectedGetString(keptKey, ""))
+            assertEquals("batched", reader.protectedGetString(batchKey, ""))
+            assertFalse("a removal during the replacement stays removed", prefs.contains(removedKey))
+            assertNull("a removed value reads as absent", reader.readProtectedValueOrNull(removedKey))
+            assertFalse("a value lost with the key latched tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+        } finally {
+            release.countDown()
+            replacement.join(10_000)
+            writer?.join(10_000)
+            FakeAndroidKeyStore.Registry.onGenerate = {}
+        }
+    }
+
+    @Test
     fun `a repository opens and a write lands while the lost values are rewritten`() {
         val memory = InMemorySharedPreferences()
         val entered = CountDownLatch(1)
