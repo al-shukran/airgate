@@ -16,17 +16,10 @@
 
 package com.airgate.ui.alarm
 
-import android.content.Context
 import android.content.Intent
 
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -57,6 +50,7 @@ import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
+import com.airgate.service.AlarmSiren
 import com.airgate.ui.components.CapsuleStyle
 import com.airgate.ui.components.PinVerifyDialog
 import com.airgate.ui.components.PrimaryActionButton
@@ -67,8 +61,6 @@ import kotlinx.coroutines.launch
 
 class AlarmActivity : ComponentActivity() {
 
-    private var mediaPlayer: MediaPlayer? = null
-    private var vibrator: Vibrator? = null
     private lateinit var repository: SecurityStateRepository
     private lateinit var threatEngine: ThreatEngine
     private lateinit var dhizukuManager: DhizukuManager
@@ -117,7 +109,7 @@ class AlarmActivity : ComponentActivity() {
         savedInstanceState?.getString(STATE_BREACH_CATEGORY)?.let { breachCategory = it }
         savedInstanceState?.getString(STATE_BREACH_DESCRIPTION)?.let { breachDescription = it }
 
-        startAlarmAudioAndVibration()
+        startAlarmSiren()
         // The disarm queued before the recreation may not have landed yet: decide again once it has.
         if (disarmVerified) {
             SecurityStateRepository.afterWrites {
@@ -231,7 +223,7 @@ class AlarmActivity : ComponentActivity() {
     }
 
     private fun closeAlarm() {
-        stopAlarmAudioAndVibration()
+        AlarmSiren.current()?.stop()
         finish()
     }
 
@@ -270,56 +262,15 @@ class AlarmActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         dhizukuManager.close()
-        stopAlarmAudioAndVibration()
+        AlarmSiren.current()?.stop()
     }
 
-    private fun startAlarmAudioAndVibration() {
-        try {
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            mediaPlayer = MediaPlayer().apply {
-                setDataSource(applicationContext, alarmUri)
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                isLooping = true
-                prepare()
-                start()
-            }
-        } catch (e: Exception) {
-            // Audio setup fallback
-        }
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vibratorManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                vibrator = vibratorManager.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            }
-
-            val pattern = longArrayOf(0, 500, 200, 500)
-            vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
-        } catch (e: Exception) {
-            // Vibration fallback
-        }
-    }
-
-    private fun stopAlarmAudioAndVibration() {
-        try {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-            mediaPlayer = null
-        } catch (e: Exception) {}
-
-        try {
-            vibrator?.cancel()
-            vibrator = null
-        } catch (e: Exception) {}
+    /**
+     * Delegates to the process's single siren: the service's one when it runs, so the alarm
+     * screen never starts a second player over a siren already sounding.
+     */
+    private fun startAlarmSiren() {
+        AlarmSiren.obtain(applicationContext).start()
     }
 }
 

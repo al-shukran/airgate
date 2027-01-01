@@ -23,7 +23,10 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.domain.model.BreachEvent
+import com.airgate.service.AlarmSiren
 import com.airgate.ui.alarm.AlarmActivity
 
 /**
@@ -118,6 +121,7 @@ open class AlarmNotifier(
     private val logError: (String, Throwable) -> Unit = { message, throwable -> safeLog { Log.e(TAG, message, throwable) } }
 ) {
     open fun launch(event: BreachEvent) {
+        onAlarmStarted()
         val category = event.violationType.scoringGroup.displayName
         val description = event.violationType.description
         // Derive requestCode / notification id from the breach so distinct events
@@ -136,6 +140,7 @@ open class AlarmNotifier(
     }
 
     open fun launchCountdown() {
+        onAlarmStarted()
         // The countdown is the owner's last window to cancel the wipe, so it gets
         // its own full-screen-intent notification (with a dedicated id) — never rely
         // on the BAL-prone direct launch alone to surface the countdown.
@@ -148,11 +153,22 @@ open class AlarmNotifier(
      * the owner must see the failure instead of believing the wipe succeeded.
      */
     open fun launchWipeFailure() {
+        onAlarmStarted()
         launchAlarmActivity(
             WIPE_FAILED_CATEGORY,
             "The wipe was rejected by the system; device data has not been erased.",
             isCountdown = false
         )
+    }
+
+    /**
+     * Every alarm starts the process's siren so sound and vibration never depend on the alarm
+     * screen, and checks the alarm's notification surface, logging why it is unavailable.
+     */
+    private fun onAlarmStarted() {
+        AlarmSiren.current()?.start()
+        val reason = runCatching { unavailableAlarmAccessReason(context) }.getOrNull()
+        if (reason != null) runCatching { logWarning("Alarm access unavailable: $reason") }
     }
 
     private fun postAlarmNotification(code: Int, category: String, description: String, isCountdown: Boolean) {
@@ -190,6 +206,24 @@ open class AlarmNotifier(
                 block()
             } catch (_: RuntimeException) {
                 // Unmocked Log in JVM tests — logging is best-effort.
+            }
+        }
+
+        /**
+         * Why the alarm's notification surface is unavailable, or null when it is usable.
+         * Null when there is no NotificationManager to ask (a stub Context in a JVM test).
+         */
+        private fun unavailableAlarmAccessReason(context: Context): String? {
+            if (runCatching {
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                }.getOrNull() == null
+            ) return null
+            if (SecurityStateRepository.canPostAlarmNotifications(context)) return null
+            val compat = NotificationManagerCompat.from(context)
+            return when {
+                !compat.areNotificationsEnabled() -> "app notifications are disabled"
+                !compat.canUseFullScreenIntent() -> "full-screen intent access is unavailable"
+                else -> "the alarm notification channel is below high importance"
             }
         }
     }

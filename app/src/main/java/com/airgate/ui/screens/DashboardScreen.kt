@@ -64,6 +64,7 @@ import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
 import com.airgate.engine.ThreatEngine
+import com.airgate.service.AlarmSiren
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -331,7 +332,10 @@ fun DashboardScreen(
                                 readSecurityState = state
                                 liveWipePending = repository.readNow { repository.isLiveWipePending() }
                                 // A disarm that was not stored keeps its banner.
-                                if (saved) pendingAlarm = null
+                                if (saved) {
+                                    pendingAlarm = null
+                                    AlarmSiren.current()?.stop()
+                                }
                                 snackbarHostState.showSnackbar(
                                     message = if (!saved)
                                         ThreatEngine.CANCEL_NOT_SAVED_MESSAGE

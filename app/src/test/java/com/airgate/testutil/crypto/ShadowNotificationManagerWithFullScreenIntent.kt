@@ -44,8 +44,7 @@ class ShadowNotificationManagerWithFullScreenIntent : ShadowNotificationManager(
     @Implementation
     fun canUseFullScreenIntent(): Boolean {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        return app.packageManager.checkPermission(
-            "android.permission.USE_FULL_SCREEN_INTENT", app.packageName
-        ) == PackageManager.PERMISSION_GRANTED
+        return app.checkSelfPermission("android.permission.USE_FULL_SCREEN_INTENT") ==
+            PackageManager.PERMISSION_GRANTED
     }
 }
