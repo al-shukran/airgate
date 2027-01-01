@@ -54,6 +54,8 @@ class AndroidKeyStoreRule : TestRule {
         FakeAndroidKeyStore.install()
         FakeAndroidKeyStore.failLookups(false)
         FakeAndroidKeyStore.failKeyUse(false)
+        FakeAndroidKeyStore.failSpareKey(null)
+        FakeAndroidKeyStore.Registry.failNextRead.clear()
         FakeAndroidKeyStore.Registry.damaged.clear()
         FakeAndroidKeyStore.Registry.onGenerate = {}
         KeystoreManager.keyReplaced.set(false)
