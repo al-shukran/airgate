@@ -287,12 +287,9 @@ internal class PinStore(
         val current = withPending(value, pending, raw)
         val mark = MARKS.firstOrNull { current?.startsWith(it) == true }.orEmpty()
         val target = mark + LOST
-        if (putRecord(target)) {
-            forgetPending()
-            return true
-        }
-        rememberPending(raw, target, null)
-        return false
+        val stored = putRecord(target)
+        if (stored) forgetPending()
+        return stored
     }
 
     /**

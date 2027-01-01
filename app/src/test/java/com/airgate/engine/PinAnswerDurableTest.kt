@@ -466,6 +466,26 @@ class PinAnswerDurableTest {
         assertEquals(SecurityState.ARMED_COMPLIANT, state())
     }
 
+    /** A give-up write refused by a full disk keeps the old PIN usable when its key returns. */
+    @Test
+    fun `a failed give-up keeps the old PIN when its key returns`() {
+        val disk = freshDisk()
+        armed()
+        keyGone()
+        auditChecks()
+        assertResponses(1)
+
+        disk.failCommits = true
+        assertFalse("the give-up was not stored", app.releasePinKey())
+        disk.failCommits = false
+        keyBack()
+        assertEquals(AuthPinSubmitDecision.Unlock, decideAuthPinSubmit(app, PinManager()::checkPin, OLD_PIN))
+        disarm()
+        auditChecks(30)
+        assertResponses(1)
+        assertEquals(SecurityState.ARMED_COMPLIANT, state())
+    }
+
     private companion object {
         const val PIN_KEY = "AirgatePinKey"
         const val OLD_PIN = "135790"
