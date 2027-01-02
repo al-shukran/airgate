@@ -40,9 +40,11 @@ import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -91,12 +93,20 @@ class UpdatedInstallRadioTest {
         }
     }
 
-    /** Refuses to store the exemption records while [refuse] is set. */
+    /** Refuses to store the exemption records while [refuse] is set, and manifest reads while [failManifest] is set. */
     private class RecordRefusingCrypto(private val crypto: JvmPrefsCrypto) : PrefsCrypto by crypto {
         var refuse = false
+        var failManifest = false
         override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
             check(!refuse || !String(aad).startsWith("update_exemption")) { "keystore unavailable" }
+            check(!failManifest || String(aad) != MANIFEST_PREF_KEY) { "keystore unavailable" }
             return crypto.encrypt(data, aad)
+        }
+        override fun hmac(data: ByteArray): ByteArray {
+            check(!failManifest || !String(data, Charsets.ISO_8859_1).startsWith(MANIFEST_PREF_KEY)) {
+                "keystore unavailable"
+            }
+            return crypto.hmac(data)
         }
     }
 
@@ -111,6 +121,7 @@ class UpdatedInstallRadioTest {
     private var onReport: () -> Unit = {}
     private lateinit var repository: SecurityStateRepository
     private lateinit var detector: RadioStateDetector
+    private lateinit var engine: ThreatEngine
 
     /** The Paranoid preset (Threat Limit 1), live, with an alert limit that one alarm uses up. */
     private val paranoid = AppConfig.aggressivePreset().copy(dryRunMode = false, notificationsPerBreach = 1)
@@ -138,7 +149,7 @@ class UpdatedInstallRadioTest {
     /** A process start: a new store, engine and detector over the same stored state. */
     private fun start(updated: Boolean) {
         repository = SecurityStateRepository(prefs, crypto, updatedInstallProvider = { updated }) { elapsed }
-        val engine = ThreatEngine(
+        engine = ThreatEngine(
             context, repository, DhizukuManager(context, binder),
             alarmNotifier = object : AlarmNotifier(context) {
                 override fun launch(event: BreachEvent) {
@@ -174,8 +185,10 @@ class UpdatedInstallRadioTest {
 
     private fun poll(times: Int = 1) = repeat(times) { detector.checkRadioState() }
 
-    private fun hotspotBroadcast(state: Int) = detector.onReceive(
-        context, Intent("android.net.wifi.WIFI_AP_STATE_CHANGED").putExtra("wifi_state", state)
+    private fun hotspotBroadcast(state: Int, mode: Int? = null) = detector.onReceive(
+        context, Intent("android.net.wifi.WIFI_AP_STATE_CHANGED").putExtra("wifi_state", state).apply {
+            if (mode != null) putExtra("wifi_ap_mode", mode)
+        }
     )
 
     private fun nfcBroadcast(state: Int) = detector.onReceive(
@@ -495,6 +508,58 @@ class UpdatedInstallRadioTest {
     }
 
     @Test
+    fun `a local-only hotspot ending does not end the tethered hotspot episode`() {
+        // On an updated install with the tethered hotspot on and still exempt.
+        start(updated = true)
+        arm(paranoid)
+        wifi.apState = AP_ENABLED
+        poll()
+        assertEquals("first alarm", listOf(HOTSPOT), alarms)
+
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY)
+        hotspotBroadcast(AP_DISABLED, AP_MODE_LOCAL_ONLY)
+        poll()
+
+        assertEquals(
+            "the tethered hotspot stayed on: alarms=$alarms streak=${repository.getStreak()} wipe=${binder.wipeCalled}",
+            listOf(HOTSPOT), alarms
+        )
+        assertNoPointAndNoWipe()
+
+        // On a radio already scored, the same broadcast reports the hotspot that stayed on again.
+        prefs = InMemorySharedPreferences()
+        crypto = RecordRefusingCrypto(JvmPrefsCrypto())
+        binder = Binder()
+        alarms.clear()
+        start(updated = false)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+        wifi.apState = AP_ENABLED
+        poll()
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY)
+        hotspotBroadcast(AP_DISABLED, AP_MODE_LOCAL_ONLY)
+        poll()
+
+        assertEquals("the scored hotspot is reported once", listOf(HOTSPOT), alarms)
+        assertEquals(1, repository.getStreak())
+
+        // An off broadcast of the tethered hotspot leaves the episode while a local-only hotspot is on.
+        prefs = InMemorySharedPreferences()
+        crypto = RecordRefusingCrypto(JvmPrefsCrypto())
+        binder = Binder()
+        alarms.clear()
+        start(updated = true)
+        arm(paranoid)
+        wifi.apState = AP_DISABLED
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY)
+        hotspotBroadcast(AP_DISABLED)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY)
+
+        assertEquals("the local-only hotspot stayed on", listOf(HOTSPOT), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
     fun `a local-only hotspot is not seen off by the poll, which cannot read it`() {
         start(updated = true)
         arm(paranoid)
@@ -554,7 +619,7 @@ class UpdatedInstallRadioTest {
         restartNfcWithoutOffBroadcast()
 
         assertEquals(listOf(NFC, NFC), alarms)
-        assertTrue(repository.isExemptAfterUpdate(NFC))
+        assertTrue(repository.isExemptAfterUpdate(NFC) == true)
         assertNoPointAndNoWipe()
     }
 
@@ -609,7 +674,7 @@ class UpdatedInstallRadioTest {
         assertEquals(listOf(0, 0), pointsAcrossRestart { restartNfcThatStaysOn(offReads = 1) })
 
         assertEquals(listOf(NFC), alarms)
-        assertTrue(repository.isExemptAfterUpdate(NFC))
+        assertTrue(repository.isExemptAfterUpdate(NFC) == true)
         assertNoPointAndNoWipe()
     }
 
@@ -699,7 +764,7 @@ class UpdatedInstallRadioTest {
 
             assertEquals(name, listOf(0, 0), pointsAcrossRestart { nfc.setEnabled(false); polls() })
             assertEquals(name, listOf(NFC, NFC), alarms)
-            assertTrue(name, repository.isExemptAfterUpdate(NFC))
+            assertTrue(name, repository.isExemptAfterUpdate(NFC) == true)
             assertNoPointAndNoWipe()
         }
     }
@@ -722,7 +787,7 @@ class UpdatedInstallRadioTest {
 
                 assertEquals(name, if (updated) listOf(0, 0) else listOf(1, 1), points)
                 assertEquals(name, listOf(NFC), alarms)
-                assertEquals(name, updated, repository.isExemptAfterUpdate(NFC))
+                assertEquals(name, updated, repository.isExemptAfterUpdate(NFC) == true)
             }
         }
     }
@@ -795,25 +860,85 @@ class UpdatedInstallRadioTest {
     }
 
     @Test
-    fun `a seen off that cannot be stored adds no point and is stored by a later poll`() = forEachRadio { type ->
+    fun `a fresh install whose first exemption record write is refused is still scored`() {
+        // The first write of the exemption records is refused; every later operation works.
+        crypto.refuse = true
+        start(updated = false)
+        crypto.refuse = false
+
+        // A later start still counts as fresh and writes the records.
+        prefs = prefs.afterRestart()
+        start(updated = false)
+        arm(paranoid)
+        nfc.setEnabled(true)
+        poll()
+
+        assertEquals(1, repository.getStreak())
+        assertTrue(binder.wipeCalled)
+    }
+
+    @Test
+    fun `a manifest that cannot be read leaves the point waiting and scores it once readable`() {
+        start(updated = false)
+        arm(paranoid)
+        wifi.apState = AP_ENABLED
+        val manifest = prefs.getString(MANIFEST_PREF_KEY, null)!!
+        prefs.edit().putString(MANIFEST_PREF_KEY, "damaged").commit()
+        crypto.failManifest = true
+
+        poll()
+
+        assertEquals(listOf(HOTSPOT), alarms)
+        assertEquals("the point waits", HOTSPOT, repository.waitingBreach)
+        assertFalse("wiped", binder.wipeCalled)
+
+        crypto.failManifest = false
+        prefs.edit().putString(MANIFEST_PREF_KEY, manifest).commit()
+        engine.reconcileUnreadCountdown()
+
+        assertEquals(1, repository.getStreak())
+        assertTrue("wiped at Threat Limit 1", binder.wipeCalled)
+        assertNull(repository.waitingBreach)
+    }
+
+    @Test
+    fun `a seen-off whose write is refused still scores the radio when it is on again`() = forEachRadio { type ->
         start(updated = true)
         arm(paranoid)
+        setOn(type, true)
+        poll()
+
+        crypto.refuse = true
+        setOn(type, false)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        crypto.refuse = false
+        setOn(type, true)
+        poll()
+
+        assertTrue("$type", binder.wipeCalled)
+        assertEquals("$type", 1, repository.getStreak())
+    }
+
+    @Test
+    fun `a seen off that cannot be stored is kept in memory and stored by a later off poll`() = forEachRadio { type ->
+        start(updated = true)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
         crypto.refuse = true
         poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
         setOn(type, true)
         poll()
-        assertEquals("$type", listOf(type), alarms)
-        assertNoPointAndNoWipe()
+        assertEquals("$type is scored while the write is refused", 1, repository.getStreak())
+        assertFalse("wiped", binder.wipeCalled)
 
         setOn(type, false)
         poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
         crypto.refuse = false
         poll()
         assertFalse("read as tampering", repository.consumeStateTamperFlag())
-        setOn(type, true)
-        poll()
 
-        assertTrue("$type", binder.wipeCalled)
+        prefs = prefs.afterRestart()
+        start(updated = true)
+        assertFalse("$type is scored after a restart", repository.isExemptAfterUpdate(type) == true)
     }
 
     @Test
@@ -860,6 +985,8 @@ class UpdatedInstallRadioTest {
     private companion object {
         const val AP_DISABLED = 11
         const val AP_ENABLED = 13
+        const val AP_MODE_LOCAL_ONLY = 2
+        const val MANIFEST_PREF_KEY = "protected_key_manifest"
         val HOTSPOT = ViolationType.WIFI_HOTSPOT_ENABLED
         val NFC = ViolationType.NFC_ENABLED
         val live = AppConfig(isEnabled = true, dryRunMode = false)

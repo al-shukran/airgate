@@ -207,20 +207,23 @@ class SecurityStateRepository(
     private val configStore = AppConfigStore(prefs, store)
     private val violationTracker = ViolationTracker(prefs, store, clock) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
-    private val updateExemptionStore = UpdateExemptionStore(store)
+    private val updateExemptionStore = UpdateExemptionStore(prefs, store)
 
     init {
         // Read before the writes below. State without the exemption record is from
         // an earlier version, whatever the install times say.
         val freshInstall = store.isUnused() && !updatedInstallProvider()
         store.ensureManifest()
-        // Plain records of earlier builds become protected ones, values unchanged,
-        // only after the integrity checks above: a write before them would seal
-        // a changed file.
-        pinStore.migrateLegacyLockout()
-        violationTracker.migrate()
-        enforcementStateStore.migrateLegacyWipeDeadline()
-        if (freshInstall) updateExemptionStore.endAll()
+        // On a fresh install the exemption records are the first protected write:
+        // when it is refused nothing else is stored, so the next start still counts
+        // as fresh and writes them again. Plain records of earlier builds become
+        // protected ones, values unchanged, only after the integrity checks above:
+        // a write before them would seal a changed file.
+        if (!freshInstall || updateExemptionStore.endAll()) {
+            pinStore.migrateLegacyLockout()
+            violationTracker.migrate()
+            enforcementStateStore.migrateLegacyWipeDeadline()
+        }
     }
 
     /**
@@ -344,6 +347,7 @@ class SecurityStateRepository(
      */
     fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
         store.storeUnstored()
+        updateExemptionStore.storeUnstored()
         synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
         // Under the PIN record lock, so a retried mark never overwrites a PIN saved meanwhile.
         synchronized(pinWriteLock) { pinStore.storeUnstored() }
@@ -1004,8 +1008,8 @@ class SecurityStateRepository(
                 ?.get(streak.first)
         }
 
-    /** True while [violationType] raises its alarm without a point after an update (see [UpdateExemptionStore]). */
-    fun isExemptAfterUpdate(violationType: ViolationType): Boolean = updateExemptionStore.isExempt(violationType)
+    /** True while [violationType] raises its alarm without a point after an update; null while that cannot be read now (see [UpdateExemptionStore]). */
+    fun isExemptAfterUpdate(violationType: ViolationType): Boolean? = updateExemptionStore.isExempt(violationType)
 
     /** [violationType] was seen off: from now on it is scored normally. */
     fun endUpdateExemption(violationType: ViolationType) = updateExemptionStore.end(violationType)

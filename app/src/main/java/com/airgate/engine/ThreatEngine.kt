@@ -133,8 +133,15 @@ class ThreatEngine(
         }
 
         // Decided here, on the one path both the poll and the broadcast take.
-        val exemptAfterUpdate = event.tier == ResponseTier.ALARM_STREAK &&
+        // Null when the record cannot be read now: the alarm is raised and the point
+        // waits for a later check, like a point whose score cannot be read.
+        val exemption = if (event.tier == ResponseTier.ALARM_STREAK) {
             repository.isExemptAfterUpdate(event.violationType)
+        } else {
+            false
+        }
+        val exemptAfterUpdate = exemption == true
+        val exemptionUnknown = exemption == null
 
         // The alert budget is spent only when an alert could actually launch: a
         // log-only event (or a wipe) must never use up the per-type allowance.
@@ -161,7 +168,11 @@ class ThreatEngine(
                 // before it or after it, and the wipe left waiting is dropped with it.
                 synchronized(wipeTransitionLock) {
                     if (!origin.bypassEnabledGate && repository.readConfig()?.isEnabled == false) return true
-                    val newStreak = if (decisionConfig != null) countPoint(event.violationType) else null
+                    val newStreak = if (decisionConfig != null && !exemptionUnknown) {
+                        countPoint(event.violationType)
+                    } else {
+                        null
+                    }
                     if (newStreak != null && newStreak >= config.wipeThreshold) {
                         val decided = wipeOrAlarm(event, outage, canLaunchAlert)
                         // A tamper response stays latched and an outage is counted again by the audit.
@@ -170,9 +181,11 @@ class ThreatEngine(
                     }
                     // The point that reaches the limit was not stored, or the streak could
                     // not be read: the next audit check counts it again. A failed read is
-                    // kept waiting too, never taken as below the limit.
-                    if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
-                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } != false
+                    // kept waiting too, never taken as below the limit; so is a point whose
+                    // exemption record could not be read.
+                    if (newStreak == null && origin == BreachOrigin.ORDINARY &&
+                        (exemptionUnknown || (decisionConfig != null &&
+                            repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } != false))
                     ) {
                         repository.waitingBreach = event.violationType
                     }
@@ -505,6 +518,16 @@ class ThreatEngine(
     private fun decideWaitingWipe() {
         synchronized(wipeTransitionLock) {
             val breach = repository.waitingBreach ?: return
+            // A radio whose exemption record could not be read is scored only once it is
+            // known not to be exempt; an exempt one is dropped without a point.
+            when (repository.isExemptAfterUpdate(breach)) {
+                true -> {
+                    repository.waitingBreach = null
+                    return
+                }
+                null -> return
+                false -> Unit
+            }
             val config = repository.readConfig() ?: return
             // Counts the point when it was not stored; a stored one is not counted twice in its window.
             val due = config.isEnabled && (countPoint(breach) ?: return) >= config.wipeThreshold
