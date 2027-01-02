@@ -386,7 +386,8 @@ internal class EnforcementStateStore(
         set(type) = synchronized(securityStateLock) {
             if (type != null) {
                 put(listOf(KEY_WAITING_BREACH to type.name))
-            } else if (prefs.contains(KEY_WAITING_BREACH) || store.wasWritten(KEY_WAITING_BREACH)) {
+            } else if (prefs.contains(KEY_WAITING_BREACH) || store.wasWritten(KEY_WAITING_BREACH) ||
+                unstored(KEY_WAITING_BREACH) != null) {
                 put(listOf(KEY_WAITING_BREACH to REMOVED))
             }
         }

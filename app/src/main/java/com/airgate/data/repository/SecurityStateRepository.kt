@@ -30,6 +30,7 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
+import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.engine.AlarmNotifier
@@ -42,6 +43,25 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+/** A threat point that could not be stored, kept in memory for its scoring group. */
+private class WaitingPoint(val type: ViolationType, val windowMs: Long)
+
+/**
+ * How a threat point counted toward the Threat Limit; see
+ * [SecurityStateRepository.countThreatPoint].
+ */
+internal class ThreatPointCount(
+    /**
+     * The threat score the limit is compared with: stored points plus one for every
+     * point that could not be stored, or null when the stored score cannot be read now.
+     */
+    val score: Int?,
+    /** The point is stored, or its scoring group's daily point was already claimed. */
+    val stored: Boolean,
+    /** The point could not be stored and is kept in memory for its scoring group. */
+    val waiting: Boolean
+)
 
 /**
  * Facade over the shared prefs-backed stores. Each responsibility lives in its own
@@ -85,6 +105,14 @@ class SecurityStateRepository(
         /** Serializes every PIN record write across repository instances. */
         private val pinWriteLock = Any()
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
+
+        /**
+         * Threat points that could not be stored, one per scoring group, kept in memory
+         * for this process, by preferences file. Guarded by [waitingPointsLock].
+         */
+        private val waitingPointsLock = Any()
+        private val waitingPoints =
+            java.util.WeakHashMap<SharedPreferences, MutableMap<ScoringGroup, WaitingPoint>>()
 
         /**
          * The one thread that runs protected writes started on the main thread.
@@ -813,6 +841,7 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             enforcementStateStore.setStreak(0)
             waitingBreach = null
+            clearWaitingPoints()
             // A retry marker or a state that cannot be read now may be a waiting wipe: the state is kept.
             val wipeDecided = readNow {
                 isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
@@ -984,14 +1013,20 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             when (configStore.saveConfig(effective)) {
                 ConfigSave.STORED -> {
-                    if (!effective.isEnabled) waitingBreach = null
+                    if (!effective.isEnabled) {
+                        waitingBreach = null
+                        clearWaitingPoints()
+                    }
                     return effective
                 }
                 ConfigSave.STORED_UNVERIFIED -> {
                     // The write committed; only the read-back check failed, so the new
                     // setting is what is stored. No put-back, which would be a second
                     // write of the old settings and could fail too.
-                    if (!effective.isEnabled) waitingBreach = null
+                    if (!effective.isEnabled) {
+                        waitingBreach = null
+                        clearWaitingPoints()
+                    }
                     return effective
                 }
                 ConfigSave.REFUSED -> Unit
@@ -1030,6 +1065,75 @@ class SecurityStateRepository(
             violationTracker.claimScoringGroupPointCommitted(violationType, windowMs, with = listOf(streak))
                 ?.get(streak.first)
         }
+
+    /**
+     * Counts one threat point for [violationType] and says how it counts toward the
+     * Threat Limit. A point that cannot be stored is kept in memory for its scoring
+     * group (one point per group) and stored again at each audit check
+     * ([storeWaitingPoints]); until then it counts toward the limit together with the
+     * stored score. A refused write that kept the new score in this process's store
+     * anyway is counted only once.
+     */
+    internal fun countThreatPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): ThreatPointCount {
+        val before = readNow { getStreak() }
+        val counted = readNow { countScoringGroupPoint(violationType, windowMs) }
+        if (counted != null) {
+            forgetWaitingPoint(violationType.scoringGroup)
+            return ThreatPointCount(counted + waitingPointCount(), stored = true, waiting = false)
+        }
+        val after = readNow { getStreak() }
+        if (before != null && after != null && after > before) {
+            // The refused write kept the new score in this process's store: its point is counted.
+            forgetWaitingPoint(violationType.scoringGroup)
+            return ThreatPointCount(after + waitingPointCount(), stored = false, waiting = false)
+        }
+        keepWaitingPoint(violationType, windowMs)
+        return ThreatPointCount(after?.plus(waitingPointCount()), stored = false, waiting = true)
+    }
+
+    /**
+     * Tries again to store every waiting point, one per scoring group. A point that is
+     * stored, or whose daily point was already claimed, leaves the waiting set; so does
+     * one whose refused write landed in this process's store. Returns how many are still
+     * waiting. Its repeats do not count toward the Keystore-outage response.
+     */
+    fun storeWaitingPoints(): Int = ProtectedPrefsStore.withoutOutageCount {
+        val waiting = synchronized(waitingPointsLock) { waitingPoints[prefs]?.toMap() ?: emptyMap() }
+        for ((group, point) in waiting) {
+            val before = readNow { getStreak() }
+            if (readNow { countScoringGroupPoint(point.type, point.windowMs) } != null) {
+                forgetWaitingPoint(group)
+                continue
+            }
+            val after = readNow { getStreak() }
+            if (before != null && after != null && after > before) forgetWaitingPoint(group)
+        }
+        waitingPointCount()
+    }
+
+    /** Drops the waiting point of [scoringGroup], once its point was stored or the score cleared. */
+    fun forgetWaitingPoint(scoringGroup: ScoringGroup) {
+        synchronized(waitingPointsLock) {
+            val waiting = waitingPoints[prefs] ?: return
+            if (waiting.remove(scoringGroup) != null && waiting.isEmpty()) waitingPoints.remove(prefs)
+        }
+    }
+
+    /** How many threat points are still waiting to be stored, one per scoring group. */
+    fun waitingPointCount(): Int = synchronized(waitingPointsLock) { waitingPoints[prefs]?.size ?: 0 }
+
+    /** Drops every waiting point, e.g. when the threat score is cleared. */
+    fun clearWaitingPoints() {
+        synchronized(waitingPointsLock) { waitingPoints.remove(prefs) }
+    }
+
+    /** Keeps the point of [violationType], which could not be stored, for a later try. */
+    private fun keepWaitingPoint(violationType: ViolationType, windowMs: Long) {
+        synchronized(waitingPointsLock) {
+            waitingPoints.getOrPut(prefs) { mutableMapOf() }
+                .putIfAbsent(violationType.scoringGroup, WaitingPoint(violationType, windowMs))
+        }
+    }
 
     /** True while [violationType] raises its alarm without a point after an update (see [UpdateExemptionStore]). */
     fun isExemptAfterUpdate(violationType: ViolationType): Boolean = updateExemptionStore.isExempt(violationType)

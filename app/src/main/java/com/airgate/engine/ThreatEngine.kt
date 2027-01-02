@@ -17,7 +17,9 @@
 package com.airgate.engine
 
 import android.content.Context
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.ThreatPointCount
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
@@ -161,18 +163,32 @@ class ThreatEngine(
                 // before it or after it, and the wipe left waiting is dropped with it.
                 synchronized(wipeTransitionLock) {
                     if (!origin.bypassEnabledGate && repository.readConfig()?.isEnabled == false) return true
-                    val newStreak = if (decisionConfig != null) countPoint(event.violationType) else null
-                    if (newStreak != null && newStreak >= config.wipeThreshold) {
+                    // Drops stale waiting points before this breach counts them.
+                    repository.storeWaitingPoints()
+                    val point = when {
+                        decisionConfig == null -> null
+                        origin == BreachOrigin.ORDINARY ->
+                            repository.countThreatPoint(event.violationType, customWindowMs ?: ONE_DAY_MS)
+                        else -> countPoint(event.violationType)?.let {
+                            // A point stored for this group makes its waiting point stale.
+                            repository.forgetWaitingPoint(event.violationType.scoringGroup)
+                            ThreatPointCount(it + repository.waitingPointCount(), stored = true, waiting = false)
+                        }
+                    }
+                    val newStreak = point?.takeIf { it.stored }?.score
+                    val reachedLimit = point?.score != null && point.score >= config.wipeThreshold
+                    // A point that could not be stored counts toward the limit with the stored
+                    // score; when together they reach it, the response starts now. A refused
+                    // write that landed in this process's store, and a score that cannot be
+                    // read, wait for the next audit check, never taken as below the limit.
+                    if (reachedLimit && (point.stored || point.waiting)) {
                         val decided = wipeOrAlarm(event, outage, canLaunchAlert)
                         // A tamper response stays latched and an outage is counted again by the audit.
                         if (!decided && origin == BreachOrigin.ORDINARY) repository.waitingBreach = event.violationType
                         return decided
                     }
-                    // The point that reaches the limit was not stored, or the streak could
-                    // not be read: the next audit check counts it again. A failed read is
-                    // kept waiting too, never taken as below the limit.
                     if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
-                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } != false
+                        (point?.score == null || reachedLimit)
                     ) {
                         repository.waitingBreach = event.violationType
                     }
@@ -339,6 +355,9 @@ class ThreatEngine(
             }
             repository.setWipeRetryPending(false)
             repository.waitingBreach = null
+            // Stores then drops waiting points: they must not start a fresh response after the disarm.
+            repository.storeWaitingPoints()
+            repository.clearWaitingPoints()
             graceWipeScheduler.cancel()
             // A retry marker that could not be removed would run the wipe again; one that
             // cannot be read now may not have been removed.
@@ -509,11 +528,24 @@ class ThreatEngine(
     /** Dropped when the watchdog was paused or the streak cleared (both need the PIN) since the breach. */
     private fun decideWaitingWipe() {
         synchronized(wipeTransitionLock) {
+            // Stores again every point that could not be stored; waiting points are only
+            // stored here, never start a fresh response without a waiting breach.
+            repository.storeWaitingPoints()
             val breach = repository.waitingBreach ?: return
             val config = repository.readConfig() ?: return
-            // Counts the point when it was not stored; a stored one is not counted twice in its window.
-            val due = config.isEnabled && (countPoint(breach) ?: return) >= config.wipeThreshold
-            if (!due || executeWipeState()) repository.waitingBreach = null
+            // Counts the point of a waiting breach when it was not stored; a stored one is not
+            // counted twice in its window. Its repeats do not count toward the Keystore outage.
+            val counted = ProtectedPrefsStore.withoutOutageCount { countPoint(breach) }
+            if (counted != null) repository.forgetWaitingPoint(breach.scoringGroup)
+            val stored = repository.readNow { repository.getStreak() }
+            val score = if (stored != null) stored + repository.waitingPointCount()
+                else counted?.plus(repository.waitingPointCount()) ?: return
+            val due = config.isEnabled && score >= config.wipeThreshold
+            if (due) {
+                if (executeWipeState()) repository.waitingBreach = null
+            } else {
+                repository.waitingBreach = null
+            }
         }
     }
 
@@ -803,6 +835,7 @@ class ThreatEngine(
 
     companion object {
         private val wipeTransitionLock = SecurityStateRepository.wipeTransitionLock
+        private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
         /** A countdown could not be read when it was due or reconciled; the next audit tick tries again. */
         internal val countdownUnread = java.util.concurrent.atomic.AtomicBoolean(false)
