@@ -280,7 +280,7 @@ class FailedProtectedReadsTest {
         provision(live.copy(graceWindowSeconds = 0))
         val repo = open()
         val audit = audit(repo)
-        ProtectedPrefsStore.markTampered()
+        ProtectedPrefsStore.markProcessTampered()
         crypto.failMacFor += "config_grace_window_secs"
         audit.checkTamperOnly()
         assertEquals(0, binder.wipes)
@@ -294,7 +294,7 @@ class FailedProtectedReadsTest {
     fun tamperWhoseResponseFailedToReadOnce_isAnsweredAtTheNextCheck() {
         provision(live.copy(graceWindowSeconds = 0))
         val audit = audit(open())
-        ProtectedPrefsStore.markTampered()
+        ProtectedPrefsStore.markProcessTampered()
         crypto.failMacOnceFor += "config_grace_window_secs"
         audit.checkTamperOnly()
         assertEquals(0, binder.wipes)

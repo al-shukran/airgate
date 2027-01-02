@@ -297,7 +297,7 @@ internal class PinStore(
             val again = readPinOnce(current)
             // Latched under the write lock, so a mark written meanwhile (the audit's
             // answer to the loss) is never overtaken by a stale latch.
-            if (again is PinRead.Lost && current == raw && !again.marked) ProtectedPrefsStore.markTampered()
+            if (again is PinRead.Lost && current == raw && !again.marked) store.markTampered()
             again
         }
         return outcome.toStored()

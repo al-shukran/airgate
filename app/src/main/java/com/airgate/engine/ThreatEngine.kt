@@ -284,7 +284,7 @@ class ThreatEngine(
      * [keystoreOutage] says the failure itself lasted and is the reason.
      *
      * Returns true when the response was decided. Only then is the stored cause
-     * of it answered: the latch here ends with the process.
+     * of it answered; while undecided, the tamper stays latched and stored.
      */
     fun processStateTamperBreach(reason: String, keystoreOutage: Boolean = false): Boolean {
         val config = decisionConfig(keystoreOutage)

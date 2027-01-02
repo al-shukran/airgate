@@ -275,7 +275,7 @@ class ProtectedPrefsStoreTest {
         val store1 = ProtectedPrefsStore(prefs, crypto)
         val store2 = ProtectedPrefsStore(prefs, crypto)
 
-        ProtectedPrefsStore.markTampered()
+        ProtectedPrefsStore.markProcessTampered()
 
         assertTrue(store1.consumeTamperFlag())
         assertFalse(store2.consumeTamperFlag())
@@ -290,7 +290,7 @@ class ProtectedPrefsStoreTest {
         for (i in 0 until threadCount) {
             executor.submit {
                 val localStore = ProtectedPrefsStore(MockSharedPreferences(), crypto)
-                ProtectedPrefsStore.markTampered()
+                ProtectedPrefsStore.markProcessTampered()
                 latch.countDown()
             }
         }

@@ -91,7 +91,24 @@ internal class ProtectedPrefsStore(
 
         /** Stored in place of a value lost with its key: reads as a damaged one, without latching tamper. */
         private const val LOST = "lost with its key"
+
+        /** Set true from a failed stored-value check until an audit check decided the tamper response. */
+        private const val KEY_TAMPER_UNANSWERED = "tamper_unanswered"
+
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /**
+         * The tamper mark a write could not store yet, by preferences file: every
+         * read in this process sees it until it is stored. Guarded by itself, and
+         * only changed under [manifestLock].
+         */
+        private val owedTamperMarks = java.util.WeakHashMap<SharedPreferences, String>()
+
+        /** True when this process already reported the stored tamper mark as pending. */
+        private val tamperMarkConsumed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** A thread storing the tamper mark now, so a failure met there cannot recurse. */
+        private val storingTamperMark = ThreadLocal<Boolean>()
 
         /**
          * Serializes every manifest read-modify-write together with the value
@@ -118,14 +135,21 @@ internal class ProtectedPrefsStore(
          * across any store instance in the process. Consumed by the periodic audit;
          * consuming clears the flag atomically.
          */
-        fun consumeProcessTamperFlag(): Boolean = processTamperLatch.getAndSet(false)
+        fun consumeProcessTamperFlag(): Boolean {
+            val consumed = processTamperLatch.getAndSet(false)
+            if (consumed) tamperMarkConsumed.set(false)
+            return consumed
+        }
 
         /**
-         * Latches the process-wide tamper flag, except inside [withoutTamperLatch]
-         * on the same thread.
+         * Latches the process-wide tamper flag only, without a stored mark: used
+         * when a response could not be decided while the Keystore failed, and by
+         * tests that simulate an in-memory latch. A failed stored-value check
+         * calls [markTampered].
          */
-        fun markTampered() {
+        internal fun markProcessTampered() {
             if (quietFailures.get() == true) return
+            tamperMarkConsumed.set(false)
             processTamperLatch.set(true)
         }
 
@@ -349,8 +373,118 @@ internal class ProtectedPrefsStore(
     }
 
     /**
-     * True when a previously integrity-protected value failed to verify/decrypt.
-     * Consumed by the periodic audit; consuming clears the flag across all repository instances.
+     * Latches the process-wide tamper flag, except inside [withoutTamperLatch]
+     * on this thread, and stores that a tamper response is pending before a
+     * later write can replace the failed value; [answerTamperPending] answers
+     * it once the response is decided. On the main thread the mark is stored on
+     * the write thread, and protected writes store it before theirs. While that
+     * mark is being stored, a check it meets is part of the same tamper.
+     */
+    fun markTampered() {
+        if (quietFailures.get() == true) return
+        if (storingTamperMark.get() == true) return
+        processTamperLatch.set(true)
+        tamperMarkConsumed.set(false)
+        val onMain = onMainThread()
+        synchronized(manifestLock) {
+            if (onMain) {
+                synchronized(owedTamperMarks) { owedTamperMarks[prefs] = "true" }
+            } else {
+                storeTamperMarkLocked("true")
+            }
+        }
+        if (onMain) SecurityStateRepository.writeAsync { storeUnstored() }
+    }
+
+    private fun onMainThread(): Boolean = runCatching {
+        android.os.Looper.getMainLooper()?.thread === Thread.currentThread()
+    }.getOrDefault(false)
+
+    /**
+     * True while no audit check decided the tamper response for a failed
+     * stored-value check; false too while the mark cannot be read.
+     */
+    fun isTamperPending(): Boolean {
+        synchronized(owedTamperMarks) { owedTamperMarks[prefs] }?.let { return it == "true" }
+        return try {
+            if (!wasWritten(KEY_TAMPER_UNANSWERED)) return false
+            readProtectedValue(KEY_TAMPER_UNANSWERED) == "true"
+        } catch (e: CryptoUnavailableException) {
+            false
+        }
+    }
+
+    /** The tamper response was decided: answers the mark, and stores that answer again until it is stored. */
+    fun answerTamperPending() {
+        synchronized(manifestLock) {
+            withoutTamperLatch {
+                tamperMarkConsumed.set(false)
+                storeTamperMarkLocked("false")
+            }
+        }
+    }
+
+    /** Stores the tamper mark again if its last write was refused. */
+    fun storeUnstored() {
+        synchronized(manifestLock) {
+            val owed = synchronized(owedTamperMarks) { owedTamperMarks[prefs] } ?: return
+            storeTamperMarkLocked(owed, retry = true)
+        }
+    }
+
+    /** Stores the tamper mark in the file unless it already reads as [value]; the caller holds [manifestLock]. */
+    private fun storeTamperMarkLocked(value: String, retry: Boolean = false) {
+        if (storingTamperMark.get() == true) return
+        storingTamperMark.set(true)
+        try {
+            val owed = synchronized(owedTamperMarks) { owedTamperMarks[prefs] }
+            if (!retry && owed == value) return
+            synchronized(owedTamperMarks) { owedTamperMarks[prefs] = value }
+            if (storedTamperMarkQuiet() == value) {
+                synchronized(owedTamperMarks) {
+                    if (owedTamperMarks[prefs] == value) owedTamperMarks.remove(prefs)
+                }
+                return
+            }
+            val stored = ProtectedPrefsStore.withoutOutageCount {
+                runCatching { protectedPutString(KEY_TAMPER_UNANSWERED, value, keepLostManifest = true) }.getOrDefault(false)
+            }
+            if (stored) synchronized(owedTamperMarks) {
+                if (owedTamperMarks[prefs] == value) owedTamperMarks.remove(prefs)
+            }
+        } finally {
+            storingTamperMark.set(false)
+        }
+    }
+
+    /**
+     * Stores a pending tamper mark before a protected write replaces stored
+     * values; false when it could not be stored. The caller holds [manifestLock].
+     */
+    private fun flushOwedTamperMarkLocked(): Boolean {
+        if (storingTamperMark.get() == true) return true
+        if (synchronized(owedTamperMarks) { owedTamperMarks[prefs] } == null) return true
+        storeUnstored()
+        return synchronized(owedTamperMarks) { owedTamperMarks[prefs] == null }
+    }
+
+    /** The stored tamper mark, read without latching tamper; null while the Keystore cannot read it. */
+    private fun storedTamperMarkQuiet(): String? = try {
+        ProtectedPrefsStore.withoutOutageCount {
+            ProtectedPrefsStore.withoutTamperLatch {
+                if (!wasWritten(KEY_TAMPER_UNANSWERED)) "false" else readProtectedValue(KEY_TAMPER_UNANSWERED)
+            }
+        }
+    } catch (e: CryptoUnavailableException) {
+        null
+    }
+
+    /**
+     * True when a previously integrity-protected value failed to verify/decrypt,
+     * or a stored-value check found tamper and no audit check decided its
+     * response yet. Consumed by the periodic audit; consuming clears the
+     * process latch, while the stored mark is answered by [answerTamperPending].
+     * A stored mark is reported once in the process, or again after it changes.
      */
     fun consumeTamperFlag(): Boolean {
         // A generation check a Keystore failure interrupted, and a record outside the file
@@ -358,7 +492,16 @@ internal class ProtectedPrefsStore(
         if (generationUnchecked || generationBehind) synchronized(manifestLock) {
             if (generationUnchecked || generationBehind) checkGeneration()
         }
-        return consumeProcessTamperFlag()
+        if (consumeProcessTamperFlag()) {
+            tamperMarkConsumed.set(true)
+            return true
+        }
+        return synchronized(manifestLock) {
+            if (tamperMarkConsumed.get()) return false
+            val pending = isTamperPending()
+            if (pending) tamperMarkConsumed.set(true)
+            pending
+        }
     }
 
     /** Coerces a raw prefs value (string or legacy primitive) to its string form. */
@@ -598,14 +741,18 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    fun protectedPutString(key: String, value: String): Boolean {
+    fun protectedPutString(key: String, value: String): Boolean = protectedPutString(key, value, keepLostManifest = false)
+
+    /** [keepLostManifest]: a missing or damaged manifest is left as evidence, not rebuilt by this write. */
+    private fun protectedPutString(key: String, value: String, keepLostManifest: Boolean): Boolean {
         return try {
             synchronized(manifestLock) {
+                if (!flushOwedTamperMarkLocked()) return false
                 // Under the lock, so nothing encrypted with a key is stored after [replaceLostKeys] replaced it.
                 val blob = protectString(key, value)
                 val editor = prefs.edit().putString(key, blob)
                 val changes = mutableMapOf<String, String?>(key to blob)
-                val manifest = recordWritten(editor, listOf(key), changes)
+                val manifest = recordWritten(editor, listOf(key), changes, keepLostManifest = keepLostManifest)
                 val generation = stampGeneration(editor, changes)
                 // The write must be on disk before the markers held outside the
                 // file move: a crash in between would otherwise read as deletion
@@ -651,6 +798,7 @@ internal class ProtectedPrefsStore(
     ): Boolean {
         // Encrypted under the lock too, as in [protectedPutString].
         synchronized(manifestLock) {
+            if (!flushOwedTamperMarkLocked()) return false
             val protected = try {
                 entries.map { (key, value) -> key to protectString(key, value) }
             } catch (e: IllegalStateException) {
@@ -706,6 +854,7 @@ internal class ProtectedPrefsStore(
      */
     fun removeProtected(vararg keys: String) {
         synchronized(manifestLock) {
+            if (!flushOwedTamperMarkLocked()) return
             // A manifest the Keystore cannot read now is not rewritten: the values stay.
             val manifest = try {
                 readManifestOrThrow(toWrite = true)
@@ -896,10 +1045,12 @@ internal class ProtectedPrefsStore(
         keys: Collection<String>,
         changes: MutableMap<String, String?>,
         keyLost: Boolean = false,
-        removed: Collection<String> = emptyList()
+        removed: Collection<String> = emptyList(),
+        keepLostManifest: Boolean = false
     ): WrittenManifest? {
         val absent = readStoredString(KEY_MANIFEST) == null
         val current = readManifestOrThrow(toWrite = true)
+        if (keepLostManifest && absent && (current == null || readStoredString(KEY_GENERATION) != null)) return null
         val firstManifest = absent && current != null
         val removedSet = removed.toSet()
         if (!keyLost && !absent && current != null && current.containsAll(keys) && removedSet.none { it in current }) return null

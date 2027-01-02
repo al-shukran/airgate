@@ -272,6 +272,33 @@ class StateIntegrityAuditTest {
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
     }
 
+    @Test
+    fun aTamperFoundByAStoredValueRead_survivesARestartAndAWriteThatReplacesTheEvidence() {
+        provision(liveNoGrace)
+        val repo = open()
+        repo.setStreak(2)
+        val raw = prefs.getString("streak", null)!!
+        val parts = raw.removePrefix("enc:").split(":")
+        val mac = Base64.getDecoder().decode(parts.last()).apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
+        prefs.edit()
+            .putString("streak", (parts.dropLast(1) + Base64.getEncoder().encodeToString(mac)).joinToString(":"))
+            .commit()
+
+        assertEquals(AppConfig.MAX_WIPE_THRESHOLD, repo.getStreak())
+
+        // A later write replaces the damaged value, then the process ends before an audit check.
+        repo.setStreak(1)
+        assertEquals(1, repo.getStreak())
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs = prefs.afterRestart()
+
+        val audit = auditFor(open())
+        assertTrue("the tamper response must still run", audit.checkTamperOnly())
+        assertEquals(1, binder.wipes)
+        assertFalse("one response for the tamper", audit.checkTamperOnly())
+        assertEquals(1, binder.wipes)
+    }
+
     // --- A countdown a failed write could lose (AG-53-02) ---
 
     /** As an earlier version stored it when the write of the deadline failed; now both are stored in one write. */
