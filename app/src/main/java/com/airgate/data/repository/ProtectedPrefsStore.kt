@@ -31,6 +31,9 @@ import javax.crypto.AEADBadTagException
  */
 internal class CryptoUnavailableException(message: String, cause: Throwable?) : IllegalStateException(message, cause)
 
+/** The raw stored bytes a protected write left in memory for its key, and whether they were committed to disk. */
+internal class ProtectedWrite(val committed: Boolean, val raw: String?)
+
 /**
  * [PrefsCrypto]-backed typed access to SharedPreferences that never degrades to
  * plaintext. The AndroidKeyStore-backed implementation is the default; pure-JVM
@@ -116,6 +119,13 @@ internal class ProtectedPrefsStore(
          * again. Guarded by [manifestLock].
          */
         private val refusedLoss = java.util.WeakHashMap<SharedPreferences, Map<String, String>>()
+
+        /**
+         * Keys whose value in memory came from a refused commit, by preferences file:
+         * a later successful commit writes everything in memory and clears them.
+         * Guarded by [manifestLock].
+         */
+        private val uncommittedKeys = java.util.WeakHashMap<SharedPreferences, MutableSet<String>>()
 
         /** Preferences files whose state marker this process has seen set. */
         private val anchoredFiles = java.util.WeakHashMap<SharedPreferences, Boolean>()
@@ -503,6 +513,14 @@ internal class ProtectedPrefsStore(
     fun rawStored(key: String): String? = readStoredString(key)
 
     /**
+     * True when [key]'s value in memory is the last one committed to disk, not a
+     * refused write left there. A refused write that is put back does not clear it.
+     */
+    fun isCommitted(key: String): Boolean = synchronized(manifestLock) {
+        uncommittedKeys[prefs]?.contains(key) != true
+    }
+
+    /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
      * verification, or was marked lost. A value that fails verification is read
      * again under the write lock: when a write replaced it, the bytes stored now
@@ -665,35 +683,59 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    fun protectedPutString(key: String, value: String): Boolean {
+    /**
+     * Encrypts and persists [value] under [key]; the raw stored bytes it left in
+     * memory and whether they were committed, or neither when nothing was written.
+     * With [undoRefused], a refused commit puts the earlier values back in memory.
+     */
+    fun protectedPutStringCommitted(key: String, value: String, undoRefused: Boolean = false): ProtectedWrite {
         return try {
             synchronized(manifestLock) {
                 // Under the lock, so nothing encrypted with a key is stored after [replaceLostKeys] replaced it.
-                val blob = protectString(key, value)
+                val blob = try {
+                    protectString(key, value)
+                } catch (e: IllegalStateException) {
+                    // The value cannot be protected, so it is not persisted at all — never in
+                    // plaintext. The raw bytes in memory stay the earlier ones the lock protects.
+                    markOperationalFailure()
+                    return ProtectedWrite(committed = false, raw = readStoredString(key))
+                }
                 val editor = prefs.edit().putString(key, blob)
                 val changes = mutableMapOf<String, String?>(key to blob)
                 val manifest = recordWritten(editor, listOf(key), changes)
                 val generation = stampGeneration(editor, changes)
+                val keys = listOf(key, KEY_MANIFEST, KEY_GENERATION)
+                val before = if (undoRefused) keys.associateWith { readStoredString(it) } else null
+                val uncommittedBefore = if (undoRefused) uncommittedKeys[prefs]?.toSet() else null
                 // The write must be on disk before the markers held outside the
                 // file move: a crash in between would otherwise read as deletion
                 // (first manifest) or as an older copy of the file (generation).
                 if (!editor.commit()) {
                     markOperationalFailure()
-                    return false
+                    if (before != null) {
+                        undoRefusedValues(before)
+                        restoreUncommitted(uncommittedBefore)
+                    } else {
+                        markUncommitted(keys)
+                    }
+                    return ProtectedWrite(committed = false, raw = if (undoRefused) null else blob)
                 }
+                uncommittedKeys.remove(prefs)
                 if (manifest?.first == true) anchor()
                 manifest?.let { noteStoredManifest(it.blob, it.keys) }
                 recordGeneration(generation)
+                ProtectedWrite(committed = true, raw = blob)
             }
-            true
         } catch (e: IllegalStateException) {
             // The value cannot be protected, so it is not persisted at all —
             // never in plaintext. The failure is recorded as operational
             // (protectString), and the caller sees false.
             markOperationalFailure()
-            false
+            ProtectedWrite(committed = false, raw = null)
         }
     }
+
+    fun protectedPutString(key: String, value: String): Boolean = protectedPutStringCommitted(key, value).committed
 
     /**
      * Encrypts and persists a batch of key/value pairs as a single atomic
@@ -715,14 +757,22 @@ internal class ProtectedPrefsStore(
         keyLost: Boolean = false,
         undoRefused: Boolean = false,
         remove: Collection<String> = emptyList()
-    ): Boolean {
+    ): Boolean = protectedPutAllCommitted(entries, keyLost, undoRefused, remove) != null
+
+    /** Like [protectedPutAll], returning the raw stored bytes it committed for each entry, or null when refused. */
+    fun protectedPutAllCommitted(
+        entries: List<Pair<String, String>>,
+        keyLost: Boolean = false,
+        undoRefused: Boolean = false,
+        remove: Collection<String> = emptyList()
+    ): Map<String, String>? {
         // Encrypted under the lock too, as in [protectedPutString].
         synchronized(manifestLock) {
             val protected = try {
                 entries.map { (key, value) -> key to protectString(key, value) }
             } catch (e: IllegalStateException) {
                 // protectString already recorded the failure; nothing was written.
-                return false
+                return null
             }
             val editor = prefs.edit()
             protected.forEach { (key, blob) -> editor.putString(key, blob) }
@@ -734,21 +784,42 @@ internal class ProtectedPrefsStore(
                 manifest = recordWritten(editor, protected.map { it.first }, changes, keyLost, remove)
                 stampGeneration(editor, changes)
             } catch (e: IllegalStateException) {
-                return false
+                return null
             }
-            val before = (protected.map { it.first } + remove + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
+            val changedKeys = protected.map { it.first }
+            val before = (changedKeys + remove + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
+            val uncommittedBefore = if (undoRefused) uncommittedKeys[prefs]?.toSet() else null
             val committed = editor.commit()
-            if (!committed) markOperationalFailure()
-            if (!committed && undoRefused) {
-                prefs.edit().also { undo -> before.forEach { (key, stored) -> undo.putString(key, stored) } }.commit()
+            if (!committed) {
+                markOperationalFailure()
+                if (undoRefused) {
+                    undoRefusedValues(before)
+                    restoreUncommitted(uncommittedBefore)
+                } else {
+                    markUncommitted(changedKeys + remove + KEY_MANIFEST + KEY_GENERATION)
+                }
+                return null
             }
-            if (committed && manifest?.first == true) anchor()
-            if (committed) {
-                recordGeneration(generation)
-                manifest?.let { noteStoredManifest(it.blob, it.keys) }
-            }
-            return committed
+            uncommittedKeys.remove(prefs)
+            if (manifest?.first == true) anchor()
+            recordGeneration(generation)
+            manifest?.let { noteStoredManifest(it.blob, it.keys) }
+            return protected.toMap()
         }
+    }
+
+    /** Puts the values a refused commit changed in memory back, as they were. */
+    private fun undoRefusedValues(before: Map<String, String?>) {
+        prefs.edit().also { undo -> before.forEach { (key, stored) -> undo.putString(key, stored) } }.commit()
+    }
+
+    private fun markUncommitted(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        uncommittedKeys.getOrPut(prefs) { mutableSetOf() }.addAll(keys)
+    }
+
+    private fun restoreUncommitted(before: Set<String>?) {
+        if (before == null) uncommittedKeys.remove(prefs) else uncommittedKeys[prefs] = before.toMutableSet()
     }
 
     fun protectedGetString(key: String, default: String): String = readProtectedValueOrNull(key) ?: default
@@ -802,6 +873,7 @@ internal class ProtectedPrefsStore(
             }
             val before = (present + listOf(KEY_MANIFEST, KEY_GENERATION)).associateWith { readStoredString(it) }
             if (editor.commit()) {
+                uncommittedKeys.remove(prefs)
                 recordGeneration(generation)
                 manifestWrite?.let { (blob, keys) -> noteStoredManifest(blob, keys) }
             } else {
@@ -1014,7 +1086,10 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             checkGeneration()
             if (readStoredString(KEY_MANIFEST) != null) {
-                if (readNow { isAnchored() } == false && prefs.edit().commit()) anchor()
+                if (readNow { isAnchored() } == false && prefs.edit().commit()) {
+                    uncommittedKeys.remove(prefs)
+                    anchor()
+                }
                 return
             }
             val present = presentProtectedKeys()
@@ -1033,6 +1108,7 @@ internal class ProtectedPrefsStore(
                 return
             }
             if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) {
+                uncommittedKeys.remove(prefs)
                 noteStoredManifest(blob, present)
                 anchor()
             }
@@ -1112,6 +1188,7 @@ internal class ProtectedPrefsStore(
      */
     private fun raiseOutsideGeneration(generation: Long): Boolean {
         if (!prefs.edit().commit()) return false
+        uncommittedKeys.remove(prefs)
         return recordGeneration(generation)
     }
 
