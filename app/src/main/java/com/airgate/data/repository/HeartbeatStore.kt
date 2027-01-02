@@ -161,7 +161,7 @@ internal class HeartbeatStore(
             return if (lost) HeartbeatRead.Lost else HeartbeatRead.Tampered
         }
         val stored = parse(value) ?: run {
-            ProtectedPrefsStore.markTampered()
+            store.markTampered()
             return HeartbeatRead.Tampered
         }
         return HeartbeatRead.Present(newest(stored))

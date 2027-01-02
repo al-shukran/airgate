@@ -81,6 +81,8 @@ class KeystoreManager(
         private const val HMAC_KEY_ALIAS = "AirgateHmacKey"
         private const val STATE_ANCHOR_ALIAS = "AirgateStateAnchor"
         private const val LIVE_ARMED_ALIAS = "AirgateLiveArmed"
+        private const val TAMPER_INIT_ALIAS = "AirgateTamperInit"
+        private const val TAMPER_CLEAR_ALIAS = "AirgateTamperClear"
         private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
         private const val WIPE_DEADLINE_PREFIX = "AirgateWipeDeadline."
         private const val CLOCK_FLOOR_PREFIX = "AirgateClockFloor."
@@ -105,6 +107,25 @@ class KeystoreManager(
     }
     private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey) {
         Mac.getInstance("HmacSHA256").apply { init(it) }.doFinal(ByteArray(1))
+    }
+
+    // Stores using other keys (tests) keep their own markers.
+    private val tamperInitAlias =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) TAMPER_INIT_ALIAS else "$TAMPER_INIT_ALIAS.$hmacKeyAlias"
+    private val tamperClearAlias =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) TAMPER_CLEAR_ALIAS else "$TAMPER_CLEAR_ALIAS.$hmacKeyAlias"
+
+    init {
+        // Once initialized, the pending-tamper mark is the absence of the clear
+        // alias. The clear alias is created first, so an install interrupted
+        // between the two creations is never read as a pending mark. Initialize
+        // only once: a pending mark (init present, clear absent) must survive
+        // every later construction.
+        val aliases = keyStore.listedAliases()
+        if (tamperInitAlias !in aliases) {
+            if (tamperClearAlias !in aliases) generateMasterKey(tamperClearAlias)
+            generateMasterKey(tamperInitAlias)
+        }
     }
 
     /** The key of [alias], created only as [creation] allows ([KeystoreKeyRecovery]). */
@@ -199,22 +220,41 @@ class KeystoreManager(
     private val wipeDeadlinePrefix =
         if (hmacKeyAlias == HMAC_KEY_ALIAS) WIPE_DEADLINE_PREFIX else "$WIPE_DEADLINE_PREFIX$hmacKeyAlias."
 
-    /** The deadline is carried in an alias name, like the generation below. */
-    override fun wipeDeadline(): Long? = wipeDeadlineAliases()
-        .maxOfOrNull { it.removePrefix(wipeDeadlinePrefix).toLong() }
+    /** The deadline, with its mode when recorded, is carried in an alias name, like the generation below. */
+    override fun wipeDeadline(): Long? = wipeDeadlineRecord()?.first
 
-    override fun recordWipeDeadline(deadline: Long) {
+    override fun wipeDeadlineLive(): Boolean? = wipeDeadlineRecord()?.second
+
+    override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
         val existing = wipeDeadlineAliases()
-        val alias = wipeDeadlinePrefix + deadline
+        val alias = wipeDeadlineAlias(deadline, live)
         // The new record exists before the old one goes; the highest one counts meanwhile.
-        if (deadline > 0L && alias !in existing) generateMasterKey(alias)
-        (existing - alias).forEach { keyStore.deleteEntry(it) }
+        if (deadline > 0L && existing.none { it.first == alias }) generateMasterKey(alias)
+        (existing.map { it.first } - alias).forEach { keyStore.deleteEntry(it) }
     }
 
-    private fun wipeDeadlineAliases(): List<String> =
+    private fun wipeDeadlineAlias(deadline: Long, live: Boolean?): String = wipeDeadlinePrefix + deadline + when (live) {
+        true -> ".live"
+        false -> ".sim"
+        null -> ""
+    }
+
+    /** The record of the highest deadline alias: its deadline and the mode recorded with it. */
+    private fun wipeDeadlineRecord(): Pair<Long, Boolean?>? =
+        wipeDeadlineAliases().maxByOrNull { it.second.first }?.second
+
+    private fun wipeDeadlineAliases(): List<Pair<String, Pair<Long, Boolean?>>> =
         // A numeric rest only: the default prefix also starts the other stores' names.
-        keyStore.listedAliases().filter {
-            it.startsWith(wipeDeadlinePrefix) && it.removePrefix(wipeDeadlinePrefix).toLongOrNull() != null
+        keyStore.listedAliases().filter { it.startsWith(wipeDeadlinePrefix) }.mapNotNull { alias ->
+            val parts = alias.removePrefix(wipeDeadlinePrefix).split('.', limit = 2)
+            val deadline = parts[0].toLongOrNull() ?: return@mapNotNull null
+            val live = when (parts.getOrNull(1)) {
+                null -> null
+                "live" -> true
+                "sim" -> false
+                else -> return@mapNotNull null
+            }
+            alias to (deadline to live)
         }
 
     /**
@@ -236,6 +276,31 @@ class KeystoreManager(
     override fun clockFloor(): Long? = highest(clockFloorPrefix)
 
     override fun recordClockFloor(floor: Long) = raise(clockFloorPrefix, floor)
+
+    /** The mark is the absence of [tamperClearAlias] once [tamperInitAlias] exists. */
+    override fun isTamperPending(): Boolean {
+        val aliases = keyStore.listedAliases()
+        if (tamperInitAlias !in aliases) return false
+        return tamperClearAlias !in aliases
+    }
+
+    /**
+     * Removes [tamperClearAlias]: deleting an alias needs no new key, so a
+     * stored-value read on the main thread can record tamper at once. The
+     * lookup runs first, so a failed lookup throws and changes nothing.
+     */
+    override fun recordTamperPending() {
+        val aliases = keyStore.listedAliases()
+        if (tamperInitAlias !in aliases) throw KeyStoreException("the pending-tamper marker is not initialized")
+        if (tamperClearAlias in aliases) keyStore.deleteEntry(tamperClearAlias)
+    }
+
+    /** Creates [tamperClearAlias] again, unless it exists already. */
+    override fun answerTamperPending() {
+        val aliases = keyStore.listedAliases()
+        if (tamperClearAlias !in aliases) generateMasterKey(tamperClearAlias)
+        if (tamperInitAlias !in aliases) generateMasterKey(tamperInitAlias)
+    }
 
     /** The clock anchor is carried in an alias name too: reading, elapsed realtime and boot id. */
     private val clockAnchorPrefix =

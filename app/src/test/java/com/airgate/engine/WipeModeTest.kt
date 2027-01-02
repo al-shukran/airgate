@@ -523,6 +523,87 @@ class WipeModeTest {
         }
     }
 
+    /** An older settings file (one without the countdown) and a record whose mode flag was flipped. */
+    @Test
+    fun anOlderSettingsFileWithAFlippedRecord_runsInTheModeItStartedIn() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            val older = prefs.afterRestart()
+            save(dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            val deadline = repository.getWipeDeadline()
+            assertEquals("$name: the mode it started in", !dryRun, countdown.pending()?.live)
+            // The device-protected record has no MAC: its mode flag is flipped.
+            countdown.record(deadline, 60_000L, live = dryRun, includeFrp = false)
+            // An older settings file is put back: it holds no countdown.
+            prefs = older.afterRestart()
+            repository = open()
+            elapsed += 60_000L
+
+            alarmFires(elapsed)
+
+            assertWiped(name, live = !dryRun)
+            assertEquals(name, emptyList<Long>(), alarmDelays)
+        }
+    }
+
+    /** Replaces or deletes the stored mode of the running countdown, as an edit outside the app does. */
+    private fun damageOrDeleteStoredMode(damage: Boolean) {
+        drainProtectedWrites()
+        prefs = prefs.afterRestart()
+        if (damage) prefs.edit().putString("countdown_live", "enc:AAAA:AAAA:AAAA").commit()
+        else prefs.edit().remove("countdown_live").commit()
+        repository = open()
+    }
+
+    /** A stored countdown started in [dryRun], whose record is edited to the other mode and whose stored mode is damaged or deleted. */
+    private fun editedRecordAtTheAlarm(dryRun: Boolean, damage: Boolean) {
+        setUp()
+        val name = "simulated=$dryRun damaged=$damage"
+        save(dryRun, graceSeconds = 60)
+        engine().executeWipeState()
+        val deadline = repository.getWipeDeadline()
+        assertEquals(name, !dryRun, repository.getCountdownLive())
+        // The record has no MAC: it is edited to the other mode, then the stored mode is damaged or deleted.
+        countdown.record(deadline, 60_000L, live = dryRun, includeFrp = false)
+        damageOrDeleteStoredMode(damage)
+        elapsed += 60_000L
+
+        alarmFires(elapsed)
+
+        assertWiped(name, live = !dryRun)
+        assertEquals(name, emptyList<Long>(), alarmDelays)
+    }
+
+    @Test
+    fun anEditedRecordAtTheAlarmOfARealCountdown_keepsItReal() {
+        for (damage in listOf(true, false)) editedRecordAtTheAlarm(dryRun = false, damage = damage)
+    }
+
+    @Test
+    fun anEditedRecordAtTheAlarmOfASimulatedCountdown_keepsItSimulated() {
+        for (damage in listOf(true, false)) editedRecordAtTheAlarm(dryRun = true, damage = damage)
+    }
+
+    @Test
+    fun anEditedRecordAtTheAlarmOfAStoredCountdown_doesNotOverruleAnIntactStoredMode() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            save(dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            val deadline = repository.getWipeDeadline()
+            countdown.record(deadline, 60_000L, live = dryRun, includeFrp = false)
+            elapsed += 60_000L
+
+            alarmFires(elapsed)
+
+            assertWiped(name, live = !dryRun)
+            assertEquals(name, emptyList<Long>(), alarmDelays)
+        }
+    }
+
     @Test
     fun aPausedCountdownWhoseStoredModeWasLost_keepsItsRecordedMode() {
         for (dryRun in listOf(true, false)) {
@@ -639,6 +720,9 @@ class WipeModeTest {
             setUp()
             val name = "simulated=$dryRun"
             overdueNotTakenUp(dryRun, earlier = false)
+            // No mode anywhere: neither the refused start, the device-protected record nor
+            // the record outside the file (as an earlier version left it) holds one.
+            crypto.recordWipeDeadline(repository.getWipeDeadline(), null)
             countdown.clear()
             crypto.failMacFor += "security_state"
             startAgain()

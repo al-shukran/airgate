@@ -24,6 +24,8 @@ import com.airgate.domain.model.AppConfig
 import com.airgate.testutil.InMemorySharedPreferences
 import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import com.airgate.testutil.crypto.FakeAndroidKeyStore
+import java.security.KeyStore
+import java.security.ProviderException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -85,13 +87,16 @@ class KeystoreFailedLookupTest {
     fun `the wipe deadline`() {
         val keystore = KeystoreManager()
         assertNull(keystore.wipeDeadline())
-        keystore.recordWipeDeadline(60_000)
+        assertNull(keystore.wipeDeadlineLive())
+        keystore.recordWipeDeadline(60_000, live = true)
 
         assertUnread { keystore.wipeDeadline() }
+        assertUnread { keystore.wipeDeadlineLive() }
         assertUnread { keystore.recordWipeDeadline(0) }
         assertUnread { keystore.recordWipeDeadline(90_000) }
 
         assertEquals(60_000L, keystore.wipeDeadline())
+        assertEquals(true, keystore.wipeDeadlineLive())
     }
 
     @Test
@@ -146,6 +151,43 @@ class KeystoreFailedLookupTest {
         assertUnread { keystore.recordRefusedClockAnchor(ClockAnchor(6_000_000, 70_000, "boot")) }
 
         assertEquals(anchor, keystore.refusedClockAnchor())
+    }
+
+    @Test
+    fun `the pending tamper mark`() {
+        val keystore = KeystoreManager()
+        assertFalse(keystore.isTamperPending())
+        keystore.recordTamperPending()
+        assertTrue(keystore.isTamperPending())
+
+        assertUnread { keystore.isTamperPending() }
+        assertUnread { keystore.recordTamperPending() }
+        assertUnread { keystore.answerTamperPending() }
+
+        assertTrue(keystore.isTamperPending())
+        keystore.answerTamperPending()
+        assertFalse(keystore.isTamperPending())
+    }
+
+    @Test
+    fun `an initialization interrupted before its marker is made is not a pending tamper`() {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        keyStore.deleteEntry("AirgateTamperInit")
+        keyStore.deleteEntry("AirgateTamperClear")
+        var interrupted = false
+        FakeAndroidKeyStore.Registry.onGenerate = { alias ->
+            if (alias == "AirgateTamperClear" && !interrupted) {
+                interrupted = true
+                throw ProviderException("the process ended")
+            }
+        }
+        try {
+            assertThrows(Exception::class.java) { KeystoreManager() }
+        } finally {
+            FakeAndroidKeyStore.Registry.onGenerate = {}
+        }
+        assertTrue(interrupted)
+        assertFalse("a fresh install cut short is no tamper", KeystoreManager().isTamperPending())
     }
 
     @Test

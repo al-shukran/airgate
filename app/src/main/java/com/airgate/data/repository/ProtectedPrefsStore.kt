@@ -31,6 +31,9 @@ import javax.crypto.AEADBadTagException
  */
 internal class CryptoUnavailableException(message: String, cause: Throwable?) : IllegalStateException(message, cause)
 
+/** The raw stored bytes a protected write left in memory for its key, and whether they were committed to disk. */
+internal class ProtectedWrite(val committed: Boolean, val raw: String?)
+
 /**
  * [PrefsCrypto]-backed typed access to SharedPreferences that never degrades to
  * plaintext. The AndroidKeyStore-backed implementation is the default; pure-JVM
@@ -93,6 +96,16 @@ internal class ProtectedPrefsStore(
         private const val LOST = "lost with its key"
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
 
+        /** Latest tamper epoch assigned in this process; guarded by [manifestLock]. */
+        private var tamperEpoch = 0L
+
+        /** Latest tamper epoch reported by a consume in this process; guarded by [manifestLock]. */
+        private var reportedTamperEpoch = 0L
+
+        /** Pending-tamper writes refused in this process, by preferences file; guarded by [manifestLock]. */
+        private class TamperOwed(var markEpoch: Long = 0L, var answerEpoch: Long = 0L)
+        private val owedTamper = java.util.WeakHashMap<SharedPreferences, TamperOwed>()
+
         /**
          * Serializes every manifest read-modify-write together with the value
          * write it records, across all store instances in the process: a lost
@@ -110,6 +123,20 @@ internal class ProtectedPrefsStore(
          */
         private val lastManifest = java.util.WeakHashMap<SharedPreferences, CachedManifest>()
 
+        /**
+         * The raw protected values a refused write of lost values left, by preferences
+         * file: a value changed since then gets its own response when the write is tried
+         * again. Guarded by [manifestLock].
+         */
+        private val refusedLoss = java.util.WeakHashMap<SharedPreferences, Map<String, String>>()
+
+        /**
+         * Keys whose value in memory came from a refused commit, by preferences file:
+         * a later successful commit writes everything in memory and clears them.
+         * Guarded by [manifestLock].
+         */
+        private val uncommittedKeys = java.util.WeakHashMap<SharedPreferences, MutableSet<String>>()
+
         /** Preferences files whose state marker this process has seen set. */
         private val anchoredFiles = java.util.WeakHashMap<SharedPreferences, Boolean>()
 
@@ -118,15 +145,21 @@ internal class ProtectedPrefsStore(
          * across any store instance in the process. Consumed by the periodic audit;
          * consuming clears the flag atomically.
          */
-        fun consumeProcessTamperFlag(): Boolean = processTamperLatch.getAndSet(false)
+        fun consumeProcessTamperFlag(): Boolean = synchronized(manifestLock) {
+            processTamperLatch.getAndSet(false)
+        }
 
         /**
-         * Latches the process-wide tamper flag, except inside [withoutTamperLatch]
-         * on the same thread.
+         * Latches the process-wide tamper flag only, without a stored mark: used
+         * when a response could not be decided while the Keystore failed. A failed
+         * stored-value check calls the store's [ProtectedPrefsStore.markTampered].
          */
-        fun markTampered() {
+        internal fun markProcessTampered() {
             if (quietFailures.get() == true) return
-            processTamperLatch.set(true)
+            synchronized(manifestLock) {
+                tamperEpoch++
+                processTamperLatch.set(true)
+            }
         }
 
         private val quietFailures = ThreadLocal<Boolean>()
@@ -285,17 +318,28 @@ internal class ProtectedPrefsStore(
      * All of it holds [manifestLock], as every write does: another write is stored
      * before the replacement, and [known] is asked after that, or under the new key.
      */
-    fun replaceLostKeys(known: () -> Map<String, String>, unanswered: String): Boolean {
-        if (injectedCrypto != null) return false
+    fun replaceLostKeys(known: () -> Map<String, String>, unanswered: String): Boolean =
+        replaceLostKeysAndStore(known, unanswered).stored
+
+    /** Like [replaceLostKeys], also reporting [LossWrite.changed]. */
+    fun replaceLostKeysAndStore(known: () -> Map<String, String>, unanswered: String): LossWrite {
+        if (injectedCrypto != null) return LossWrite(false)
         synchronized(manifestLock) {
             cryptoFactory(KeyCreation.REPLACE)
             keyReplacements.incrementAndGet()
-            return isLossUnstored() && storeLostValues(known, unanswered to "true")
+            return if (isLossUnstored()) storeLostValues(known, unanswered to "true") else LossWrite(false)
         }
     }
 
     /** True from the replacement of a key until the values lost with it were stored again. */
     fun isLossUnstored(): Boolean = injectedCrypto == null && KeystoreManager.keyReplaced.get()
+
+    /**
+     * The outcome of storing the values lost with a replaced key: [stored] when all of
+     * it is stored; [changed] when a value changed since a refused write of the lost
+     * values, so it gets a response of its own.
+     */
+    class LossWrite(val stored: Boolean, val changed: Boolean = false)
 
     /**
      * While the loss of a replaced key is not stored, a value that fails its check may be
@@ -309,20 +353,69 @@ internal class ProtectedPrefsStore(
         throw CryptoUnavailableException("'$key' may be lost with a replaced key", null)
     }
 
-    /** Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys]. */
-    fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): Boolean = synchronized(manifestLock) {
+    /**
+     * Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys].
+     * A value changed since a refused write of the lost values is stored as lost and latches
+     * tamper, so it gets a response of its own.
+     */
+    fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): LossWrite = synchronized(manifestLock) {
         // Quiet: the manifest and the generation are lost too, and the mark stands for all of it.
-        withoutTamperLatch {
-            val lost = try {
-                protectedValues().filter { (key, stored) -> key != KEY_MANIFEST && tryUnprotect(key, stored) == null }.keys
+        val result = withoutTamperLatch { storeLostValuesQuiet(known, mark) }
+        if (result.changed) markTampered()
+        if (result.stored) KeystoreManager.keyReplaced.set(false)
+        result
+    }
+
+    /** Stores the lost values and [mark] under [manifestLock]; see [storeLostValues]. */
+    private fun storeLostValuesQuiet(known: () -> Map<String, String>, mark: Pair<String, String>): LossWrite {
+        val snapshot = protectedValues().filterKeys { it != KEY_MANIFEST && it != mark.first }
+        val prior = refusedLoss[prefs]?.filterKeys { it != mark.first }
+        val verified = HashMap<String, String?>()
+        for ((key, raw) in snapshot) {
+            verified[key] = try {
+                tryUnprotect(key, raw)
             } catch (e: CryptoUnavailableException) {
-                return@withoutTamperLatch false
+                if (prior == null) refusedLoss[prefs] = snapshot
+                return LossWrite(false)
             }
-            val values = known()
-            // The generation in the file is lost: the next one follows the one outside it, read again now.
-            generationUnchecked = true
-            protectedPutAll(lost.map { it to (values[it] ?: LOST) } + mark, keyLost = true)
-        }.also { stored -> if (stored) KeystoreManager.keyReplaced.set(false) }
+        }
+        var changed = false
+        val deleted = mutableSetOf<String>()
+        if (prior != null) {
+            for (key in prior.keys + snapshot.keys) {
+                val before = prior[key]
+                val now = snapshot[key]
+                if (before == now) continue
+                if (now == null) deleted += key else if (verified[key] == null) changed = true
+            }
+        }
+        val values = known()
+        val entries = LinkedHashMap<String, String>()
+        for ((key, raw) in snapshot) {
+            if (verified[key] == null) entries[key] = values[key] ?: LOST
+        }
+        if (deleted.isNotEmpty()) {
+            val manifestKeys = try {
+                readManifestOrThrow(toWrite = true)
+            } catch (e: CryptoUnavailableException) {
+                return LossWrite(false, changed)
+            }
+            for (key in deleted) {
+                if (manifestKeys?.contains(key) == true) {
+                    changed = true
+                    entries[key] = LOST
+                }
+            }
+        }
+        // The generation in the file is lost: the next one follows the one outside it, read again now.
+        generationUnchecked = true
+        val stored = protectedPutAll(entries.map { it.key to it.value } + mark, keyLost = true)
+        if (stored) {
+            refusedLoss.remove(prefs)
+        } else {
+            refusedLoss[prefs] = protectedValues().filterKeys { it != KEY_MANIFEST && it != mark.first }
+        }
+        return LossWrite(stored, changed)
     }
 
     /** Set once the outside-the-file marker is known to exist; it is never removed. */
@@ -349,16 +442,142 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * Latches tamper in this process, except inside [withoutTamperLatch] on this
+     * thread, and records a pending response outside the preferences file before
+     * returning, so a process end right after the read keeps the response
+     * pending across a restart. The process latch, the current epoch and the
+     * stored mark are taken under [manifestLock], like consume and answer.
+     * Recording the mark deletes a Keystore alias and generates no key, so a
+     * stored-value read can call this on the main thread.
+     */
+    fun markTampered() {
+        if (quietFailures.get() == true) return
+        synchronized(manifestLock) {
+            val epoch = ++tamperEpoch
+            processTamperLatch.set(true)
+            val owed = owedLocked()
+            // A new tamper supersedes an answer still owed for an older one.
+            owed.answerEpoch = 0L
+            if (recordPendingLocked()) {
+                if (owed.markEpoch <= epoch) owed.markEpoch = 0L
+            } else {
+                owed.markEpoch = maxOf(owed.markEpoch, epoch)
+            }
+        }
+    }
+
+    private fun owedLocked(): TamperOwed = owedTamper.getOrPut(prefs) { TamperOwed() }
+
+    /** Records a pending tamper outside the file; false when that is refused, to be tried again. */
+    private fun recordPendingLocked(): Boolean {
+        val crypto = keystore ?: return false
+        return try {
+            if (!crypto.isTamperPending()) crypto.recordTamperPending()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** True while a tamper response is pending outside the file or owed in this process. */
+    private fun storedPendingLocked(): Boolean {
+        val owed = owedTamper[prefs]
+        if (owed != null && owed.markEpoch > 0L) return true
+        val crypto = keystore ?: return false
+        return try {
+            crypto.isTamperPending()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Records that the tamper response was answered and creates the clear alias
+     * again; false when that is refused, to be tried again.
+     */
+    private fun recordAnsweredLocked(): Boolean {
+        val crypto = keystore ?: return false
+        return try {
+            crypto.answerTamperPending()
+            !crypto.isTamperPending()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * True when a previously integrity-protected value failed to verify/decrypt.
      * Consumed by the periodic audit; consuming clears the flag across all repository instances.
      */
-    fun consumeTamperFlag(): Boolean {
+    fun consumeTamperFlag(): Boolean = consumeTamperFlagWithEpoch() != null
+
+    /**
+     * Like [consumeTamperFlag], also returning the epoch of the tamper it
+     * reported, so [answerTamperPending] lowers only that one. The process
+     * latch and the stored pending mark are read under [manifestLock], as the
+     * mark is established there: a new tamper can neither slip between the
+     * check and its mark nor be cleared by an earlier answer. A stored mark is
+     * reported once in the process, or again after the process latch was
+     * consumed or a new tamper latched.
+     */
+    fun consumeTamperFlagWithEpoch(): Long? {
         // A generation check a Keystore failure interrupted, and a record outside the file
         // the file is ahead of, run again at each audit tick.
         if (generationUnchecked || generationBehind) synchronized(manifestLock) {
             if (generationUnchecked || generationBehind) checkGeneration()
         }
-        return consumeProcessTamperFlag()
+        return synchronized(manifestLock) {
+            if (processTamperLatch.get()) {
+                val epoch = tamperEpoch.coerceAtLeast(1L)
+                consumeProcessTamperFlag()
+                reportedTamperEpoch = epoch
+                return@synchronized epoch
+            }
+            if (reportedTamperEpoch > 0L && reportedTamperEpoch >= tamperEpoch) return@synchronized null
+            if (!storedPendingLocked()) return@synchronized null
+            if (tamperEpoch == 0L) tamperEpoch = 1L
+            if (reportedTamperEpoch >= tamperEpoch) return@synchronized null
+            reportedTamperEpoch = tamperEpoch
+            tamperEpoch
+        }
+    }
+
+    /**
+     * The tamper response for [expectedEpoch] was decided: answers that mark,
+     * and stores the answer again until it lands. A later tamper has a newer
+     * epoch and keeps its own mark; a mark that could not be stored when it was
+     * latched is not stored once this answer lands.
+     */
+    fun answerTamperPending(expectedEpoch: Long?) {
+        if (expectedEpoch == null) return
+        synchronized(manifestLock) {
+            if (tamperEpoch != expectedEpoch) return
+            val owed = owedLocked()
+            if (recordAnsweredLocked()) {
+                if (owed.markEpoch <= expectedEpoch) owed.markEpoch = 0L
+                owed.answerEpoch = 0L
+            } else {
+                // The mark stays owed until the answer lands, so the response
+                // stays pending across a restart.
+                owed.answerEpoch = maxOf(owed.answerEpoch, expectedEpoch)
+            }
+        }
+    }
+
+    /** Stores the pending-tamper mark or answer again if its write was refused. */
+    fun storeUnstored() {
+        synchronized(manifestLock) {
+            val owed = owedTamper[prefs] ?: return
+            if (owed.markEpoch > 0L && recordPendingLocked()) owed.markEpoch = 0L
+            if (owed.answerEpoch > 0L) {
+                if (tamperEpoch != owed.answerEpoch) {
+                    // A later tamper supersedes the earlier answer; its pending mark stays.
+                    owed.answerEpoch = 0L
+                } else if (owed.markEpoch == 0L && recordAnsweredLocked()) {
+                    owed.answerEpoch = 0L
+                }
+            }
+        }
     }
 
     /** Coerces a raw prefs value (string or legacy primitive) to its string form. */
@@ -434,6 +653,14 @@ internal class ProtectedPrefsStore(
 
     /** The raw stored value for [key], without verifying it; null when absent. */
     fun rawStored(key: String): String? = readStoredString(key)
+
+    /**
+     * True when [key]'s value in memory is the last one committed to disk, not a
+     * refused write left there. A refused write that is put back does not clear it.
+     */
+    fun isCommitted(key: String): Boolean = synchronized(manifestLock) {
+        uncommittedKeys[prefs]?.contains(key) != true
+    }
 
     /**
      * [stored] verified and decrypted, or null (tamper is latched) when it fails
@@ -608,35 +835,59 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    fun protectedPutString(key: String, value: String): Boolean {
+    /**
+     * Encrypts and persists [value] under [key]; the raw stored bytes it left in
+     * memory and whether they were committed, or neither when nothing was written.
+     * With [undoRefused], a refused commit puts the earlier values back in memory.
+     */
+    fun protectedPutStringCommitted(key: String, value: String, undoRefused: Boolean = false): ProtectedWrite {
         return try {
             synchronized(manifestLock) {
                 // Under the lock, so nothing encrypted with a key is stored after [replaceLostKeys] replaced it.
-                val blob = protectString(key, value)
+                val blob = try {
+                    protectString(key, value)
+                } catch (e: IllegalStateException) {
+                    // The value cannot be protected, so it is not persisted at all — never in
+                    // plaintext. The raw bytes in memory stay the earlier ones the lock protects.
+                    markOperationalFailure()
+                    return ProtectedWrite(committed = false, raw = readStoredString(key))
+                }
                 val editor = prefs.edit().putString(key, blob)
                 val changes = mutableMapOf<String, String?>(key to blob)
                 val manifest = recordWritten(editor, listOf(key), changes)
                 val generation = stampGeneration(editor, changes)
+                val keys = listOf(key, KEY_MANIFEST, KEY_GENERATION)
+                val before = if (undoRefused) keys.associateWith { readStoredString(it) } else null
+                val uncommittedBefore = if (undoRefused) uncommittedKeys[prefs]?.toSet() else null
                 // The write must be on disk before the markers held outside the
                 // file move: a crash in between would otherwise read as deletion
                 // (first manifest) or as an older copy of the file (generation).
                 if (!editor.commit()) {
                     markOperationalFailure()
-                    return false
+                    if (before != null) {
+                        undoRefusedValues(before)
+                        restoreUncommitted(uncommittedBefore)
+                    } else {
+                        markUncommitted(keys)
+                    }
+                    return ProtectedWrite(committed = false, raw = if (undoRefused) null else blob)
                 }
+                uncommittedKeys.remove(prefs)
                 if (manifest?.first == true) anchor()
                 manifest?.let { noteStoredManifest(it.blob, it.keys) }
                 recordGeneration(generation)
+                ProtectedWrite(committed = true, raw = blob)
             }
-            true
         } catch (e: IllegalStateException) {
             // The value cannot be protected, so it is not persisted at all —
             // never in plaintext. The failure is recorded as operational
             // (protectString), and the caller sees false.
             markOperationalFailure()
-            false
+            ProtectedWrite(committed = false, raw = null)
         }
     }
+
+    fun protectedPutString(key: String, value: String): Boolean = protectedPutStringCommitted(key, value).committed
 
     /**
      * Encrypts and persists a batch of key/value pairs as a single atomic
@@ -658,14 +909,22 @@ internal class ProtectedPrefsStore(
         keyLost: Boolean = false,
         undoRefused: Boolean = false,
         remove: Collection<String> = emptyList()
-    ): Boolean {
+    ): Boolean = protectedPutAllCommitted(entries, keyLost, undoRefused, remove) != null
+
+    /** Like [protectedPutAll], returning the raw stored bytes it committed for each entry, or null when refused. */
+    fun protectedPutAllCommitted(
+        entries: List<Pair<String, String>>,
+        keyLost: Boolean = false,
+        undoRefused: Boolean = false,
+        remove: Collection<String> = emptyList()
+    ): Map<String, String>? {
         // Encrypted under the lock too, as in [protectedPutString].
         synchronized(manifestLock) {
             val protected = try {
                 entries.map { (key, value) -> key to protectString(key, value) }
             } catch (e: IllegalStateException) {
                 // protectString already recorded the failure; nothing was written.
-                return false
+                return null
             }
             val editor = prefs.edit()
             protected.forEach { (key, blob) -> editor.putString(key, blob) }
@@ -677,21 +936,42 @@ internal class ProtectedPrefsStore(
                 manifest = recordWritten(editor, protected.map { it.first }, changes, keyLost, remove)
                 stampGeneration(editor, changes)
             } catch (e: IllegalStateException) {
-                return false
+                return null
             }
-            val before = (protected.map { it.first } + remove + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
+            val changedKeys = protected.map { it.first }
+            val before = (changedKeys + remove + KEY_MANIFEST + KEY_GENERATION).associateWith { readStoredString(it) }
+            val uncommittedBefore = if (undoRefused) uncommittedKeys[prefs]?.toSet() else null
             val committed = editor.commit()
-            if (!committed) markOperationalFailure()
-            if (!committed && undoRefused) {
-                prefs.edit().also { undo -> before.forEach { (key, stored) -> undo.putString(key, stored) } }.commit()
+            if (!committed) {
+                markOperationalFailure()
+                if (undoRefused) {
+                    undoRefusedValues(before)
+                    restoreUncommitted(uncommittedBefore)
+                } else {
+                    markUncommitted(changedKeys + remove + KEY_MANIFEST + KEY_GENERATION)
+                }
+                return null
             }
-            if (committed && manifest?.first == true) anchor()
-            if (committed) {
-                recordGeneration(generation)
-                manifest?.let { noteStoredManifest(it.blob, it.keys) }
-            }
-            return committed
+            uncommittedKeys.remove(prefs)
+            if (manifest?.first == true) anchor()
+            recordGeneration(generation)
+            manifest?.let { noteStoredManifest(it.blob, it.keys) }
+            return protected.toMap()
         }
+    }
+
+    /** Puts the values a refused commit changed in memory back, as they were. */
+    private fun undoRefusedValues(before: Map<String, String?>) {
+        prefs.edit().also { undo -> before.forEach { (key, stored) -> undo.putString(key, stored) } }.commit()
+    }
+
+    private fun markUncommitted(keys: Collection<String>) {
+        if (keys.isEmpty()) return
+        uncommittedKeys.getOrPut(prefs) { mutableSetOf() }.addAll(keys)
+    }
+
+    private fun restoreUncommitted(before: Set<String>?) {
+        if (before == null) uncommittedKeys.remove(prefs) else uncommittedKeys[prefs] = before.toMutableSet()
     }
 
     fun protectedGetString(key: String, default: String): String = readProtectedValueOrNull(key) ?: default
@@ -745,6 +1025,7 @@ internal class ProtectedPrefsStore(
             }
             val before = (present + listOf(KEY_MANIFEST, KEY_GENERATION)).associateWith { readStoredString(it) }
             if (editor.commit()) {
+                uncommittedKeys.remove(prefs)
                 recordGeneration(generation)
                 manifestWrite?.let { (blob, keys) -> noteStoredManifest(blob, keys) }
             } else {
@@ -763,9 +1044,17 @@ internal class ProtectedPrefsStore(
     /**
      * True when the readable manifest lists [key]. Unlike [wasWritten], false
      * when the manifest cannot be read: for state whose presence alone starts an
-     * irreversible action.
+     * irreversible action. Use [isRecordedOrUnknown] to tell "not recorded" from
+     * "cannot be read now".
      */
-    fun isRecorded(key: String): Boolean = readManifest()?.contains(key) == true
+    fun isRecorded(key: String): Boolean = isRecordedOrUnknown(key) == true
+
+    /**
+     * True when the readable manifest lists [key], false when it is readable and
+     * does not list it, and null when it cannot be read now: the Keystore failed,
+     * or the manifest is missing or damaged.
+     */
+    fun isRecordedOrUnknown(key: String): Boolean? = readManifest()?.contains(key)
 
     /**
      * True when [key] was written through this store and not removed through it
@@ -937,10 +1226,13 @@ internal class ProtectedPrefsStore(
 
     /**
      * True when no protected value was ever stored: none in the file, no manifest
-     * and no marker outside it. False while that marker cannot be read.
+     * and no marker outside it. False when one is stored, and null while that
+     * marker cannot be read now: the Keystore failed.
      */
-    fun isUnused(): Boolean =
-        readStoredString(KEY_MANIFEST) == null && presentProtectedKeys().isEmpty() && readNow { isAnchored() } == false
+    fun isUnused(): Boolean? {
+        if (readStoredString(KEY_MANIFEST) != null || presentProtectedKeys().isNotEmpty()) return false
+        return readNow { isAnchored() }?.not()
+    }
 
     private fun encodeManifest(keys: Set<String>): String = keys.sorted().joinToString(MANIFEST_SEPARATOR)
 
@@ -957,7 +1249,10 @@ internal class ProtectedPrefsStore(
         synchronized(manifestLock) {
             checkGeneration()
             if (readStoredString(KEY_MANIFEST) != null) {
-                if (readNow { isAnchored() } == false && prefs.edit().commit()) anchor()
+                if (readNow { isAnchored() } == false && prefs.edit().commit()) {
+                    uncommittedKeys.remove(prefs)
+                    anchor()
+                }
                 return
             }
             val present = presentProtectedKeys()
@@ -976,6 +1271,7 @@ internal class ProtectedPrefsStore(
                 return
             }
             if (prefs.edit().putString(KEY_MANIFEST, blob).commit()) {
+                uncommittedKeys.remove(prefs)
                 noteStoredManifest(blob, present)
                 anchor()
             }
@@ -1055,6 +1351,7 @@ internal class ProtectedPrefsStore(
      */
     private fun raiseOutsideGeneration(generation: Long): Boolean {
         if (!prefs.edit().commit()) return false
+        uncommittedKeys.remove(prefs)
         return recordGeneration(generation)
     }
 
@@ -1157,9 +1454,17 @@ internal class ProtectedPrefsStore(
     fun wipeDeadline(): Result<Long?> =
         runCatching { checkNotNull(keystore) { "no crypto available" }.wipeDeadline() }.onFailure { markOperationalFailure() }
 
-    /** Records or (0) removes that deadline; returns false when that failed. */
-    fun recordWipeDeadline(deadline: Long): Boolean =
-        runCatching { keystore?.recordWipeDeadline(deadline) != null }.getOrDefault(false)
+    /**
+     * The mode held outside the file with that deadline ([PrefsCrypto.wipeDeadlineLive]),
+     * null when none is recorded; a failure, recorded as operational, when it could not be read.
+     */
+    fun wipeDeadlineLive(): Result<Boolean?> =
+        runCatching { checkNotNull(keystore) { "no crypto available" }.wipeDeadlineLive() }
+            .onFailure { markOperationalFailure() }
+
+    /** Records or (0) removes that deadline and its mode; returns false when that failed. */
+    fun recordWipeDeadline(deadline: Long, live: Boolean? = null): Boolean =
+        runCatching { keystore?.recordWipeDeadline(deadline, live) != null }.getOrDefault(false)
 
     /** The clock floor held outside the file ([PrefsCrypto.clockFloor]), null when none; a failure when it could not be read. */
     fun clockFloor(): Result<Long?> = runCatching { checkNotNull(keystore) { "no crypto available" }.clockFloor() }
