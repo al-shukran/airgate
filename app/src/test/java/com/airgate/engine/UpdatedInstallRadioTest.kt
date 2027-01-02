@@ -642,6 +642,20 @@ class UpdatedInstallRadioTest {
         assertEquals(listOf(NFC, NFC), alarms)
     }
 
+    @Test
+    fun `a scored NFC unreadable before its start announcement starts a new episode when on`() {
+        start(updated = false)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+
+        val points = pointsAcrossRestart {
+            unreadablePoll(RadioStateDetector.OFF_POLLS_TO_SETTLE)
+            announceNfcStart()
+        }
+
+        assertEquals(listOf(1, 2), points)
+        assertEquals(listOf(NFC, NFC), alarms)
+    }
+
     private fun announceNfcStart() = nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
 
     /** [times] polls that find no NFC adapter. */
