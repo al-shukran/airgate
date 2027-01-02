@@ -882,6 +882,9 @@ class SecurityStateRepository(
 
     fun getCountdownLive(): Boolean? = enforcementStateStore.getCountdownLive()
 
+    /** True when a mode was written for the running countdown: one missing or damaged now was deleted or replaced. */
+    fun isCountdownLiveRecorded(): Boolean = enforcementStateStore.countdownLiveRecorded()
+
     fun setCountdownLive(live: Boolean) = enforcementStateStore.setCountdownLive(live)
 
     // --- App config ---
