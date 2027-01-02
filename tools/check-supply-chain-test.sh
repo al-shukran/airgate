@@ -3,8 +3,10 @@
 # weakened copy (tag-pinned action, missing wrapper checksum, missing
 # verification metadata, missing lock, verification lowered from strict or skipped, CI that
 # can skip a change, a release that does not wait for CI, no Kotlin CodeQL scan, CI that does not run the guard,
-# the unit tests or the release audit, CodeQL without a schedule or a push to master, or a release that does not
-# compare the signer with the previous release) fails.
+# the unit tests or the release audit, CodeQL without a schedule or a push to master, a release that does not
+# compare the signer with the previous release, a release audit after publishing, a required command only present
+# as text, a gate job that does not check results, a release job outside release.yml, a token in env, or CodeQL
+# that cannot upload or run) fails.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -133,5 +135,85 @@ for only in push schedule; do
   d="$(copy)"; only="$only" yq -i '.on |= with_entries(select(.key == strenv(only)))' "$d/.github/workflows/codeql.yml"
   "$check" "$d" >/dev/null || { echo "FAIL: CodeQL with only a $only trigger was rejected"; exit 1; }; rm -rf "$d"
 done
+
+# Issue #199: close the remaining gaps in the supply-chain guard.
+set_run() { # workflow file, yq selector for the step, run text
+  local wf="$1" sel="$2" run="$3"
+  run="$run" yq -i "($sel).run = strenv(run)" "$wf"
+}
+audit_step='.jobs.release.steps[] | select(.env | has("EXPECTED_CERT_SHA256"))'
+ci_check_step='.jobs.checks.steps[] | select(.name == "Supply-chain checks")'
+
+# Item 1: the release audit runs before the first publish step, with no build in between.
+d="$(copy)"; yq -i '(.jobs.release.steps | to_entries | map(select(.value.env.EXPECTED_CERT_SHA256 != null)) | .[0]) as $e | (.jobs.release.steps |= (.[0:($e.key)] + .[($e.key)+1:] + [$e.value]))' "$d/.github/workflows/release.yml"
+expect_fail "release audit moved after publishing" "$d"
+d="$(copy)"; yq -i '(.jobs.release.steps | to_entries | map(select(.value.env.EXPECTED_CERT_SHA256 != null)) | .[0].key) as $i | (.jobs.release.steps |= (.[0:(($i)+1)] + [{"name":"Rebuild","run":"make release"}] + .[(($i)+1):]))' "$d/.github/workflows/release.yml"
+expect_fail "build after the release audit and before publishing" "$d"
+d="$(copy)"; yq -i '(.jobs.release.steps[] | select((.run // "") | test("gh release create"))).run |= sub("gh release create "; "gh release \\\ncreate ")' "$d/.github/workflows/release.yml"
+yq -i '(.jobs.release.steps | to_entries | map(select(.value.env.EXPECTED_CERT_SHA256 != null)) | .[0]) as $e | (.jobs.release.steps |= (.[0:($e.key)] + .[($e.key)+1:])) | (.jobs.release.steps | to_entries | map(select(.value.name == "Create a draft release with the APK and checksums")) | .[0].key) as $c | (.jobs.release.steps |= (.[0:(($c)+1)] + [$e.value] + .[(($c)+1):]))' "$d/.github/workflows/release.yml"
+expect_fail "release audit after a publish split across lines" "$d"
+d="$(copy)"; yq -i '(.jobs.release.steps | to_entries | map(select(.value.env.EXPECTED_CERT_SHA256 != null)) | .[0].key) as $i | (.jobs.release.steps |= (.[0:(($i)+1)] + [{"name":"Rebuild","run":"./grad\\\nlew :app:assembleRelease"}] + .[(($i)+1):]))' "$d/.github/workflows/release.yml"
+expect_fail "build split across lines after the release audit" "$d"
+
+# Item 2: a required command counts only as a complete command of its own step, with no shell,
+# working-directory or defaults override.
+d="$(copy)"; set_run "$d/.github/workflows/ci.yml" "$ci_check_step" "$(printf 'exit 0\ntools/check-supply-chain.sh\n')"
+expect_fail "guard after exit 0" "$d"
+d="$(copy)"; set_run "$d/.github/workflows/ci.yml" "$ci_check_step" "$(printf 'if false; then\ntools/check-supply-chain.sh\nfi\n')"
+expect_fail "guard inside a false branch" "$d"
+d="$(copy)"; set_run "$d/.github/workflows/ci.yml" "$ci_check_step" "$(printf 'cat <<EOF\ntools/check-supply-chain.sh\nEOF\n')"
+expect_fail "guard inside a here-document" "$d"
+d="$(copy)"; set_run "$d/.github/workflows/ci.yml" "$ci_check_step" "$(printf 'check() {\ntools/check-supply-chain.sh\n}\n')"
+expect_fail "guard inside an uncalled function" "$d"
+d="$(copy)"; set_run "$d/.github/workflows/ci.yml" "$ci_check_step" "$(printf 'echo \\\ntools/check-supply-chain.sh\n')"
+expect_fail "guard as an echo argument" "$d"
+d="$(copy)"; set_run "$d/.github/workflows/ci.yml" "$ci_check_step" "$(printf 'set +e\ntools/check-supply-chain.sh\ntrue\n')"
+expect_fail "guard failure masked by set +e and true" "$d"
+d="$(copy)"; yq -i "($ci_check_step).shell = \"true {0}\"" "$d/.github/workflows/ci.yml"
+expect_fail "guard step with a shell override" "$d"
+d="$(copy)"; yq -i '.defaults.run.shell = "true {0}"' "$d/.github/workflows/ci.yml"
+expect_fail "workflow defaults shell override" "$d"
+d="$(copy)"; yq -i '(.jobs.checks.steps[] | select(.name == "Unit tests")).working-directory = "app"' "$d/.github/workflows/ci.yml"
+expect_fail "unit test step with another working-directory" "$d"
+d="$(copy)"; yq -i "($audit_step).shell = \"true {0}\"" "$d/.github/workflows/release.yml"
+expect_fail "release audit step with a shell override" "$d"
+d="$(copy)"; set_run "$d/.github/workflows/release.yml" "$audit_step" "$(printf 'exit 0\nmake verify-release SDK="$ANDROID_HOME" BUILD_TOOLS="$BUILD_TOOLS" EXPECTED_CERT_SHA256="$EXPECTED_CERT_SHA256"\n')"
+expect_fail "release audit after exit 0" "$d"
+
+# Item 3: the CI gate runs its result check and may not be skipped or ignored.
+d="$(copy)"; yq -i '.jobs."ci-ok".steps[0].run = "true"' "$d/.github/workflows/ci.yml"
+expect_fail "gate step that does not check results" "$d"
+d="$(copy)"; yq -i '.jobs."ci-ok".steps[0].continue-on-error = true' "$d/.github/workflows/ci.yml"
+expect_fail "gate step whose failure is ignored" "$d"
+d="$(copy)"; yq -i '.jobs."ci-ok".continue-on-error = true' "$d/.github/workflows/ci.yml"
+expect_fail "gate job whose failure is ignored" "$d"
+d="$(copy)"; yq -i '.jobs."ci-ok".steps[0].shell = "true {0}"' "$d/.github/workflows/ci.yml"
+expect_fail "gate step with a shell override" "$d"
+
+# Item 4: every job in every workflow with an environment or contents: write follows the release rules.
+d="$(copy)"; printf 'name: Other release\non:\n  push:\n    tags: ["v*"]\npermissions: {}\njobs:\n  release:\n    runs-on: ubuntu-latest\n    environment: release\n    permissions:\n      contents: write\n    steps:\n      - run: make release\n' >"$d/.github/workflows/other.yml"
+expect_fail "second release workflow without CI or audit" "$d"
+d="$(copy)"; yq -i '.jobs.publish = {"runs-on":"ubuntu-latest","permissions":{"contents":"write"},"steps":[{"run":"make release"}]}' "$d/.github/workflows/release.yml"
+expect_fail "second contents-write job in release.yml" "$d"
+d="$(copy)"; printf 'name: Other\non: push\npermissions: write-all\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make release\n' >"$d/.github/workflows/other2.yml"
+expect_fail "workflow write-all job without CI or audit" "$d"
+
+# Item 5: no token in workflow or release-job env.
+d="$(copy)"; yq -i '.env.GH_TOKEN = "${{ github.token }}"' "$d/.github/workflows/release.yml"
+expect_fail "GH_TOKEN in workflow env" "$d"
+d="$(copy)"; yq -i '.jobs.release.env.GH_TOKEN = "${{ github.token }}"' "$d/.github/workflows/release.yml"
+expect_fail "GH_TOKEN in release job env" "$d"
+d="$(copy)"; yq -i '.jobs.release.env.TOKEN = "${{ github.token }}"' "$d/.github/workflows/release.yml"
+expect_fail "renamed token in release job env" "$d"
+
+# Item 6: CodeQL uploads results, triggers runnably and does not wait on a skipped job.
+d="$(copy)"; yq -i '(.jobs."java-kotlin".steps[] | select(.uses | test("codeql-action/analyze"))).with.upload = "never"' "$d/.github/workflows/codeql.yml"
+expect_fail "CodeQL analyze that never uploads" "$d"
+d="$(copy)"; yq -i '.on = {"push": {"branches": ["master", "!master"]}}' "$d/.github/workflows/codeql.yml"
+expect_fail "CodeQL push branch that excludes master" "$d"
+d="$(copy)"; yq -i '.on = {"schedule": [{"cron": "0 0 31 2 *"}]}' "$d/.github/workflows/codeql.yml"
+expect_fail "CodeQL schedule date that never comes" "$d"
+d="$(copy)"; yq -i '.jobs.skipped = {"runs-on":"ubuntu-latest","if":"false","steps":[{"run":"true"}]} | .jobs."java-kotlin".needs = ["skipped"]' "$d/.github/workflows/codeql.yml"
+expect_fail "CodeQL job waiting on a skipped job" "$d"
 
 echo "check-supply-chain tests passed"
