@@ -136,18 +136,25 @@ internal class ViolationTracker(
         violationType: ViolationType,
         windowMs: Long = ONE_DAY_MS,
         with: List<Pair<String, String>> = emptyList()
-    ): Boolean {
+    ): Boolean = claimScoringGroupPointCommitted(violationType, windowMs, with) != null
+
+    /** Like [claimScoringGroupPoint], returning the raw stored bytes the claim's write committed, or null when no point was claimed. */
+    fun claimScoringGroupPointCommitted(
+        violationType: ViolationType,
+        windowMs: Long = ONE_DAY_MS,
+        with: List<Pair<String, String>> = emptyList()
+    ): Map<String, String>? {
         synchronized(counterLock) {
             val now = clock.now()
             val sgKey = violationType.scoringGroup.name
-            val lastSgDate = ProtectedPrefsStore.readNow { readLong("$PREFIX_SCORING_GROUP_DATE$sgKey") } ?: return false
+            val lastSgDate = ProtectedPrefsStore.readNow { readLong("$PREFIX_SCORING_GROUP_DATE$sgKey") } ?: return null
             val isSgDebounced = ageMs(lastSgDate, now) < windowMs
             if (!isSgDebounced) {
                 // The claim's window must survive a reboot: anchor the clock at it.
                 clock.persistNow()
                 return write(with + ("$PREFIX_SCORING_GROUP_DATE$sgKey" to now.toString()))
             }
-            return false
+            return null
         }
     }
 
@@ -294,14 +301,15 @@ internal class ViolationTracker(
 
     /**
      * Persists [changes] as protected values, in one write with any plain records
-     * still to move; true when stored. Refused while it cannot be read whether
-     * plain records are left: they would later replace the newer values.
+     * still to move; the raw stored bytes committed, or null when refused. Refused
+     * while it cannot be read whether plain records are left: they would later
+     * replace the newer values.
      */
-    private fun write(changes: List<Pair<String, String>>): Boolean {
-        ProtectedPrefsStore.readNow { migrated() } ?: return false
+    private fun write(changes: List<Pair<String, String>>): Map<String, String>? {
+        ProtectedPrefsStore.readNow { migrated() } ?: return null
         val pending = pendingMigration()
-        val written = store.protectedPutAll(pending?.entries.orEmpty() + changes)
-        if (written && pending != null) prefs.edit { pending.legacy.forEach { remove(it) } }
+        val written = store.protectedPutAllCommitted(pending?.entries.orEmpty() + changes)
+        if (written != null && pending != null) prefs.edit { pending.legacy.forEach { remove(it) } }
         return written
     }
 

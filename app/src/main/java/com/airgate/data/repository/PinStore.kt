@@ -289,8 +289,17 @@ internal class PinStore(
     }
 
     private fun readPinConfirmed(): StoredPin {
-        val raw = readPinRaw()
-        val read = readPinOnce(raw)
+        var raw = readPinRaw()
+        var read = readPinOnce(raw)
+        if (read is PinRead.Usable) {
+            // A refused save puts the stored values back after its failed commit; a
+            // record read in between is not the stored one. Confirm it under the write lock.
+            val current = store.underWriteLock { readPinRaw() }
+            if (current != raw) {
+                raw = current
+                read = readPinOnce(raw)
+            }
+        }
         if (read !is PinRead.Lost) return read.toStored()
         val outcome = store.underWriteLock {
             val current = readPinRaw()

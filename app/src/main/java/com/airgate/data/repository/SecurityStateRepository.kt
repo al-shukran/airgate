@@ -1020,7 +1020,8 @@ class SecurityStateRepository(
      */
     fun countScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Int =
         enforcementStateStore.incrementStreak(1) { streak ->
-            violationTracker.claimScoringGroupPoint(violationType, windowMs, with = listOf(streak))
+            violationTracker.claimScoringGroupPointCommitted(violationType, windowMs, with = listOf(streak))
+                ?.get(streak.first)
         }
 
     /**

@@ -251,6 +251,8 @@ class PinStatesTest {
     /** One answered loss, a first save refused by [refuse], a second one stored, a disarm: nothing follows. */
     private fun refusedSaveAfterALoss(lose: () -> Unit, refuse: () -> Unit) {
         for (graceSeconds in listOf(60, 0)) {
+            keyStoreRule.reset()
+            clearLatches()
             prefs = FailingCommits()
             responses = 0
             armed(graceSeconds)
@@ -285,6 +287,8 @@ class PinStatesTest {
     @Test
     fun `a refused save does not hide a loss no audit check saw`() {
         for (lose in listOf(::keyGone, ::damageRecord)) {
+            keyStoreRule.reset()
+            clearLatches()
             prefs = FailingCommits()
             responses = 0
             armed()
@@ -298,6 +302,21 @@ class PinStatesTest {
             assertResponses(1)
             assertResponsesAfterDisarm(1)
         }
+    }
+
+    @Test
+    fun `a refused save puts the write generation back, so the next repository latches no tamper`() {
+        prefs = FailingCommits()
+        armed()
+        val generation = prefs.getString("protected_state_generation", null)
+        refusedNewPin()
+        assertEquals("the write generation is put back", generation, prefs.getString("protected_state_generation", null))
+
+        app = open()
+        assertFalse("latched", app.consumeStateTamperFlag())
+        assertOldPinWorks()
+        auditChecks(3)
+        assertResponses(0)
     }
 
     @Test
@@ -593,6 +612,8 @@ class PinStatesTest {
     /** [cause], one check that could not decide, [then] and a restart: the next check answers the cause, once. */
     private fun undecidedThenRestart(cause: () -> Unit, then: () -> Unit = {}) {
         for (graceSeconds in listOf(60, 0)) {
+            keyStoreRule.reset()
+            clearLatches()
             prefs = InMemorySharedPreferences()
             responses = 0
             crypto = FailingReadsCrypto()

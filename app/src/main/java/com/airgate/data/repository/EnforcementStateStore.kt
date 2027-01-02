@@ -431,22 +431,26 @@ internal class EnforcementStateStore(
         }
         // That limit is not cached: after a transient keystore error the stored
         // score is read again instead of staying at the limit.
-        if (read != null && (stored != null || streak == 0)) cacheStreak(streak, raw)
+        if (read != null && (stored != null || streak == 0)) {
+            cacheStreak(streak, raw, stored = store.isCommitted(KEY_STREAK))
+        }
         streak
     }
 
     fun setStreak(streak: Int) {
         synchronized(streakLock) {
             val clamped = streak.coerceAtLeast(0)
-            val stored = store.protectedPutInt(KEY_STREAK, clamped)
-            cacheStreak(clamped, store.readRawPref(KEY_STREAK), stored)
+            val write = store.protectedPutStringCommitted(KEY_STREAK, clamped.toString())
+            cacheStreak(clamped, write.raw, stored = write.committed)
         }
     }
 
-    /** [write] stores the new streak, with what belongs to it; false when it did not: nothing is counted then. */
+    /** [write] stores the new streak, with what belongs to it, and returns its committed raw bytes; null when it did not: nothing is counted then. */
     fun incrementStreak(
         byWeight: Int,
-        write: (Pair<String, String>) -> Boolean = { (key, value) -> store.protectedPutString(key, value) }
+        write: (Pair<String, String>) -> String? = { (key, value) ->
+            store.protectedPutStringCommitted(key, value).takeIf { it.committed }?.raw
+        }
     ): Int = synchronized(streakLock) {
         // The whole read-modify-write stays inside the lock (reentrant, so the
         // synchronized getter/setter below do not release it): the computed value
@@ -457,9 +461,8 @@ internal class EnforcementStateStore(
         // A point is not counted when the score cannot be read or stored now.
         val current = ProtectedPrefsStore.readNow { getStreak() } ?: return@synchronized getStreak()
         val clamped = (current + byWeight).coerceAtLeast(0)
-        if (!write(KEY_STREAK to clamped.toString())) return@synchronized current
-        // Not read back: a failed read would make the caller take the stored point for uncounted.
-        cacheStreak(clamped, store.readRawPref(KEY_STREAK))
+        val raw = write(KEY_STREAK to clamped.toString()) ?: return@synchronized current
+        cacheStreak(clamped, raw)
         clamped
     }
 

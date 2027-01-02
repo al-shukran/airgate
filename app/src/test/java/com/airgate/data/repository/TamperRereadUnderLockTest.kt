@@ -210,4 +210,71 @@ class TamperRereadUnderLockTest {
         assertFalse("no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
         assertTrue("the saved PIN reads usable", result is StoredPin.Usable)
     }
+
+    @Test
+    fun `a read during a refused save sees the stored PIN`() {
+        val disk = FailingCommits()
+        val pausing = object : SharedPreferences by disk {
+            val pauseNext = AtomicBoolean(false)
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+
+            override fun edit(): SharedPreferences.Editor {
+                val editor = disk.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun commit(): Boolean {
+                        val committed = editor.commit()
+                        if (!committed && pauseNext.compareAndSet(true, false)) {
+                            entered.countDown()
+                            assertTrue("the refused commit must be released", release.await(5, TimeUnit.SECONDS))
+                        }
+                        return committed
+                    }
+                }
+            }
+        }
+        val writerStore = ProtectedPrefsStore(pausing, crypto)
+        val writerPin = pinStore(pausing, writerStore)
+        val salt = ByteArray(16) { 2 }
+        assertTrue(
+            writerPin.savePin(
+                ByteArray(32) { 1 },
+                salt,
+                PinManager.DEFAULT_ITERATIONS,
+                PinManager.DEFAULT_ALGORITHM
+            )
+        )
+        val old = writerPin.readPin()
+        assertTrue("the old PIN is usable", old is StoredPin.Usable)
+
+        disk.failCommits = true
+        pausing.pauseNext.set(true)
+        val readerPin = pinStore(pausing, ProtectedPrefsStore(pausing, crypto))
+        val saved = AtomicBoolean(true)
+        val result = AtomicReference<StoredPin>()
+        val writer = thread {
+            saved.set(
+                writerPin.savePin(
+                    ByteArray(32) { 4 },
+                    salt,
+                    PinManager.DEFAULT_ITERATIONS,
+                    PinManager.DEFAULT_ALGORITHM
+                )
+            )
+        }
+        assertTrue("the refused commit must be reached", pausing.entered.await(5, TimeUnit.SECONDS))
+        val reader = thread { result.set(readerPin.readPin()) }
+        // Either the reader finishes on the refused record or waits for the put-back.
+        val end = System.nanoTime() + 5_000_000_000L
+        while (reader.isAlive && reader.state != Thread.State.BLOCKED && System.nanoTime() < end) Thread.sleep(5)
+        pausing.release.countDown()
+        writer.join(5_000)
+        reader.join(5_000)
+        disk.failCommits = false
+
+        assertFalse("the save is refused", saved.get())
+        assertTrue("the reader must finish", !reader.isAlive)
+        assertEquals("the refused PIN is not in force", old, result.get())
+        assertFalse("no tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
 }
