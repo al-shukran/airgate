@@ -110,6 +110,13 @@ internal class ProtectedPrefsStore(
          */
         private val lastManifest = java.util.WeakHashMap<SharedPreferences, CachedManifest>()
 
+        /**
+         * The raw protected values a refused write of lost values left, by preferences
+         * file: a value changed since then gets its own response when the write is tried
+         * again. Guarded by [manifestLock].
+         */
+        private val refusedLoss = java.util.WeakHashMap<SharedPreferences, Map<String, String>>()
+
         /** Preferences files whose state marker this process has seen set. */
         private val anchoredFiles = java.util.WeakHashMap<SharedPreferences, Boolean>()
 
@@ -285,17 +292,28 @@ internal class ProtectedPrefsStore(
      * All of it holds [manifestLock], as every write does: another write is stored
      * before the replacement, and [known] is asked after that, or under the new key.
      */
-    fun replaceLostKeys(known: () -> Map<String, String>, unanswered: String): Boolean {
-        if (injectedCrypto != null) return false
+    fun replaceLostKeys(known: () -> Map<String, String>, unanswered: String): Boolean =
+        replaceLostKeysAndStore(known, unanswered).stored
+
+    /** Like [replaceLostKeys], also reporting [LossWrite.changed]. */
+    fun replaceLostKeysAndStore(known: () -> Map<String, String>, unanswered: String): LossWrite {
+        if (injectedCrypto != null) return LossWrite(false)
         synchronized(manifestLock) {
             cryptoFactory(KeyCreation.REPLACE)
             keyReplacements.incrementAndGet()
-            return isLossUnstored() && storeLostValues(known, unanswered to "true")
+            return if (isLossUnstored()) storeLostValues(known, unanswered to "true") else LossWrite(false)
         }
     }
 
     /** True from the replacement of a key until the values lost with it were stored again. */
     fun isLossUnstored(): Boolean = injectedCrypto == null && KeystoreManager.keyReplaced.get()
+
+    /**
+     * The outcome of storing the values lost with a replaced key: [stored] when all of
+     * it is stored; [changed] when a value changed since a refused write of the lost
+     * values, so it gets a response of its own.
+     */
+    class LossWrite(val stored: Boolean, val changed: Boolean = false)
 
     /**
      * While the loss of a replaced key is not stored, a value that fails its check may be
@@ -309,20 +327,69 @@ internal class ProtectedPrefsStore(
         throw CryptoUnavailableException("'$key' may be lost with a replaced key", null)
     }
 
-    /** Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys]. */
-    fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): Boolean = synchronized(manifestLock) {
+    /**
+     * Stores every value lost with a replaced key again, and [mark], in one write; see [replaceLostKeys].
+     * A value changed since a refused write of the lost values is stored as lost and latches
+     * tamper, so it gets a response of its own.
+     */
+    fun storeLostValues(known: () -> Map<String, String>, mark: Pair<String, String>): LossWrite = synchronized(manifestLock) {
         // Quiet: the manifest and the generation are lost too, and the mark stands for all of it.
-        withoutTamperLatch {
-            val lost = try {
-                protectedValues().filter { (key, stored) -> key != KEY_MANIFEST && tryUnprotect(key, stored) == null }.keys
+        val result = withoutTamperLatch { storeLostValuesQuiet(known, mark) }
+        if (result.changed) markTampered()
+        if (result.stored) KeystoreManager.keyReplaced.set(false)
+        result
+    }
+
+    /** Stores the lost values and [mark] under [manifestLock]; see [storeLostValues]. */
+    private fun storeLostValuesQuiet(known: () -> Map<String, String>, mark: Pair<String, String>): LossWrite {
+        val snapshot = protectedValues().filterKeys { it != KEY_MANIFEST && it != mark.first }
+        val prior = refusedLoss[prefs]?.filterKeys { it != mark.first }
+        val verified = HashMap<String, String?>()
+        for ((key, raw) in snapshot) {
+            verified[key] = try {
+                tryUnprotect(key, raw)
             } catch (e: CryptoUnavailableException) {
-                return@withoutTamperLatch false
+                if (prior == null) refusedLoss[prefs] = snapshot
+                return LossWrite(false)
             }
-            val values = known()
-            // The generation in the file is lost: the next one follows the one outside it, read again now.
-            generationUnchecked = true
-            protectedPutAll(lost.map { it to (values[it] ?: LOST) } + mark, keyLost = true)
-        }.also { stored -> if (stored) KeystoreManager.keyReplaced.set(false) }
+        }
+        var changed = false
+        val deleted = mutableSetOf<String>()
+        if (prior != null) {
+            for (key in prior.keys + snapshot.keys) {
+                val before = prior[key]
+                val now = snapshot[key]
+                if (before == now) continue
+                if (now == null) deleted += key else if (verified[key] == null) changed = true
+            }
+        }
+        val values = known()
+        val entries = LinkedHashMap<String, String>()
+        for ((key, raw) in snapshot) {
+            if (verified[key] == null) entries[key] = values[key] ?: LOST
+        }
+        if (deleted.isNotEmpty()) {
+            val manifestKeys = try {
+                readManifestOrThrow(toWrite = true)
+            } catch (e: CryptoUnavailableException) {
+                return LossWrite(false, changed)
+            }
+            for (key in deleted) {
+                if (manifestKeys?.contains(key) == true) {
+                    changed = true
+                    entries[key] = LOST
+                }
+            }
+        }
+        // The generation in the file is lost: the next one follows the one outside it, read again now.
+        generationUnchecked = true
+        val stored = protectedPutAll(entries.map { it.key to it.value } + mark, keyLost = true)
+        if (stored) {
+            refusedLoss.remove(prefs)
+        } else {
+            refusedLoss[prefs] = protectedValues().filterKeys { it != KEY_MANIFEST && it != mark.first }
+        }
+        return LossWrite(stored, changed)
     }
 
     /** Set once the outside-the-file marker is known to exist; it is never removed. */
