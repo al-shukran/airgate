@@ -655,13 +655,26 @@ class ThreatEngine(
     }
 
     /**
-     * Whether the running countdown started as a real one: the mode kept in the Keystore
-     * with the deadline outside the file, else the stored mode, else that of the
-     * device-protected record. Null when none holds it.
+     * Whether the running countdown started as a real one: the mode kept in the Keystore with the
+     * deadline outside the file, else the stored mode. Without either, the mode of its
+     * device-protected record counts when the Keystore failed on the stored mode or the file recorded
+     * none for this countdown; a stored mode that was written and is now damaged or deleted counts as
+     * no mode and is not replaced by the record. Null when none holds it.
      */
-    private fun startedLive(): Boolean? = repository.countdownLiveOutside()
-        ?: repository.getCountdownLive()
-        ?: repository.lockedBootCountdownOf(repository.readWipeDeadline() ?: repository.lastWipeDeadline())?.live
+    private fun startedLive(): Boolean? {
+        // The mode kept with the deadline outside the file is the one the countdown started in.
+        repository.countdownLiveOutside()?.let { return it }
+        var stored: Boolean? = null
+        // A failed read is no value: the record of this countdown decides.
+        repository.readNow { stored = repository.getCountdownLive() } ?: return recordedLive()
+        if (stored != null) return stored
+        if (repository.isCountdownLiveRecorded()) return null
+        return recordedLive()
+    }
+
+    /** The mode in the device-protected record of the running countdown, or null when it holds none. */
+    private fun recordedLive(): Boolean? =
+        repository.lockedBootCountdownOf(repository.readWipeDeadline() ?: repository.lastWipeDeadline())?.live
 
     /**
      * Whether a wipe decided as [live] runs as a real one: also while a refused wipe, always a real one,
@@ -683,7 +696,11 @@ class ThreatEngine(
      * record outside the file could not be removed; null when it cannot be read now.
      */
     private fun dropEarlierVersionPausedCountdown(): Boolean? {
-        val drop = repository.readNow { startedLive() == null && !repository.getConfig().isEnabled }
+        // A damaged or deleted stored mode was recorded and counts as a running countdown, not as one
+        // of an earlier version with no mode.
+        val drop = repository.readNow {
+            startedLive() == null && !repository.isCountdownLiveRecorded() && !repository.getConfig().isEnabled
+        }
         if (drop != true) return drop
         // That record goes first: alone it would be resumed at the next start.
         if (!repository.removeOutsideDeadline()) {
