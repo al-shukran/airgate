@@ -168,7 +168,9 @@ class ThreatEngine(
                         origin == BreachOrigin.ORDINARY ->
                             repository.countThreatPoint(event.violationType, customWindowMs ?: ONE_DAY_MS)
                         else -> countPoint(event.violationType)?.let {
-                            ThreatPointCount(it, stored = true, waiting = false)
+                            // A point stored for this group makes its waiting point stale.
+                            repository.forgetWaitingPoint(event.violationType.scoringGroup)
+                            ThreatPointCount(it + repository.waitingPointCount(), stored = true, waiting = false)
                         }
                     }
                     val newStreak = point?.takeIf { it.stored }?.score
@@ -349,6 +351,9 @@ class ThreatEngine(
             }
             repository.setWipeRetryPending(false)
             repository.waitingBreach = null
+            // Stores then drops waiting points: they must not start a fresh response after the disarm.
+            repository.storeWaitingPoints()
+            repository.clearWaitingPoints()
             graceWipeScheduler.cancel()
             // A retry marker that could not be removed would run the wipe again; one that
             // cannot be read now may not have been removed.
@@ -516,24 +521,22 @@ class ThreatEngine(
     /** Dropped when the watchdog was paused or the streak cleared (both need the PIN) since the breach. */
     private fun decideWaitingWipe() {
         synchronized(wipeTransitionLock) {
-            // Stores again every point that could not be stored; they still count toward the limit.
-            val waiting = repository.storeWaitingPoints()
-            val breach = repository.waitingBreach
-            if (breach == null && waiting == 0) return
+            // Stores again every point that could not be stored; waiting points are only
+            // stored here, never start a fresh response without a waiting breach.
+            repository.storeWaitingPoints()
+            val breach = repository.waitingBreach ?: return
             val config = repository.readConfig() ?: return
             // Counts the point of a waiting breach when it was not stored; a stored one is not
             // counted twice in its window. Its repeats do not count toward the Keystore outage.
-            val counted = if (breach != null) {
-                ProtectedPrefsStore.withoutOutageCount { countPoint(breach) }
-            } else null
-            if (breach != null && counted != null) repository.forgetWaitingPoint(breach.scoringGroup)
+            val counted = ProtectedPrefsStore.withoutOutageCount { countPoint(breach) }
+            if (counted != null) repository.forgetWaitingPoint(breach.scoringGroup)
             val stored = repository.readNow { repository.getStreak() }
             val score = if (stored != null) stored + repository.waitingPointCount()
                 else counted?.plus(repository.waitingPointCount()) ?: return
             val due = config.isEnabled && score >= config.wipeThreshold
             if (due) {
                 if (executeWipeState()) repository.waitingBreach = null
-            } else if (breach != null) {
+            } else {
                 repository.waitingBreach = null
             }
         }

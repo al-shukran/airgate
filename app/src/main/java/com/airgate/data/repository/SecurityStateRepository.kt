@@ -971,14 +971,20 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             when (configStore.saveConfig(effective)) {
                 ConfigSave.STORED -> {
-                    if (!effective.isEnabled) waitingBreach = null
+                    if (!effective.isEnabled) {
+                        waitingBreach = null
+                        clearWaitingPoints()
+                    }
                     return effective
                 }
                 ConfigSave.STORED_UNVERIFIED -> {
                     // The write committed; only the read-back check failed, so the new
                     // setting is what is stored. No put-back, which would be a second
                     // write of the old settings and could fail too.
-                    if (!effective.isEnabled) waitingBreach = null
+                    if (!effective.isEnabled) {
+                        waitingBreach = null
+                        clearWaitingPoints()
+                    }
                     return effective
                 }
                 ConfigSave.REFUSED -> Unit

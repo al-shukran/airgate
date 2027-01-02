@@ -1179,6 +1179,79 @@ class RefusedProtectedWritesTest {
         crypto.onEncrypt = {}
     }
 
+    @Test
+    fun refusedPointsAfterAPinDisarm_doNotStartANewResponse() {
+        resetForScenarios()
+        val watchdog = provision(live.copy(wipeThreshold = 3))
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        listOf(
+            ViolationType.VALIDATED_NETWORK,
+            ViolationType.USB_HOST_LINK,
+            ViolationType.SYSTEM_CLOCK_CHANGED
+        ).forEach { breachOfType(it) }
+        assertEquals("three refused points start one countdown", 1, countdowns.size)
+
+        crypto.onEncrypt = {}
+        assertTrue("PIN disarm", engine(open()).cancelPendingWipe())
+        drainProtectedWrites()
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        run(10, watchdog)
+        assertEquals("disarm: no new countdown", 1, countdowns.size)
+        assertEquals("disarm: no wipe", emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aStoredPause_dropsWaitingPoints_andAReturningRefusalStartsNothing() {
+        resetForScenarios()
+        val watchdog = provision(live.copy(wipeThreshold = 1))
+        crypto.failMacFor += "security_state"
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        breachOfType(ViolationType.USB_HOST_LINK)
+        crypto.failMacFor.clear()
+        assertTrue("the response waits", countdowns.isEmpty() && wipes.isEmpty())
+
+        crypto.onEncrypt = {}
+        pause(open())
+        assertTrue("armed again", open().saveConfig(live.copy(wipeThreshold = 1), armedPinVerified = true).isEnabled)
+        drainProtectedWrites()
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        run(10, watchdog)
+        assertEquals("pause: no countdown", 0, countdowns.size)
+        assertEquals("pause: no wipe", emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aStoredStateTamperPoint_withWaitingPoints_startsTheResponseAtTheLimit() {
+        resetForScenarios()
+        val watchdog = provision(live.copy(wipeThreshold = 3, selfTamperTier = ResponseTier.ALARM_STREAK))
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        breachOfType(ViolationType.VALIDATED_NETWORK)
+        breachOfType(ViolationType.USB_HOST_LINK)
+        assertFalse("below the limit", responseStarted())
+
+        crypto.onEncrypt = {}
+        assertTrue("tamper decided", engine(watchdog).processStateTamperBreach("tampered"))
+        assertEquals("tamper: one countdown at the limit", 1, countdowns.size)
+        assertTrue("tamper: response started", responseStarted())
+        run(10, watchdog)
+        assertEquals("tamper: one countdown", 1, countdowns.size)
+        assertEquals("tamper: no wipe yet", emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aStoredStateTamperPoint_forgetsAStaleWaitingPointOfItsGroup() {
+        resetForScenarios()
+        val watchdog = provision(live.copy(wipeThreshold = 2, selfTamperTier = ResponseTier.ALARM_STREAK))
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        breachOfType(ViolationType.SYSTEM_CLOCK_CHANGED)
+        assertFalse("below the limit", responseStarted())
+
+        crypto.onEncrypt = {}
+        assertTrue("tamper decided", engine(watchdog).processStateTamperBreach("tampered"))
+        assertEquals("one stored point stays below the limit", 0, countdowns.size)
+        assertFalse("no response below the limit", responseStarted())
+    }
+
     private fun breachWithAnUnreadableState(): SecurityStateRepository {
         provision(live.copy(graceWindowSeconds = 0))
         crypto.failMacFor += "security_state"
