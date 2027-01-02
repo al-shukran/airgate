@@ -76,6 +76,28 @@ interface PrefsCrypto {
     fun recordLiveArmed(live: Boolean) {}
 
     /**
+     * True when a tamper response found by a stored-value check is recorded as
+     * unanswered. The mark lives outside the preferences file, so clearing or
+     * editing any stored file cannot remove it. Throws when the mark cannot be
+     * read: a failed read is not "answered".
+     */
+    fun isTamperPending(): Boolean = false
+
+    /**
+     * Records that a tamper response is pending, durably when it returns. A
+     * stored-value read can find tamper on the main thread, so this must not
+     * generate a new Keystore key. Throws when the mark cannot be recorded,
+     * changing nothing.
+     */
+    fun recordTamperPending() {}
+
+    /**
+     * Records that the pending tamper response was answered. Throws when it
+     * cannot be recorded, leaving the mark pending.
+     */
+    fun answerTamperPending() {}
+
+    /**
      * The running wipe countdown's deadline recorded by [recordWipeDeadline],
      * or null when none is recorded. It lives outside the preferences file, so
      * editing, deleting or restoring that file cannot move the deadline.
