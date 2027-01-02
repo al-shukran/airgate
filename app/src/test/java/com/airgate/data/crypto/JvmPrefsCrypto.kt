@@ -88,14 +88,20 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
     @Volatile
     var recordedWipeDeadline: Long? = null
 
+    @Volatile
+    var recordedWipeDeadlineLive: Boolean? = null
+
     override fun wipeDeadline(): Long? = recordedWipeDeadline
+
+    override fun wipeDeadlineLive(): Boolean? = recordedWipeDeadlineLive
 
     @Volatile
     var failWipeDeadline = false
 
-    override fun recordWipeDeadline(deadline: Long) {
+    override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
         if (failWipeDeadline) throw IllegalStateException("keystore unavailable")
         recordedWipeDeadline = deadline.takeIf { it > 0L }
+        recordedWipeDeadlineLive = if (deadline > 0L) live else null
     }
 
     /** The clock floor; it lives in this object, not in the preferences. */

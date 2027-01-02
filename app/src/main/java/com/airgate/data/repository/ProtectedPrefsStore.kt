@@ -1441,9 +1441,17 @@ internal class ProtectedPrefsStore(
     fun wipeDeadline(): Result<Long?> =
         runCatching { checkNotNull(keystore) { "no crypto available" }.wipeDeadline() }.onFailure { markOperationalFailure() }
 
-    /** Records or (0) removes that deadline; returns false when that failed. */
-    fun recordWipeDeadline(deadline: Long): Boolean =
-        runCatching { keystore?.recordWipeDeadline(deadline) != null }.getOrDefault(false)
+    /**
+     * The mode held outside the file with that deadline ([PrefsCrypto.wipeDeadlineLive]),
+     * null when none is recorded; a failure, recorded as operational, when it could not be read.
+     */
+    fun wipeDeadlineLive(): Result<Boolean?> =
+        runCatching { checkNotNull(keystore) { "no crypto available" }.wipeDeadlineLive() }
+            .onFailure { markOperationalFailure() }
+
+    /** Records or (0) removes that deadline and its mode; returns false when that failed. */
+    fun recordWipeDeadline(deadline: Long, live: Boolean? = null): Boolean =
+        runCatching { keystore?.recordWipeDeadline(deadline, live) != null }.getOrDefault(false)
 
     /** The clock floor held outside the file ([PrefsCrypto.clockFloor]), null when none; a failure when it could not be read. */
     fun clockFloor(): Result<Long?> = runCatching { checkNotNull(keystore) { "no crypto available" }.clockFloor() }

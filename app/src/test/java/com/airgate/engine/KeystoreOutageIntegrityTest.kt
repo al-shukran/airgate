@@ -55,6 +55,7 @@ class KeystoreOutageIntegrityTest {
         private var gen: Long? = null
         private var live = false
         private var deadline: Long? = null
+        private var deadlineLive: Boolean? = null
         private var floor: Long? = null
         private var tamperPending = false
         private fun boom(): Nothing = throw java.security.ProviderException("Keystore operation failed")
@@ -74,7 +75,12 @@ class KeystoreOutageIntegrityTest {
         override fun isLiveArmed(): Boolean { check(); return live }
         override fun recordLiveArmed(live: Boolean) { check(); this.live = live }
         override fun wipeDeadline(): Long? { check(); return deadline }
-        override fun recordWipeDeadline(deadline: Long) { check(); this.deadline = if (deadline > 0L) deadline else null }
+        override fun wipeDeadlineLive(): Boolean? { check(); return deadlineLive }
+        override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
+            check()
+            this.deadline = if (deadline > 0L) deadline else null
+            this.deadlineLive = if (deadline > 0L) live else null
+        }
         override fun clockFloor() = floor
         override fun recordClockFloor(floor: Long) { this.floor = maxOf(this.floor ?: 0L, floor) }
         override fun isTamperPending(): Boolean { check(); return tamperPending }

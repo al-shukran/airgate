@@ -105,10 +105,19 @@ interface PrefsCrypto {
     fun wipeDeadline(): Long? = null
 
     /**
-     * Records [deadline] for [wipeDeadline]; 0 removes the record, and the one already
-     * recorded changes nothing. A failure keeps the earlier record.
+     * The mode recorded with [wipeDeadline]: true when the countdown runs real,
+     * false when simulated, null when no mode is recorded for it (none yet, or an
+     * earlier version). It lives in the Keystore, so neither the settings file nor
+     * the device-protected countdown record can change it.
      */
-    fun recordWipeDeadline(deadline: Long) {}
+    fun wipeDeadlineLive(): Boolean? = null
+
+    /**
+     * Records [deadline] and, when known, its [live] mode for [wipeDeadline]; 0
+     * removes the record and its mode, and the one already recorded changes nothing.
+     * A failure keeps the earlier record.
+     */
+    fun recordWipeDeadline(deadline: Long, live: Boolean? = null) {}
 
     /**
      * The highest monotonic clock anchor recorded by [recordClockFloor], or

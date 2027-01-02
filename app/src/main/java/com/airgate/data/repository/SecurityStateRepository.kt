@@ -693,6 +693,18 @@ class SecurityStateRepository(
     fun isCountdownOnlyOutside(): Boolean? = readNow { enforcementStateStore.isDeadlineOnlyOutside() }
 
     /**
+     * The mode recorded in the Keystore with the deadline outside the file, or null when
+     * none is recorded for it. Editing the settings file or the device-protected countdown
+     * record cannot change it. Null when it cannot be read now.
+     */
+    fun countdownLiveOutside(): Boolean? {
+        var live: Boolean? = null
+        // Runs inside readNow, so a Keystore failure is not taken for a recorded mode's absence.
+        readNow { live = enforcementStateStore.countdownLiveOutside(); true } ?: return null
+        return live
+    }
+
+    /**
      * Removes the deadline's record outside the file, before the file is changed: for a
      * deadline that must not be resumed. False when that failed.
      */
@@ -751,8 +763,8 @@ class SecurityStateRepository(
             var live: Boolean? = null
             readNow { live = getCountdownLive() } ?: return
             val config = readConfig() ?: return
-            // A mode the file lost (deleted or replaced) is still the one recorded outside it.
-            val mode = live ?: countdown.recordedLive(deadline)
+            // A mode the file lost (deleted or replaced) is the one kept outside it, else the one recorded.
+            val mode = live ?: countdownLiveOutside() ?: countdown.recordedLive(deadline)
             countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), mode, config.includeFRPData)
         }
     }
@@ -767,7 +779,19 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             if (readNow { getSecurityState() } != SecurityState.COUNTDOWN_WIPE) return
             val deadline = readWipeDeadline() ?: return
-            if (deadline > 0L && countdown.remainingOf(deadline) == null) syncLockedBootCountdown()
+            if (deadline <= 0L) return
+            if (countdown.remainingOf(deadline) == null) {
+                syncLockedBootCountdown()
+                return
+            }
+            // A countdown started by an earlier version holds only its deadline outside the
+            // file: record the stored mode with it, so a later loss of the file mode or of
+            // the device-protected record still finds the mode it started in.
+            if (countdownLiveOutside() != null) return
+            var live: Boolean? = null
+            readNow { live = getCountdownLive() } ?: return
+            val mode = live ?: return
+            enforcementStateStore.recordCountdownLiveOutside(deadline, mode)
         }
     }
 

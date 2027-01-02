@@ -15,14 +15,19 @@
  */package com.airgate.engine
 
 import android.content.Context
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.repository.LockedBootCountdown
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.WipeResult
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 
 /**
  * The countdown before the first unlock, on the device-protected record alone:
@@ -30,7 +35,11 @@ import org.junit.Test
  * simulated countdown runs nothing, and a restart (another boot id, the
  * elapsed clock back at 0) neither restarts nor drops the countdown.
  */
+@RunWith(AndroidJUnit4::class)
 class LockedCountdownTest {
+
+    @get:Rule
+    val keyStoreRule = AndroidKeyStoreRule()
 
     private class DummyContext : android.content.ContextWrapper(null) {
         override fun getApplicationContext(): Context = this
@@ -53,7 +62,7 @@ class LockedCountdownTest {
     private val scheduler = RecordingScheduler()
     private val wipes = mutableListOf<AppConfig>()
     private var result = WipeResult.ACCEPTED
-    private fun run() = LockedCountdown.run(countdown(), scheduler) { wipes += it; result }
+    private fun run() = LockedCountdown.run(countdown(), scheduler, { wipes += it; result })
 
     /** A restart: a new boot id, and the elapsed clock starts again near 0. */
     private fun restart(bootTimeMs: Long = 20_000L) {
@@ -121,6 +130,45 @@ class LockedCountdownTest {
         assertEquals(false, wipes.single().dryRunMode)
         assertEquals(true, wipes.single().includeFRPData)
         assertTrue(scheduler.delays.isEmpty())
+    }
+
+    @Test
+    fun aPassedDeadline_usesTheModeKeptOutsideOverAFlippedRecord() {
+        // A real countdown whose record flag was flipped to simulated.
+        countdown().record(wipeDeadline = 1L, remainingMs = 0L, live = false, includeFrp = false)
+        LockedCountdown.run(countdown(), scheduler, { wipes += it; result }) { true }
+
+        assertEquals(1, wipes.size)
+        assertEquals(false, wipes.single().dryRunMode)
+
+        // A simulated countdown whose record flag was flipped to real.
+        wipes.clear()
+        countdown().record(wipeDeadline = 1L, remainingMs = 0L, live = true, includeFrp = false)
+        LockedCountdown.run(countdown(), scheduler, { wipes += it; result }) { false }
+
+        assertTrue(wipes.isEmpty())
+    }
+
+    @Test
+    fun aPassedDeadline_usesTheKeystoreModeWhenTheRecordDeadlineWasEdited() {
+        for (keystoreLive in listOf(true, false)) for (edit in listOf("zeroed", "mismatched")) {
+            val name = "keystoreLive=$keystoreLive $edit"
+            prefs.edit().clear().commit()
+            wipes.clear()
+            KeystoreManager().recordWipeDeadline(128L, live = keystoreLive)
+            // The record of that countdown with its mode flag flipped and its pairing deadline edited.
+            countdown().record(wipeDeadline = 128L, remainingMs = 0L, live = !keystoreLive, includeFrp = false)
+            prefs.edit().putLong("countdown_wipe_deadline", if (edit == "zeroed") 0L else 999L).commit()
+
+            run()
+
+            if (keystoreLive) {
+                assertEquals(name, 1, wipes.size)
+                assertEquals(name, false, wipes.single().dryRunMode)
+            } else {
+                assertTrue(name, wipes.isEmpty())
+            }
+        }
     }
 
     @Test
