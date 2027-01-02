@@ -30,18 +30,18 @@ internal class DhizukuConnection(
     private val context: Context,
     private val binderWrapper: DhizukuBinderWrapper?
 ) {
-    private var initialized = false
-
     /**
      * Requests the Dhizuku binder. Must be called before any other Dhizuku-API
      * call. Returns true when Dhizuku is activated and the binder was received.
+     *
+     * Every call goes through [Dhizuku.init]: it returns at once while the binder
+     * answers and the owner is unchanged, and re-resolves the owner otherwise, so
+     * a long-lived connection notices device ownership being removed.
      */
     fun init(): Boolean {
         if (binderWrapper != null) return true
-        if (initialized) return true
         return try {
-            initialized = Dhizuku.init(context.applicationContext)
-            initialized
+            Dhizuku.init(context.applicationContext)
         } catch (e: Exception) {
             false
         }
