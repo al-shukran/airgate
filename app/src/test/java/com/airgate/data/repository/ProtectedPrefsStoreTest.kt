@@ -19,6 +19,7 @@ package com.airgate.data.repository
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.PrefsCrypto
+import com.airgate.testutil.afterRestart
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -275,7 +276,7 @@ class ProtectedPrefsStoreTest {
         val store1 = ProtectedPrefsStore(prefs, crypto)
         val store2 = ProtectedPrefsStore(prefs, crypto)
 
-        ProtectedPrefsStore.markTampered()
+        ProtectedPrefsStore.markProcessTampered()
 
         assertTrue(store1.consumeTamperFlag())
         assertFalse(store2.consumeTamperFlag())
@@ -290,7 +291,7 @@ class ProtectedPrefsStoreTest {
         for (i in 0 until threadCount) {
             executor.submit {
                 val localStore = ProtectedPrefsStore(MockSharedPreferences(), crypto)
-                ProtectedPrefsStore.markTampered()
+                ProtectedPrefsStore.markProcessTampered()
                 latch.countDown()
             }
         }
@@ -804,6 +805,46 @@ class ProtectedPrefsStoreTest {
         override fun hmac(data: ByteArray): ByteArray = throw IllegalStateException("hmac failed")
     }
 
+    /** Fails the pending-tamper mark write once, until [refuseMark] is cleared. */
+    private class RefusingTamperMarkCrypto(
+        private val delegate: JvmPrefsCrypto = JvmPrefsCrypto()
+    ) : PrefsCrypto by delegate {
+        @Volatile
+        var refuseMark = true
+
+        override fun recordTamperPending() {
+            if (refuseMark) throw IllegalStateException("keystore failed")
+            delegate.recordTamperPending()
+        }
+    }
+
+    @Test
+    fun aRefusedTamperMarkThatLandsLate_doesNotOutliveItsAnswer() {
+        val marker = RefusingTamperMarkCrypto()
+        val store = ProtectedPrefsStore(prefs, marker)
+        val repository = SecurityStateRepository(
+            prefs,
+            marker,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+        store.markTampered()
+        assertTrue(repository.consumeStateTamperFlag())
+        repository.answerTamper()
+
+        marker.refuseMark = false
+        store.storeUnstored()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        val restarted = SecurityStateRepository(
+            prefs.afterRestart(),
+            marker,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+        assertFalse("a stored mark that lands late must not outlive its answer", restarted.consumeStateTamperFlag())
+    }
+
     @Test
     fun deletedValueThatWasWritten_failsClosed_andLatchesTamperFlag() {
         store.protectedPutString("k", "VALUE")
@@ -812,5 +853,47 @@ class ProtectedPrefsStoreTest {
         // A written value that is gone is a deletion: it reads as the default and latches the flag.
         assertEquals("DEFAULT", store.protectedGetString("k", "DEFAULT"))
         assertTrue("deleting a written value must set the tamper flag", store.consumeTamperFlag())
+    }
+
+    // --- A tamper found by a read is stored until its response is answered ---
+
+    private fun corrupt(raw: String): String {
+        val parts = raw.removePrefix("enc:").split(":")
+        val mac = Base64.getDecoder().decode(parts.last()).apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
+        return (parts.dropLast(1) + Base64.getEncoder().encodeToString(mac)).joinToString(":")
+    }
+
+    @Test
+    fun aTamperLatchedBetweenConsumeAndAnswer_keepsItsPendingMark() {
+        val store = ProtectedPrefsStore(prefs, crypto)
+        assertTrue(store.protectedPutString("a", "A"))
+        assertTrue(store.protectedPutString("b", "B"))
+        prefs.edit().putString("a", corrupt(prefs.getString("a", null)!!)).commit()
+        prefs.edit().putString("b", corrupt(prefs.getString("b", null)!!)).commit()
+        val repository = SecurityStateRepository(
+            prefs,
+            crypto,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+
+        // The first read latches tamper and the audit consumes it.
+        assertEquals("DEFAULT", store.protectedGetString("a", "DEFAULT"))
+        assertTrue(repository.consumeStateTamperFlag())
+
+        // A second tamper latches while the first response is being decided.
+        assertEquals("DEFAULT", store.protectedGetString("b", "DEFAULT"))
+        repository.answerTamper()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        val restarted = SecurityStateRepository(
+            prefs.afterRestart(),
+            crypto,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+        assertTrue("the later tamper must keep its own mark", restarted.consumeStateTamperFlag())
+        restarted.answerTamper()
+        assertFalse("answering it clears that mark", restarted.consumeStateTamperFlag())
     }
 }
