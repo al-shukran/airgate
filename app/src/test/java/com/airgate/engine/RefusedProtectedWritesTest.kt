@@ -1271,6 +1271,29 @@ class RefusedProtectedWritesTest {
         assertEquals("disarm: no wipe", emptyList<Long>(), wipes)
     }
 
+    @Test
+    fun aStaleWaitingPoint_isPrunedBeforeTheNextBreachIsCounted() {
+        resetForScenarios()
+        val watchdog = provision(live.copy(wipeThreshold = 3))
+        val threat = engine(watchdog)
+        threat.processBreach(BreachEvent("id", 1L, ViolationType.USB_HOST_LINK, ResponseTier.ALARM_STREAK, 1))
+        drainProtectedWrites()
+        assertEquals("one stored point", 1, open().getStreak())
+
+        // The scoring-group claim cannot be read; the repeat breach must keep no stale point.
+        crypto.failMacFor += "protected_sg_date_${ViolationType.USB_HOST_LINK.scoringGroup.name}"
+        threat.processBreach(BreachEvent("id", 2L, ViolationType.USB_HOST_LINK, ResponseTier.ALARM_STREAK, 2))
+        crypto.failMacFor.clear()
+        drainProtectedWrites()
+
+        // Before any audit check, a breach in another group sees the real score of 2, below the limit.
+        threat.processBreach(BreachEvent("id", 3L, ViolationType.VALIDATED_NETWORK, ResponseTier.ALARM_STREAK, 3))
+        drainProtectedWrites()
+        assertEquals("two stored points", 2, open().getStreak())
+        assertEquals("no countdown", 0, countdowns.size)
+        assertEquals("no wipe", emptyList<Long>(), wipes)
+    }
+
     private fun breachWithAnUnreadableState(): SecurityStateRepository {
         provision(live.copy(graceWindowSeconds = 0))
         crypto.failMacFor += "security_state"

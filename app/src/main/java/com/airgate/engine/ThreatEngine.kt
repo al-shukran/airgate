@@ -163,6 +163,8 @@ class ThreatEngine(
                 // before it or after it, and the wipe left waiting is dropped with it.
                 synchronized(wipeTransitionLock) {
                     if (!origin.bypassEnabledGate && repository.readConfig()?.isEnabled == false) return true
+                    // Drops stale waiting points before this breach counts them.
+                    repository.storeWaitingPoints()
                     val point = when {
                         decisionConfig == null -> null
                         origin == BreachOrigin.ORDINARY ->
