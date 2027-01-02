@@ -79,7 +79,9 @@ internal class ProtectedPrefsStore(
     crypto: PrefsCrypto? = null,
     private val cryptoFactory: (KeyCreation) -> PrefsCrypto? = { creation ->
         runCatching { KeystoreManager(creation = creation) }.getOrNull()
-    }
+    },
+    /** Device-protected storage for a main-thread pending tamper mark; null in stores without it. */
+    private val deviceProtectedPrefs: SharedPreferences? = null
 ) {
     companion object {
         private const val ENC_PREFIX = "enc:"
@@ -95,6 +97,9 @@ internal class ProtectedPrefsStore(
         /** Set true from a failed stored-value check until an audit check decided the tamper response. */
         private const val KEY_TAMPER_UNANSWERED = "tamper_unanswered"
 
+        /** Device-protected key of a pending tamper response written synchronously on the main thread. */
+        private const val KEY_DEVICE_TAMPER_PENDING = "tamper_response_pending"
+
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
 
         /**
@@ -109,6 +114,9 @@ internal class ProtectedPrefsStore(
 
         /** A thread storing the tamper mark now, so a failure met there cannot recurse. */
         private val storingTamperMark = ThreadLocal<Boolean>()
+
+        /** Bumped under [manifestLock] whenever a new tamper latches; an answer applies only to its epoch. */
+        private var tamperEpoch = 0L
 
         /**
          * Serializes every manifest read-modify-write together with the value
@@ -142,10 +150,10 @@ internal class ProtectedPrefsStore(
          * across any store instance in the process. Consumed by the periodic audit;
          * consuming clears the flag atomically.
          */
-        fun consumeProcessTamperFlag(): Boolean {
+        fun consumeProcessTamperFlag(): Boolean = synchronized(manifestLock) {
             val consumed = processTamperLatch.getAndSet(false)
             if (consumed) tamperMarkConsumed.set(false)
-            return consumed
+            consumed
         }
 
         /**
@@ -156,8 +164,11 @@ internal class ProtectedPrefsStore(
          */
         internal fun markProcessTampered() {
             if (quietFailures.get() == true) return
-            tamperMarkConsumed.set(false)
-            processTamperLatch.set(true)
+            synchronized(manifestLock) {
+                tamperMarkConsumed.set(false)
+                tamperEpoch++
+                processTamperLatch.set(true)
+            }
         }
 
         private val quietFailures = ThreadLocal<Boolean>()
@@ -443,28 +454,53 @@ internal class ProtectedPrefsStore(
      * Latches the process-wide tamper flag, except inside [withoutTamperLatch]
      * on this thread, and stores that a tamper response is pending before a
      * later write can replace the failed value; [answerTamperPending] answers
-     * it once the response is decided. On the main thread the mark is stored on
-     * the write thread, and protected writes store it before theirs. While that
-     * mark is being stored, a check it meets is part of the same tamper.
+     * it once the response is decided. The latch, the epoch and the pending
+     * mark are set under [manifestLock], so an answer cannot overtake them.
+     * On the main thread the mark is committed to device-protected storage
+     * synchronously; without it, it is stored on the write thread and protected
+     * writes store it before theirs. While that mark is being stored, a check
+     * it meets is part of the same tamper.
      */
     fun markTampered() {
         if (quietFailures.get() == true) return
         if (storingTamperMark.get() == true) return
-        processTamperLatch.set(true)
-        tamperMarkConsumed.set(false)
         val onMain = onMainThread()
+        var deferred = false
         synchronized(manifestLock) {
+            tamperMarkConsumed.set(false)
+            tamperEpoch++
+            processTamperLatch.set(true)
             if (onMain) {
-                synchronized(owedTamperMarks) { owedTamperMarks[prefs] = "true" }
+                if (markDeviceTamperPending()) {
+                    // A durable pending mark supersedes an owed answer for an earlier one.
+                    synchronized(owedTamperMarks) {
+                        if (owedTamperMarks[prefs] == "false") owedTamperMarks.remove(prefs)
+                    }
+                } else {
+                    synchronized(owedTamperMarks) { owedTamperMarks[prefs] = "true" }
+                    deferred = true
+                }
             } else {
                 storeTamperMarkLocked("true")
             }
         }
-        if (onMain) SecurityStateRepository.writeAsync { storeUnstored() }
+        if (deferred) SecurityStateRepository.writeAsync { storeUnstored() }
     }
 
     private fun onMainThread(): Boolean = runCatching {
         android.os.Looper.getMainLooper()?.thread === Thread.currentThread()
+    }.getOrDefault(false)
+
+    private fun deviceTamperPending(): Boolean = runCatching {
+        deviceProtectedPrefs?.getBoolean(KEY_DEVICE_TAMPER_PENDING, false) == true
+    }.getOrDefault(false)
+
+    private fun markDeviceTamperPending(): Boolean = runCatching {
+        deviceProtectedPrefs?.edit()?.putBoolean(KEY_DEVICE_TAMPER_PENDING, true)?.commit() == true
+    }.getOrDefault(false)
+
+    private fun clearDeviceTamperPending(): Boolean = runCatching {
+        deviceProtectedPrefs == null || deviceProtectedPrefs.edit().remove(KEY_DEVICE_TAMPER_PENDING).commit()
     }.getOrDefault(false)
 
     /**
@@ -472,6 +508,7 @@ internal class ProtectedPrefsStore(
      * stored-value check; false too while the mark cannot be read.
      */
     fun isTamperPending(): Boolean {
+        if (deviceTamperPending()) return true
         synchronized(owedTamperMarks) { owedTamperMarks[prefs] }?.let { return it == "true" }
         return try {
             if (!wasWritten(KEY_TAMPER_UNANSWERED)) return false
@@ -481,9 +518,14 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    /** The tamper response was decided: answers the mark, and stores that answer again until it is stored. */
-    fun answerTamperPending() {
+    /**
+     * The tamper response was decided: answers the mark of [expectedEpoch], and
+     * stores that answer again until it is stored. A later tamper has a newer
+     * epoch and keeps its own mark.
+     */
+    fun answerTamperPending(expectedEpoch: Long?) {
         synchronized(manifestLock) {
+            if (expectedEpoch == null || tamperEpoch != expectedEpoch) return@synchronized
             withoutTamperLatch {
                 tamperMarkConsumed.set(false)
                 storeTamperMarkLocked("false")
@@ -491,7 +533,7 @@ internal class ProtectedPrefsStore(
         }
     }
 
-    /** Stores the tamper mark again if its last write was refused. */
+    /** Stores the tamper mark again if its last write or answer was refused. */
     fun storeUnstored() {
         synchronized(manifestLock) {
             val owed = synchronized(owedTamperMarks) { owedTamperMarks[prefs] } ?: return
@@ -505,8 +547,10 @@ internal class ProtectedPrefsStore(
         storingTamperMark.set(true)
         try {
             val owed = synchronized(owedTamperMarks) { owedTamperMarks[prefs] }
-            if (!retry && owed == value) return
+            val clearDevice = value == "false" && deviceTamperPending()
+            if (!retry && owed == value && !clearDevice) return
             synchronized(owedTamperMarks) { owedTamperMarks[prefs] = value }
+            if (clearDevice && !clearDeviceTamperPending()) return
             if (storedTamperMarkQuiet() == value) {
                 synchronized(owedTamperMarks) {
                     if (owedTamperMarks[prefs] == value) owedTamperMarks.remove(prefs)
@@ -553,21 +597,25 @@ internal class ProtectedPrefsStore(
      * process latch, while the stored mark is answered by [answerTamperPending].
      * A stored mark is reported once in the process, or again after it changes.
      */
-    fun consumeTamperFlag(): Boolean {
+    fun consumeTamperFlag(): Boolean = consumeTamperFlagWithEpoch() != null
+
+    /** Like [consumeTamperFlag], also returning the epoch of the tamper it reported. */
+    fun consumeTamperFlagWithEpoch(): Long? {
         // A generation check a Keystore failure interrupted, and a record outside the file
         // the file is ahead of, run again at each audit tick.
         if (generationUnchecked || generationBehind) synchronized(manifestLock) {
             if (generationUnchecked || generationBehind) checkGeneration()
         }
-        if (consumeProcessTamperFlag()) {
-            tamperMarkConsumed.set(true)
-            return true
-        }
         return synchronized(manifestLock) {
-            if (tamperMarkConsumed.get()) return false
+            if (consumeProcessTamperFlag()) {
+                tamperMarkConsumed.set(true)
+                return@synchronized tamperEpoch
+            }
+            if (tamperMarkConsumed.get()) return@synchronized null
             val pending = isTamperPending()
-            if (pending) tamperMarkConsumed.set(true)
-            pending
+            if (!pending) return@synchronized null
+            tamperMarkConsumed.set(true)
+            tamperEpoch
         }
     }
 

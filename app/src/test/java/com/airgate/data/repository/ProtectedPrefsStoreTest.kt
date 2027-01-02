@@ -19,6 +19,7 @@ package com.airgate.data.repository
 import com.airgate.data.crypto.JvmPrefsCrypto
 import com.airgate.data.crypto.KeyCreation
 import com.airgate.data.crypto.PrefsCrypto
+import com.airgate.testutil.afterRestart
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,6 +29,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.AEADBadTagException
 
 /**
@@ -299,6 +302,77 @@ class ProtectedPrefsStoreTest {
 
         assertTrue("at least one consumer observes the latched tamper", store.consumeTamperFlag())
         assertFalse("subsequent consumer sees cleared state", store.consumeTamperFlag())
+    }
+
+    @Test
+    fun processTamperLatch_isNotSetBeforeItsStoredMarkCanBeWritten() {
+        val blocking = BlockingPrefsCrypto()
+        val blockingStore = ProtectedPrefsStore(prefs, blocking)
+        blocking.blockNextEncrypt = true
+        val writer = Thread { blockingStore.protectedPutString("blocker", "v") }
+        writer.start()
+        assertTrue("the protected write holds the manifest lock", blocking.encryptStarted.await(5, TimeUnit.SECONDS))
+
+        val marker = Thread { blockingStore.markTampered() }
+        marker.start()
+        val markerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (marker.state != Thread.State.BLOCKED && System.nanoTime() < markerDeadline) Thread.sleep(5)
+        assertEquals("the marker waits for the manifest lock", Thread.State.BLOCKED, marker.state)
+
+        val consumerFinished = CountDownLatch(1)
+        val consumedEarly = java.util.concurrent.atomic.AtomicBoolean(false)
+        val consumer = Thread {
+            if (blockingStore.consumeTamperFlag()) consumedEarly.set(true)
+            consumerFinished.countDown()
+        }
+        consumer.start()
+        val consumerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (consumerFinished.count > 0L && consumer.state != Thread.State.BLOCKED &&
+            System.nanoTime() < consumerDeadline
+        ) Thread.sleep(5)
+        val observedEarly = consumerFinished.count == 0L
+        try {
+            // Release the protected write that holds the manifest lock.
+            blocking.releaseEncrypt.countDown()
+            writer.join(5000)
+            consumer.join(5000)
+            marker.join(5000)
+        } finally {
+            blocking.releaseEncrypt.countDown()
+        }
+        assertFalse("no audit check can consume the latch before its stored mark can land", observedEarly)
+        assertFalse("the latch was not consumed early", consumedEarly.get())
+        assertFalse("the writer finished", writer.isAlive)
+        assertFalse("the consumer finished", consumer.isAlive)
+        assertFalse("the marker finished", marker.isAlive)
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+    }
+
+    @Test
+    fun aTamperLatchedBetweenConsumeAndAnswer_keepsItsPendingMark() {
+        val repo = SecurityStateRepository(
+            prefs,
+            crypto,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+        store.markTampered()
+        assertTrue(repo.consumeStateTamperFlag())
+
+        // A later tamper arrives before the response to the first one is answered.
+        store.markTampered()
+        repo.answerTamper()
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+
+        val restarted = SecurityStateRepository(
+            prefs.afterRestart(),
+            crypto,
+            pinKeyAvailable = { false },
+            elapsedRealtimeProvider = { 0L }
+        )
+        assertTrue("the later tamper must keep its own mark", restarted.consumeStateTamperFlag())
+        restarted.answerTamper()
+        assertFalse("answering it clears that mark", restarted.consumeStateTamperFlag())
     }
 
     @Test
@@ -774,6 +848,23 @@ class ProtectedPrefsStoreTest {
     }
 
     // --- Failing crypto doubles (encryption/decryption/HMAC throws) ---
+
+    /** A [PrefsCrypto] that holds one encrypt call until the test releases it. */
+    private class BlockingPrefsCrypto(private val delegate: PrefsCrypto = JvmPrefsCrypto()) : PrefsCrypto by delegate {
+        val encryptStarted = CountDownLatch(1)
+        val releaseEncrypt = CountDownLatch(1)
+        @Volatile
+        var blockNextEncrypt = false
+
+        override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
+            if (blockNextEncrypt) {
+                blockNextEncrypt = false
+                encryptStarted.countDown()
+                assertTrue("the test released the encryption", releaseEncrypt.await(5, TimeUnit.SECONDS))
+            }
+            return delegate.encrypt(data, aad)
+        }
+    }
 
     /**
      * A [PrefsCrypto] whose every operation throws, standing in for a keystore

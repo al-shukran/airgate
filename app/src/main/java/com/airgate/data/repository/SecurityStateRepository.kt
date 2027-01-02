@@ -65,6 +65,8 @@ class SecurityStateRepository(
     private val pinKeyAvailable: () -> Boolean = PinManager::pinKeyExists,
     private val lockedBootCountdown: LockedBootCountdown? = null,
     updatedInstallProvider: () -> Boolean = { false },
+    /** Device-protected storage for a pending tamper mark written on the main thread. */
+    deviceProtectedPrefs: SharedPreferences? = null,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -76,11 +78,14 @@ class SecurityStateRepository(
         bootCountProvider = { bootCount(context) },
         bootIdProvider = { bootId },
         lockedBootCountdown = LockedBootCountdown(context),
-        updatedInstallProvider = { isUpdatedInstall(context) }
+        updatedInstallProvider = { isUpdatedInstall(context) },
+        deviceProtectedPrefs = context.createDeviceProtectedStorageContext()
+            .getSharedPreferences(PENDING_TAMPER_PREFS_NAME, Context.MODE_PRIVATE)
     )
 
     companion object {
         private const val PREFS_NAME = "airgate_secure_prefs"
+        private const val PENDING_TAMPER_PREFS_NAME = "airgate_pending_tamper"
 
         /** Serializes every PIN record write across repository instances. */
         private val pinWriteLock = Any()
@@ -200,7 +205,7 @@ class SecurityStateRepository(
         }
     }
 
-    private val store = ProtectedPrefsStore(prefs, crypto)
+    private val store = ProtectedPrefsStore(prefs, crypto, deviceProtectedPrefs = deviceProtectedPrefs)
     private val clock = MonotonicClock(prefs, bootCountProvider, store, bootIdProvider, elapsedRealtimeProvider)
     private val pinStore = PinStore(prefs, store, clock)
     private val enforcementStateStore = EnforcementStateStore(prefs, store)
@@ -239,8 +244,15 @@ class SecurityStateRepository(
      */
     private var decidedPinRaw: String? = null
 
+    /**
+     * The tamper epoch reported by the store when the response was decided: a
+     * later tamper has a newer epoch, so [answerTamperPending] cannot clear it.
+     */
+    private var decidedTamperEpoch: Long? = null
+
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
         decidedPinRaw = null
+        decidedTamperEpoch = null
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
             // Storing the loss and the clock rewrite that follows are one step for
@@ -256,7 +268,9 @@ class SecurityStateRepository(
         }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
         decidedPinRaw = pinStore.rawRecordNow()
-        store.consumeTamperFlag() || unanswered
+        val tamperEpoch = store.consumeTamperFlagWithEpoch()
+        if (tamperEpoch != null) decidedTamperEpoch = tamperEpoch
+        tamperEpoch != null || unanswered
     }
 
     /**
@@ -455,8 +469,11 @@ class SecurityStateRepository(
      * answered as a lost one.
      */
     fun answerTamper() {
+        val expectedTamperEpoch = synchronized(pinWriteLock) {
+            decidedTamperEpoch.also { decidedTamperEpoch = null }
+        }
         enforcementStateStore.answerKeyLoss()
-        store.answerTamperPending()
+        store.answerTamperPending(expectedTamperEpoch)
         synchronized(pinWriteLock) {
             val expected = decidedPinRaw
             decidedPinRaw = null
