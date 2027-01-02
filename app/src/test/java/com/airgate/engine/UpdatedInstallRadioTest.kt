@@ -358,17 +358,21 @@ class UpdatedInstallRadioTest {
     }
 
     @Test
-    fun `NFC that failed to start and is on later keeps the exemption`() {
+    fun `NFC that failed to start and is on later adds a point after an hour of off polls`() {
         start(updated = true)
-        arm(paranoid)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
         nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
         nfcBroadcast(NfcAdapter.STATE_OFF)
-        poll(times = 24)
+        nfc.setEnabled(false)
+        poll(times = 360)
+
+        assertFalse("the exemption ended", repository.isExemptAfterUpdate(NFC))
         nfc.setEnabled(true)
         poll()
 
         assertEquals(listOf(NFC), alarms)
-        assertNoPointAndNoWipe()
+        assertEquals(1, repository.getStreak())
+        assertFalse("wiped", binder.wipeCalled)
     }
 
     @Test

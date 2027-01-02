@@ -58,6 +58,7 @@ class StateIntegrityAuditTest {
         private var gen: Long? = null
         private var live = false
         private var deadline: Long? = null
+        private var deadlineLive: Boolean? = null
         private var floor: Long? = null
         private var tamperPending = false
         private fun boom(): Nothing = throw java.security.ProviderException("Keystore operation failed")
@@ -81,8 +82,10 @@ class StateIntegrityAuditTest {
         override fun isLiveArmed() = live
         override fun recordLiveArmed(live: Boolean) { this.live = live }
         override fun wipeDeadline() = deadline
-        override fun recordWipeDeadline(deadline: Long) {
+        override fun wipeDeadlineLive() = deadlineLive
+        override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
             this.deadline = if (deadline > 0L) deadline else null
+            this.deadlineLive = if (deadline > 0L) live else null
         }
         override fun clockFloor() = floor
         override fun recordClockFloor(floor: Long) { this.floor = maxOf(this.floor ?: 0L, floor) }

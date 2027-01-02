@@ -53,7 +53,7 @@ class LockedCountdownTest {
     private val scheduler = RecordingScheduler()
     private val wipes = mutableListOf<AppConfig>()
     private var result = WipeResult.ACCEPTED
-    private fun run() = LockedCountdown.run(countdown(), scheduler) { wipes += it; result }
+    private fun run() = LockedCountdown.run(countdown(), scheduler, { wipes += it; result })
 
     /** A restart: a new boot id, and the elapsed clock starts again near 0. */
     private fun restart(bootTimeMs: Long = 20_000L) {
@@ -121,6 +121,23 @@ class LockedCountdownTest {
         assertEquals(false, wipes.single().dryRunMode)
         assertEquals(true, wipes.single().includeFRPData)
         assertTrue(scheduler.delays.isEmpty())
+    }
+
+    @Test
+    fun aPassedDeadline_usesTheModeKeptOutsideOverAFlippedRecord() {
+        // A real countdown whose record flag was flipped to simulated.
+        countdown().record(wipeDeadline = 1L, remainingMs = 0L, live = false, includeFrp = false)
+        LockedCountdown.run(countdown(), scheduler, { wipes += it; result }) { true }
+
+        assertEquals(1, wipes.size)
+        assertEquals(false, wipes.single().dryRunMode)
+
+        // A simulated countdown whose record flag was flipped to real.
+        wipes.clear()
+        countdown().record(wipeDeadline = 1L, remainingMs = 0L, live = true, includeFrp = false)
+        LockedCountdown.run(countdown(), scheduler, { wipes += it; result }) { false }
+
+        assertTrue(wipes.isEmpty())
     }
 
     @Test

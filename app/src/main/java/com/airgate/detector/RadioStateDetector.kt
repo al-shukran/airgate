@@ -77,9 +77,14 @@ class RadioStateDetector(
      * NFC announced that it turns on and was not on since. A start that is slow or
      * tried again reads as off for minutes, so off readings do not count toward the
      * exemption until then; settled ones, or ones that fail, still end the alarm
-     * episode. Kept while paused, like [hotspotAnnouncedOn].
+     * episode. An off broadcast after the start, or [NFC_START_POLLS_TO_SETTLE]
+     * polls without an on one, ends the latch too: a start that failed or hung must
+     * not hold the exemption for good. Kept while paused, like [hotspotAnnouncedOn].
      */
     private var nfcStarting = false
+
+    /** Polls since NFC last announced that it turns on, while [nfcStarting] holds. Holds [radioLatchLock]. */
+    private var nfcStartPolls = 0
     private var shuttingDown = false
 
     /**
@@ -154,8 +159,15 @@ class RadioStateDetector(
             if (action == Intent.ACTION_SHUTDOWN) shuttingDown = true
             if (action == ACTION_WIFI_AP_STATE_CHANGED) hotspotAnnouncedOn = isHotspotOn(hotspotState) ?: hotspotAnnouncedOn
             if (action == NfcAdapter.ACTION_ADAPTER_STATE_CHANGED) {
-                if (nfcState == NfcAdapter.STATE_TURNING_ON) nfcStarting = true
-                if (nfcState == NfcAdapter.STATE_ON) nfcStarting = false
+                when (nfcState) {
+                    NfcAdapter.STATE_TURNING_ON -> {
+                        nfcStarting = true
+                        nfcStartPolls = 0
+                    }
+                    NfcAdapter.STATE_ON -> nfcStarting = false
+                    // A start that failed ends with an off state: off polls count again.
+                    NfcAdapter.STATE_OFF -> nfcStarting = false
+                }
             }
         }
         if (!isArmed()) {
@@ -235,7 +247,12 @@ class RadioStateDetector(
         }
         synchronized(radioLatchLock) {
             val on = readNfcEnabled(context)
-            if (on == true) nfcStarting = false
+            if (on == true) {
+                nfcStarting = false
+            } else if (nfcStarting && ++nfcStartPolls >= NFC_START_POLLS_TO_SETTLE) {
+                // A start that hangs without an on or off state ends its latch too.
+                nfcStarting = false
+            }
             if (nfc.onPoll(on, starting = nfcStarting)) listener.onBreachDetected(nfcPollBreach())
         }
     }
@@ -297,6 +314,13 @@ class RadioStateDetector(
 
         /** Polls in a row (about two minutes) that must read the hotspot or NFC as off before it counts as off. */
         internal const val OFF_POLLS_TO_SETTLE = 12
+
+        /**
+         * Polls (about five minutes) after NFC announced that it turns on that may not read on
+         * before the start latch ends: a start that never reports an on or off state must not
+         * hold the update exemption for good. Longer than a slow start (24 polls in the tests).
+         */
+        internal const val NFC_START_POLLS_TO_SETTLE = 30
 
         /**
          * State of the tethered hotspot, or [UNKNOWN_STATE] when it cannot be read.

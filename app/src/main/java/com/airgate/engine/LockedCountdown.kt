@@ -17,6 +17,8 @@
 import android.content.Context
 import android.os.UserManager
 import android.util.Log
+import com.airgate.data.crypto.KeyCreation
+import com.airgate.data.crypto.KeystoreManager
 import com.airgate.data.repository.LockedBootCountdown
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
@@ -34,8 +36,10 @@ import com.airgate.service.LockedCountdownService
  *    be set, the first unlock reconciles the countdown and fails closed there.
  *    [LockedCountdownService] then saves the countdown's clock until the
  *    watchdog takes over, so another restart loses only a few seconds of it.
- *  - Deadline passed, real countdown: the wipe runs. A refused wipe (the Device
- *    Owner may not answer before the first unlock) is tried again every
+ *  - Deadline passed, real countdown: the wipe runs. The record has no MAC, so
+ *    the mode kept in the Keystore with the deadline decides when it is
+ *    recorded, and the record's own flag only when none is. A refused wipe (the
+ *    Device Owner may not answer before the first unlock) is tried again every
  *    [RETRY_MS] while the phone stays locked, and the first unlock runs it again.
  *  - Deadline passed, simulated countdown: nothing runs now; the first unlock
  *    records the simulated wipe.
@@ -65,7 +69,7 @@ internal object LockedCountdown {
     fun run(context: Context) {
         val appContext = context.applicationContext
         val countdown = countdownFactory(appContext)
-        run(countdown, GraceWipeScheduler(appContext), wipeFactory(appContext))
+        run(countdown, GraceWipeScheduler(appContext), wipeFactory(appContext), ::outsideLive)
         // After the alarm is set: a service that cannot start never stops the countdown.
         if ((countdown.pending()?.remainingMs ?: 0L) > 0L) {
             runCatching { LockedCountdownService.start(appContext) }
@@ -73,14 +77,30 @@ internal object LockedCountdown {
         }
     }
 
-    fun run(countdown: LockedBootCountdown, scheduler: GraceWipeScheduler, wipe: (AppConfig) -> WipeResult) {
+    fun run(
+        countdown: LockedBootCountdown,
+        scheduler: GraceWipeScheduler,
+        wipe: (AppConfig) -> WipeResult,
+        outsideLive: (Long) -> Boolean? = { null }
+    ) {
         val pending = countdown.pending() ?: return
         if (pending.remainingMs > 0L) {
             scheduler.scheduleDelay(pending.remainingMs)
             return
         }
-        if (pending.live != true) return
+        val live = countdown.wipeDeadline()?.let(outsideLive) ?: pending.live
+        if (live != true) return
         val result = wipe(AppConfig(dryRunMode = false, includeFRPData = pending.includeFrp))
         if (result != WipeResult.ACCEPTED) scheduler.scheduleDelay(RETRY_MS)
     }
+
+    /**
+     * The mode kept in the Keystore with the countdown [wipeDeadline], or null when
+     * none is recorded or the Keystore cannot be read now. The Keystore answers
+     * before the first unlock; its keys are not bound to the lock-screen credential.
+     */
+    private fun outsideLive(wipeDeadline: Long): Boolean? = runCatching {
+        val crypto = KeystoreManager(creation = KeyCreation.NEVER)
+        crypto.wipeDeadlineLive()?.takeIf { crypto.wipeDeadline() == wipeDeadline }
+    }.getOrNull()
 }

@@ -323,7 +323,9 @@ class ThreatEngine(
             val remainingMs = if (deadline > 0L) repository.getWipeRemainingMs(deadline) else Long.MAX_VALUE
             val dropped = if (deadline > 0L) repository.lockedBootCountdownOf(deadline) else null
             // The write that ends a countdown drops its stored mode: put it back too if it is refused.
-            val mode = if (previous == SecurityState.COUNTDOWN_WIPE) repository.getCountdownLive() ?: dropped?.live else null
+            val mode = if (previous == SecurityState.COUNTDOWN_WIPE) {
+                repository.getCountdownLive() ?: repository.countdownLiveOutside() ?: dropped?.live
+            } else null
             if (!repository.clearLockedBootCountdown()) {
                 repository.restoreLockedBootCountdown(deadline, remainingMs, dropped)
                 return false
@@ -445,19 +447,22 @@ class ThreatEngine(
     /**
      * Takes up a countdown that only its deadline outside the file still records: the
      * state goes back to the countdown, with that deadline and never a new window, in the
-     * mode the device-protected record of the same countdown holds. The settings in force
-     * now decide only when that mode is not recorded. While the failure lasts ([outage])
-     * that deadline is used also when the stored deadline cannot be read, provided its
-     * record outside the file holds it. False when there is none, null when that cannot be
-     * read now ([outage]: see [decisionConfig]). The caller holds [wipeTransitionLock] and
-     * sets the alarm.
+     * mode kept in the Keystore with that deadline. Without one, the mode of the
+     * device-protected record of the same countdown counts, and the settings in force now
+     * decide only when neither records it. While the failure lasts ([outage]) that
+     * deadline is used also when the stored deadline cannot be read, provided its record
+     * outside the file holds it. False when there is none, null when that cannot be read
+     * now ([outage]: see [decisionConfig]). The caller holds [wipeTransitionLock] and sets
+     * the alarm.
      */
     private fun resumeRecordedCountdown(outage: Boolean = false): Boolean? {
         val deadline = repository.readUnresumedDeadline()
             ?: if (outage) deadlineOutsideDuringOutage() else return null
         if (deadline <= 0L) return false
         val recordedLive = repository.lockedBootCountdownOf(deadline)?.live
-        val live = recordedLive ?: (decisionConfig(outage) ?: return null).let { !it.dryRunMode }
+        val live = repository.countdownLiveOutside()
+            ?: recordedLive
+            ?: (decisionConfig(outage) ?: return null).let { !it.dryRunMode }
         takeUpCountdown(deadline, live)
         return true
     }
@@ -565,7 +570,10 @@ class ThreatEngine(
                 // One the file cannot be shown to hold is taken up before its mode is read: the
                 // device-protected record of this deadline is its mode, or without one it has none.
                 if (elapsed && state == null && repository.isCountdownOnlyOutside() != false) {
-                    takeUpCountdown(deadline, repository.lockedBootCountdownOf(deadline)?.live)
+                    takeUpCountdown(
+                        deadline,
+                        repository.countdownLiveOutside() ?: repository.lockedBootCountdownOf(deadline)?.live
+                    )
                 }
                 state = if (elapsed) SecurityState.COUNTDOWN_WIPE else state ?: SecurityState.ALARM_ACTIVE
             }
@@ -647,10 +655,12 @@ class ThreatEngine(
     }
 
     /**
-     * Whether the running countdown started as a real one: the stored mode, or without one that of its
-     * device-protected record. Null when neither holds it.
+     * Whether the running countdown started as a real one: the mode kept in the Keystore
+     * with the deadline outside the file, else the stored mode, else that of the
+     * device-protected record. Null when none holds it.
      */
-    private fun startedLive(): Boolean? = repository.getCountdownLive()
+    private fun startedLive(): Boolean? = repository.countdownLiveOutside()
+        ?: repository.getCountdownLive()
         ?: repository.lockedBootCountdownOf(repository.readWipeDeadline() ?: repository.lastWipeDeadline())?.live
 
     /**
