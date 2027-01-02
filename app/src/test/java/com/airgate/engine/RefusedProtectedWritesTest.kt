@@ -1252,6 +1252,25 @@ class RefusedProtectedWritesTest {
         assertFalse("no response below the limit", responseStarted())
     }
 
+    @Test
+    fun aWaitingBreachKeptInMemory_dropsAtAPinDisarm() {
+        resetForScenarios()
+        val watchdog = provision(live.copy(wipeThreshold = 1))
+        crypto.failMacFor += "security_state"
+        crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        breachOfType(ViolationType.USB_HOST_LINK)
+        crypto.failMacFor.clear()
+        assertEquals("waiting breach kept in memory", ViolationType.USB_HOST_LINK, open().waitingBreach)
+        assertTrue("no response yet", countdowns.isEmpty() && wipes.isEmpty())
+
+        crypto.onEncrypt = {}
+        assertTrue("PIN disarm", engine(open()).cancelPendingWipe())
+        drainProtectedWrites()
+        run(10, watchdog)
+        assertEquals("disarm: no countdown", 0, countdowns.size)
+        assertEquals("disarm: no wipe", emptyList<Long>(), wipes)
+    }
+
     private fun breachWithAnUnreadableState(): SecurityStateRepository {
         provision(live.copy(graceWindowSeconds = 0))
         crypto.failMacFor += "security_state"
