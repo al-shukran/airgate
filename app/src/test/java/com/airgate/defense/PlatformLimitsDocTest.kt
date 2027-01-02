@@ -37,6 +37,7 @@ class PlatformLimitsDocTest {
         assertTrue(limits.contains("stores a protected heartbeat"))
         assertTrue(limits.contains("a gap of more than two minutes of awake time"))
         assertTrue(limits.contains("kept in memory for the running process"))
+        assertTrue(limits.contains("cannot be told apart from a stopped watchdog"))
     }
 
     @Test

@@ -237,6 +237,55 @@ class RefusedWatchdogWritesTest {
     }
 
     @Test
+    fun `a refused heartbeat write followed by a restart with working storage starts the response`() {
+        val disk = FailingCommits()
+        val first = arm(open(disk))
+        val audit = audit(first)
+        assertFalse(audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        disk.failCommits = true
+        assertFalse(audit.checkTamperOnly())
+
+        val restartedDisk = disk.afterRestart().also { it.failCommits = false }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(115_000L))
+        val restarted = open(restartedDisk)
+
+        assertTrue("the refused period cannot be told apart from a stopped watchdog", audit(restarted).checkTamperOnly())
+        assertEquals(SecurityState.WIPING, restarted.getSecurityState())
+    }
+
+    @Test
+    fun `a refused boot marker write followed by a restart with working storage starts the response`() {
+        val disk = FailingCommits()
+        val markerFile = FailingCommits()
+        val first = arm(open(disk, markerFile))
+        assertFalse(audit(first).checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5_000L))
+        markerFile.failCommits = true
+        assertFalse(BootMarker(markerFile, { "boot-2" }, { 2 }).record())
+
+        val restartedDisk = disk.afterRestart().also { it.failCommits = false }
+        val restartedMarker = markerFile.afterRestart().also { it.failCommits = false }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        val restarted = open(restartedDisk, restartedMarker, "boot-2", 2)
+
+        assertTrue("the refused marker cannot be told apart from a force stop", audit(restarted).checkTamperOnly())
+        assertEquals(SecurityState.WIPING, restarted.getSecurityState())
+    }
+
+    @Test
+    fun `a fresh install without Device Owner blocks stores a heartbeat without a response`() {
+        val repository = open(FailingCommits())
+
+        assertFalse(audit(repository).checkTamperOnly())
+
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+        assertEquals(0, binder.wipes)
+    }
+
+    @Test
     fun `a refused boot marker write still explains a normal reboot in the same process`() {
         val disk = FailingCommits()
         val markerFile = FailingCommits()
