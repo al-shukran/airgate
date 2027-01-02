@@ -93,10 +93,18 @@ class UpdatedInstallRadioTest {
         }
     }
 
-    /** Refuses to store the exemption records while [refuse] is set, and manifest reads while [failManifest] is set. */
+    /**
+     * Refuses to store the exemption records while [refuse] is set, manifest reads
+     * while [failManifest] is set, and the state-anchor lookup while [failAnchor] is set.
+     */
     private class RecordRefusingCrypto(private val crypto: JvmPrefsCrypto) : PrefsCrypto by crypto {
         var refuse = false
         var failManifest = false
+        var failAnchor = false
+        override fun isStateAnchored(): Boolean {
+            check(!failAnchor) { "keystore unavailable" }
+            return crypto.isStateAnchored()
+        }
         override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
             check(!refuse || !String(aad).startsWith("update_exemption")) { "keystore unavailable" }
             check(!failManifest || String(aad) != MANIFEST_PREF_KEY) { "keystore unavailable" }
@@ -972,6 +980,28 @@ class UpdatedInstallRadioTest {
 
         assertEquals(1, repository.getStreak())
         assertTrue(binder.wipeCalled)
+    }
+
+    @Test
+    fun `a fresh install whose state anchor cannot be read is still scored`() = forEachRadio { type ->
+        // The first open's state-anchor lookup fails; every later operation works.
+        crypto.failAnchor = true
+        start(updated = false)
+        crypto.failAnchor = false
+
+        // Protected state is stored, so a later start no longer counts as fresh.
+        arm(paranoid)
+        // Each audit check writes the exemption records kept in memory.
+        repository.storeUnstored()
+
+        prefs = prefs.afterRestart()
+        start(updated = false)
+        arm(paranoid)
+        setOn(type, true)
+        poll()
+
+        assertEquals("$type", 1, repository.getStreak())
+        assertTrue("$type", binder.wipeCalled)
     }
 
     @Test

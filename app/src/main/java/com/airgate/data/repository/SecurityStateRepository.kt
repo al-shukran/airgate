@@ -239,8 +239,11 @@ class SecurityStateRepository(
 
     init {
         // Read before the writes below. State without the exemption record is from
-        // an earlier version, whatever the install times say.
-        val freshInstall = store.isUnused() && !updatedInstallProvider()
+        // an earlier version, whatever the install times say. A state marker that
+        // cannot be read now is no used state: a known first install still counts
+        // as fresh, so its exemption records are written.
+        val unused = store.isUnused()
+        val freshInstall = !updatedInstallProvider() && unused != false
         store.ensureManifest()
         // On a fresh install the exemption records are the first protected write:
         // when it is refused nothing else is stored, so the next start still counts
