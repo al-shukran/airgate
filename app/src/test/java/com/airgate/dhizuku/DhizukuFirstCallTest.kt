@@ -78,6 +78,7 @@ class DhizukuFirstCallTest {
         Robolectric.buildContentProvider(StandInDhizukuProvider::class.java)
             .create(DhizukuVariables.getProviderAuthorityName(DhizukuServerIdentity.PACKAGE_NAME))
         ShadowOwnerDevicePolicyManager.calls.clear()
+        ShadowOwnerDevicePolicyManager.deviceOwner = true
         // A long bound: these tests are about the connection, not about the transaction timeout.
         manager = DhizukuManager(context, transactionTimeoutMs = 30_000)
     }
@@ -134,6 +135,17 @@ class DhizukuFirstCallTest {
         assertEquals(OWNER, manager.getAdminComponent())
     }
 
+    @Test
+    fun `a long-lived connection reports UNAVAILABLE after device ownership is removed`() {
+        assertEquals(DhizukuAvailability.AUTHORIZED, manager.getDhizukuAvailability())
+
+        // Ownership is removed while the stand-in server keeps running and still grants the app permission.
+        ShadowOwnerDevicePolicyManager.deviceOwner = false
+        assertTrue(Dhizuku.isPermissionGranted())
+
+        assertEquals(DhizukuAvailability.UNAVAILABLE, manager.getDhizukuAvailability())
+    }
+
     private fun assertCalled(method: String) {
         assertEquals(listOf(method to OWNER), ShadowOwnerDevicePolicyManager.calls)
     }
@@ -167,13 +179,16 @@ class StandInDhizukuProvider : ContentProvider() {
 class ShadowOwnerDevicePolicyManager {
     companion object {
         val calls = mutableListOf<Pair<String, ComponentName>>()
+
+        /** True while Dhizuku is the device owner; false once ownership is removed. */
+        var deviceOwner = true
     }
 
     @Implementation
-    fun getActiveAdmins(): List<ComponentName> = listOf(OWNER)
+    fun getActiveAdmins(): List<ComponentName> = if (deviceOwner) listOf(OWNER) else emptyList()
 
     @Implementation
-    fun isDeviceOwnerApp(packageName: String): Boolean = packageName == OWNER.packageName
+    fun isDeviceOwnerApp(packageName: String): Boolean = deviceOwner && packageName == OWNER.packageName
 
     @Implementation
     fun setGlobalSetting(admin: ComponentName, setting: String, value: String) {
