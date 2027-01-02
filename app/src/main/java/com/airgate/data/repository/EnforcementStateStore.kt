@@ -606,6 +606,14 @@ internal class EnforcementStateStore(
      */
     fun getCountdownLive(): Boolean? = get(KEY_COUNTDOWN_LIVE, "").toBooleanStrictOrNull()
 
+    /**
+     * True when the mode of the countdown was written through this store: one that is
+     * missing or damaged now was deleted or replaced. Also true while the manifest
+     * cannot be read, so no mode the file holds is then taken from the record. False
+     * only when the file is readable and holds no mode for the countdown.
+     */
+    fun countdownLiveRecorded(): Boolean = store.wasWritten(KEY_COUNTDOWN_LIVE)
+
     fun setCountdownLive(live: Boolean) {
         synchronized(securityStateLock) { put(listOf(KEY_COUNTDOWN_LIVE to live.toString())) }
     }
