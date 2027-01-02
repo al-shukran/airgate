@@ -1026,9 +1026,19 @@ class SecurityStateRepository(
     /** Reads and verifies the persisted watchdog heartbeat. */
     fun readHeartbeat(): HeartbeatRead = heartbeatStore.read()
 
-    /** Stores a new heartbeat on the awake-time clock; null when it could not be stored now. */
-    fun recordHeartbeat(previousGeneration: Long?, fromAlarm: Boolean): Heartbeat? =
-        heartbeatStore.record(getUptimeMillis(), previousGeneration, fromAlarm)
+    /**
+     * Stores a new heartbeat on the awake-time clock; null when it could not be
+     * stored now. [verdict] is set when this write confirms a gap or
+     * missing-marker verdict; a refused write keeps the verdict for a retry.
+     */
+    fun recordHeartbeat(
+        previousGeneration: Long?,
+        fromAlarm: Boolean,
+        verdict: HeartbeatVerdict? = null
+    ): Heartbeat? = heartbeatStore.record(getUptimeMillis(), previousGeneration, fromAlarm, verdict)
+
+    /** The gap or missing-marker verdict waiting for its refused heartbeat write to be stored, if any. */
+    fun refusedHeartbeatVerdict(): HeartbeatVerdict? = heartbeatStore.refusedVerdict()
 
     /** True when this repository was given the boot marker store; the app context constructor always is. */
     fun hasBootMarker(): Boolean = bootMarker != null

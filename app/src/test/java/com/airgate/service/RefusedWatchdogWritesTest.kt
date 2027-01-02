@@ -394,6 +394,142 @@ class RefusedWatchdogWritesTest {
     }
 
     @Test
+    fun `a refused gap check starts the response when storage accepts on a later check`() {
+        val disk = FailingCommits()
+        val repository = arm(open(disk))
+        val audit = audit(repository)
+        assertFalse(audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(121_000L))
+        disk.failCommits = true
+        assertFalse("a refused heartbeat write starts no response yet", audit.checkTamperOnly())
+        assertEquals(0, binder.wipes)
+
+        repeat(2) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+            assertFalse("the storage still refuses the heartbeat write", audit.checkTamperOnly())
+            assertEquals(0, binder.wipes)
+        }
+
+        disk.failCommits = false
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        assertTrue("the gap response starts once the storage accepts the heartbeat", audit.checkTamperOnly())
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals(1, binder.wipes)
+    }
+
+    @Test
+    fun `a refused missing marker check starts the response when storage accepts on the next check`() {
+        val disk = FailingCommits()
+        val markerFile = FailingCommits()
+        val first = arm(open(disk, markerFile))
+        assertFalse(audit(first).checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5_000L))
+        val restartedDisk = disk.afterRestart().also { it.failCommits = true }
+        val restartedMarker = markerFile.afterRestart()
+        val restarted = open(restartedDisk, restartedMarker, "boot-2", 2)
+        val restartedAudit = audit(restarted)
+
+        assertFalse("a refused heartbeat write starts no response yet", restartedAudit.checkTamperOnly())
+        assertEquals(0, binder.wipes)
+
+        restartedDisk.failCommits = false
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        assertTrue("the missing-marker response starts once the storage accepts the heartbeat", restartedAudit.checkTamperOnly())
+        assertEquals(SecurityState.WIPING, restarted.getSecurityState())
+        assertEquals(1, binder.wipes)
+    }
+
+    @Test
+    fun `a storeUnstored retry after a refused gap check does not mask the gap verdict`() {
+        val disk = FailingCommits()
+        val repository = arm(open(disk))
+        val audit = audit(repository)
+        assertFalse(audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        disk.failCommits = true
+        assertFalse(audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(121_000L))
+        assertFalse("the gap check waits while the storage refuses", audit.checkTamperOnly())
+        assertEquals(0, binder.wipes)
+
+        disk.failCommits = false
+        repository.storeUnstored()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        assertTrue("the gap response starts after the pending retry", audit.checkTamperOnly())
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals(1, binder.wipes)
+    }
+
+    @Test
+    fun `an alarm audit while storage still refuses does not mask a refused gap check`() {
+        val disk = FailingCommits()
+        val repository = arm(open(disk))
+        val audit = audit(repository)
+        assertFalse(audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(121_000L))
+        disk.failCommits = true
+        assertFalse("the gap check waits while the storage refuses", audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        alarmAudit(repository).executeCheck()
+        assertEquals("a refused heartbeat write starts no response yet", 0, binder.wipes)
+        assertEquals(SecurityState.ARMED_COMPLIANT, repository.getSecurityState())
+
+        disk.failCommits = false
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        assertTrue("the gap response starts once the storage accepts the heartbeat", audit.checkTamperOnly())
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+        assertEquals(1, binder.wipes)
+    }
+
+    @Test
+    fun `an alarm audit when storage accepts starts a refused gap response`() {
+        val disk = FailingCommits()
+        val repository = arm(open(disk))
+        val audit = audit(repository)
+        assertFalse(audit.checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(121_000L))
+        disk.failCommits = true
+        assertFalse("the gap check waits while the storage refuses", audit.checkTamperOnly())
+        assertEquals(0, binder.wipes)
+
+        disk.failCommits = false
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        alarmAudit(repository).executeCheck()
+        assertEquals("the alarm audit starts the gap response once storage accepts", 1, binder.wipes)
+        assertEquals(SecurityState.WIPING, repository.getSecurityState())
+    }
+
+    @Test
+    fun `a missing marker alarm audit waits for storage to accept the heartbeat before responding`() {
+        val disk = FailingCommits()
+        val markerFile = FailingCommits()
+        val first = arm(open(disk, markerFile))
+        assertFalse(audit(first).checkTamperOnly())
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5_000L))
+        val restartedDisk = disk.afterRestart().also { it.failCommits = true }
+        val restartedMarker = markerFile.afterRestart()
+        val restarted = open(restartedDisk, restartedMarker, "boot-2", 2)
+
+        alarmAudit(restarted).executeCheck()
+        assertEquals("a refused heartbeat write starts no response yet", 0, binder.wipes)
+        assertEquals(SecurityState.ARMED_COMPLIANT, restarted.getSecurityState())
+
+        restartedDisk.failCommits = false
+        ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+        assertTrue("the missing-marker response starts once the storage accepts the heartbeat", audit(restarted).checkTamperOnly())
+        assertEquals(SecurityState.WIPING, restarted.getSecurityState())
+        assertEquals(1, binder.wipes)
+    }
+
+    @Test
     fun `the alarm audit records a heartbeat so a later service check does not read the alarm interval as a gap`() {
         val disk = FailingCommits()
         val first = arm(open(disk))

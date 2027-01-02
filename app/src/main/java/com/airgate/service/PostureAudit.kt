@@ -21,6 +21,7 @@ import android.util.Log
 import com.airgate.BuildConfig
 import com.airgate.data.repository.HeartbeatRead
 import com.airgate.data.repository.HeartbeatStore
+import com.airgate.data.repository.HeartbeatVerdict
 import com.airgate.data.repository.SecurityStateRepository
 import com.airgate.data.repository.StoredPin
 import com.airgate.defense.SelfDefenseManager
@@ -91,11 +92,22 @@ class PostureAudit(
      * user-control-disabled entry, a protected install was cleared and the
      * response starts. While paused the heartbeat keeps running and a gap starts
      * no response. A refused heartbeat write is kept in memory and retried at
-     * every check; while the storage refuses it, its stale stored copy is not
-     * taken for a gap. Returns true when a heartbeat tamper was detected.
+     * every check; a gap or missing-marker verdict whose confirming write is
+     * refused is kept and retried instead, so the response starts once the
+     * storage accepts the write, while the stale stored copy is not taken for a
+     * gap. Returns true when a heartbeat tamper was detected.
      */
     private fun checkHeartbeat(recordOnly: Boolean = false): Boolean {
         val config = repository.readConfig() ?: return false
+        repository.refusedHeartbeatVerdict()?.let { refused ->
+            if (!recordHeartbeat(refused.previousGeneration, recordOnly, refused)) return false
+            return handleHeartbeatTamper(
+                reason = verdictReason(refused),
+                previousGeneration = refused.previousGeneration,
+                recordOnly = recordOnly,
+                storedBefore = true
+            )
+        }
         val now = repository.getUptimeMillis()
         return when (val read = repository.readHeartbeat()) {
             HeartbeatRead.Unavailable -> false
@@ -147,12 +159,13 @@ class PostureAudit(
             if (config.isEnabled && repository.hasBootMarker() && !repository.bootMarkerMatchesCurrentBoot()) {
                 // A refused heartbeat write leaves the old stored copy behind; do not
                 // take that for a force stop. Only a stored new heartbeat confirms it.
-                if (!recordOnly && !recordHeartbeat(last.generation, false)) return false
+                val verdict = HeartbeatVerdict.MissingBootMarker(last.generation)
+                if (!recordHeartbeat(last.generation, recordOnly, verdict)) return false
                 return handleHeartbeatTamper(
-                    reason = "The watchdog heartbeat did not run after the phone restarted: a force stop hid it before the restart (tamper)",
+                    reason = verdictReason(verdict),
                     previousGeneration = last.generation,
                     recordOnly = recordOnly,
-                    storedBefore = !recordOnly
+                    storedBefore = true
                 )
             }
             recordHeartbeat(last.generation, recordOnly)
@@ -171,10 +184,11 @@ class PostureAudit(
                 // Store the new heartbeat first: if the storage refuses it now, the
                 // old stored copy is stale because of the refusal, not because the
                 // watchdog stopped, so no response starts from it.
-                if (!recordHeartbeat(last.generation, false)) return false
                 val minutes = (allowanceMs + 59_999L) / 60_000L
+                val verdict = HeartbeatVerdict.Gap(last.generation, minutes)
+                if (!recordHeartbeat(last.generation, false, verdict)) return false
                 return handleHeartbeatTamper(
-                    reason = "The watchdog heartbeat stopped for more than $minutes minutes while the phone was awake (tamper)",
+                    reason = verdictReason(verdict),
                     previousGeneration = last.generation,
                     recordOnly = recordOnly,
                     storedBefore = true
@@ -187,9 +201,21 @@ class PostureAudit(
         return false
     }
 
+    /** The self-tamper reason for a gap or missing-marker verdict. */
+    private fun verdictReason(verdict: HeartbeatVerdict): String = when (verdict) {
+        is HeartbeatVerdict.Gap ->
+            "The watchdog heartbeat stopped for more than ${verdict.minutes} minutes while the phone was awake (tamper)"
+        is HeartbeatVerdict.MissingBootMarker ->
+            "The watchdog heartbeat did not run after the phone restarted: a force stop hid it before the restart (tamper)"
+    }
+
     /** Stores the heartbeat first and drops the boot marker only once it is stored. */
-    private fun recordHeartbeat(previousGeneration: Long?, recordOnly: Boolean): Boolean {
-        val stored = repository.recordHeartbeat(previousGeneration, recordOnly) != null
+    private fun recordHeartbeat(
+        previousGeneration: Long?,
+        recordOnly: Boolean,
+        verdict: HeartbeatVerdict? = null
+    ): Boolean {
+        val stored = repository.recordHeartbeat(previousGeneration, recordOnly, verdict) != null
         if (stored) repository.consumeBootMarker()
         return stored
     }

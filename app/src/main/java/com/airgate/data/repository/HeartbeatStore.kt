@@ -51,6 +51,22 @@ sealed class HeartbeatRead {
 }
 
 /**
+ * A gap or missing-marker verdict whose confirming heartbeat write the storage
+ * refused. The verdict is kept in memory and tried again at every audit check,
+ * so the response starts as soon as the storage accepts the heartbeat.
+ */
+sealed class HeartbeatVerdict {
+    /** The generation of the heartbeat that showed the verdict. */
+    abstract val previousGeneration: Long
+
+    /** A gap longer than the allowed awake time while armed; [minutes] is the allowance shown in the reason. */
+    data class Gap(override val previousGeneration: Long, val minutes: Long) : HeartbeatVerdict()
+
+    /** A start after a reboot with no boot marker for the current boot while armed. */
+    data class MissingBootMarker(override val previousGeneration: Long) : HeartbeatVerdict()
+}
+
+/**
  * Persists the watchdog heartbeat as a protected value of the state store, so
  * its keyed MAC, manifest and write generation guard it like the other stored
  * state: a changed, deleted or older heartbeat is tampering. The timestamp is on
@@ -61,7 +77,10 @@ sealed class HeartbeatRead {
  * of this process and read back from there, so the stale stored copy never looks
  * like a gap while the refusal lasts. The refused write is tried again at every
  * audit check; those repeats do not count toward the outage response, as with
- * other refused writes retried there.
+ * other refused writes retried there. A write that confirms a gap or
+ * missing-marker verdict keeps the verdict instead of the refused heartbeat, so
+ * the next audit check still sees the earlier heartbeat and tries the verdict
+ * again until the storage accepts the write.
  */
 internal class HeartbeatStore(
     private val prefs: SharedPreferences,
@@ -84,6 +103,9 @@ internal class HeartbeatStore(
         /** The newest heartbeat whose write the storage refused, by preferences file. Guarded by itself. */
         private val pending = WeakHashMap<SharedPreferences, Heartbeat>()
 
+        /** A verdict whose confirming heartbeat write was refused, by preferences file. Guarded by itself. */
+        private val refusedVerdicts = WeakHashMap<SharedPreferences, HeartbeatVerdict>()
+
         /** Same boot when both carry comparable identity; no identity is treated as the same boot. */
         private fun sameBoot(aId: String?, aCount: Int?, bId: String?, bCount: Int?): Boolean = when {
             aId != null && bId != null -> aId == bId
@@ -93,6 +115,13 @@ internal class HeartbeatStore(
     }
 
     private fun pendingHeartbeat(): Heartbeat? = synchronized(pending) { pending[prefs] }
+
+    /** The gap or missing-marker verdict waiting for its refused heartbeat write to be stored, if any. */
+    fun refusedVerdict(): HeartbeatVerdict? = synchronized(refusedVerdicts) { refusedVerdicts[prefs] }
+
+    private fun clearRefusedVerdict() {
+        synchronized(refusedVerdicts) { refusedVerdicts.remove(prefs) }
+    }
 
     /**
      * Reads and verifies the stored heartbeat. A missing or damaged value latches
@@ -157,8 +186,18 @@ internal class HeartbeatStore(
      * or null when the storage or the Keystore refused the write now. A refused
      * heartbeat is kept in memory for every repository of this process, read back
      * by [read], and written again by [storeUnstored] at every audit check.
+     *
+     * [verdict] is set when this write confirms a gap or missing-marker verdict
+     * already found. On a refusal the verdict is kept for the next check instead
+     * of the refused heartbeat, so [read] still sees the earlier heartbeat and
+     * starts the response once the storage accepts the write.
      */
-    fun record(timestamp: Long, previousGeneration: Long?, fromAlarm: Boolean): Heartbeat? {
+    fun record(
+        timestamp: Long,
+        previousGeneration: Long?,
+        fromAlarm: Boolean,
+        verdict: HeartbeatVerdict? = null
+    ): Heartbeat? {
         val previous = pendingHeartbeat()
         val heartbeat = Heartbeat(
             timestamp = timestamp,
@@ -175,7 +214,17 @@ internal class HeartbeatStore(
         val stored = ProtectedPrefsStore.withoutOutageCount {
             store.protectedPutAll(entries, undoRefused = true)
         }
-        if (stored) synchronized(pending) { if (pending[prefs] == heartbeat) pending.remove(prefs) }
+        if (stored) {
+            synchronized(pending) { if (pending[prefs] == heartbeat) pending.remove(prefs) }
+            if (verdict != null) clearRefusedVerdict()
+        } else if (verdict != null) {
+            synchronized(pending) {
+                if (pending[prefs] == heartbeat) {
+                    if (previous != null) pending[prefs] = previous else pending.remove(prefs)
+                }
+            }
+            synchronized(refusedVerdicts) { refusedVerdicts[prefs] = verdict }
+        }
         return if (stored) heartbeat else null
     }
 
