@@ -216,7 +216,7 @@ class WatchdogServiceEnforcementTest {
         }
 
         assertEquals(1, repo.getVtCount(ViolationType.NFC_ENABLED))
-        assertTrue("the alarm ended the exemption", repo.isExemptAfterUpdate(ViolationType.NFC_ENABLED))
+        assertTrue("the alarm ended the exemption", repo.isExemptAfterUpdate(ViolationType.NFC_ENABLED) == true)
         // Only this group: the test device's SIM state can score in another one.
         assertTrue("the Wireless point was spent", repo.claimScoringGroupPoint(ViolationType.NFC_ENABLED))
     }

@@ -17,7 +17,9 @@
 package com.airgate.engine
 
 import android.content.Context
+import com.airgate.data.repository.ProtectedPrefsStore
 import com.airgate.data.repository.SecurityStateRepository
+import com.airgate.data.repository.ThreatPointCount
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.BreachEvent
@@ -133,8 +135,15 @@ class ThreatEngine(
         }
 
         // Decided here, on the one path both the poll and the broadcast take.
-        val exemptAfterUpdate = event.tier == ResponseTier.ALARM_STREAK &&
+        // Null when the record cannot be read now: the alarm is raised and the point
+        // waits for a later check, like a point whose score cannot be read.
+        val exemption = if (event.tier == ResponseTier.ALARM_STREAK) {
             repository.isExemptAfterUpdate(event.violationType)
+        } else {
+            false
+        }
+        val exemptAfterUpdate = exemption == true
+        val exemptionUnknown = exemption == null
 
         // The alert budget is spent only when an alert could actually launch: a
         // log-only event (or a wipe) must never use up the per-type allowance.
@@ -161,16 +170,36 @@ class ThreatEngine(
                 // before it or after it, and the wipe left waiting is dropped with it.
                 synchronized(wipeTransitionLock) {
                     if (!origin.bypassEnabledGate && repository.readConfig()?.isEnabled == false) return true
-                    val newStreak = if (decisionConfig != null) countPoint(event.violationType) else null
-                    if (newStreak != null && newStreak >= config.wipeThreshold) {
+                    // Drops stale waiting points before this breach counts them.
+                    repository.storeWaitingPoints()
+                    val point = when {
+                        decisionConfig == null || exemptionUnknown -> null
+                        origin == BreachOrigin.ORDINARY ->
+                            repository.countThreatPoint(event.violationType, customWindowMs ?: ONE_DAY_MS)
+                        else -> countPoint(event.violationType)?.let {
+                            // A point stored for this group makes its waiting point stale.
+                            repository.forgetWaitingPoint(event.violationType.scoringGroup)
+                            ThreatPointCount(it + repository.waitingPointCount(), stored = true, waiting = false)
+                        }
+                    }
+                    val newStreak = point?.takeIf { it.stored }?.score
+                    val reachedLimit = point?.score != null && point.score >= config.wipeThreshold
+                    // A point that could not be stored counts toward the limit with the stored
+                    // score; when together they reach it, the response starts now. A refused
+                    // write that landed in this process's store, and a score that cannot be
+                    // read, wait for the next audit check, never taken as below the limit.
+                    if (reachedLimit && (point.stored || point.waiting)) {
                         val decided = wipeOrAlarm(event, outage, canLaunchAlert)
                         // A tamper response stays latched and an outage is counted again by the audit.
                         if (!decided && origin == BreachOrigin.ORDINARY) repository.waitingBreach = event.violationType
                         return decided
                     }
-                    // The point that reaches the limit was not stored: the next audit check counts it again.
-                    if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
-                        repository.readNow { repository.getStreak() + 1 >= config.wipeThreshold } == true
+                    // The point that reaches the limit was not stored, or the score could
+                    // not be read: the next audit check counts it again. A failed read is
+                    // kept waiting too, never taken as below the limit; so is a point whose
+                    // exemption record could not be read.
+                    if (newStreak == null && origin == BreachOrigin.ORDINARY &&
+                        (exemptionUnknown || (decisionConfig != null && (point?.score == null || reachedLimit)))
                     ) {
                         repository.waitingBreach = event.violationType
                     }
@@ -321,7 +350,9 @@ class ThreatEngine(
             val remainingMs = if (deadline > 0L) repository.getWipeRemainingMs(deadline) else Long.MAX_VALUE
             val dropped = if (deadline > 0L) repository.lockedBootCountdownOf(deadline) else null
             // The write that ends a countdown drops its stored mode: put it back too if it is refused.
-            val mode = if (previous == SecurityState.COUNTDOWN_WIPE) repository.getCountdownLive() ?: dropped?.live else null
+            val mode = if (previous == SecurityState.COUNTDOWN_WIPE) {
+                repository.getCountdownLive() ?: repository.countdownLiveOutside() ?: dropped?.live
+            } else null
             if (!repository.clearLockedBootCountdown()) {
                 repository.restoreLockedBootCountdown(deadline, remainingMs, dropped)
                 return false
@@ -335,6 +366,9 @@ class ThreatEngine(
             }
             repository.setWipeRetryPending(false)
             repository.waitingBreach = null
+            // Stores then drops waiting points: they must not start a fresh response after the disarm.
+            repository.storeWaitingPoints()
+            repository.clearWaitingPoints()
             graceWipeScheduler.cancel()
             // A retry marker that could not be removed would run the wipe again; one that
             // cannot be read now may not have been removed.
@@ -443,19 +477,22 @@ class ThreatEngine(
     /**
      * Takes up a countdown that only its deadline outside the file still records: the
      * state goes back to the countdown, with that deadline and never a new window, in the
-     * mode the device-protected record of the same countdown holds. The settings in force
-     * now decide only when that mode is not recorded. While the failure lasts ([outage])
-     * that deadline is used also when the stored deadline cannot be read, provided its
-     * record outside the file holds it. False when there is none, null when that cannot be
-     * read now ([outage]: see [decisionConfig]). The caller holds [wipeTransitionLock] and
-     * sets the alarm.
+     * mode kept in the Keystore with that deadline. Without one, the mode of the
+     * device-protected record of the same countdown counts, and the settings in force now
+     * decide only when neither records it. While the failure lasts ([outage]) that
+     * deadline is used also when the stored deadline cannot be read, provided its record
+     * outside the file holds it. False when there is none, null when that cannot be read
+     * now ([outage]: see [decisionConfig]). The caller holds [wipeTransitionLock] and sets
+     * the alarm.
      */
     private fun resumeRecordedCountdown(outage: Boolean = false): Boolean? {
         val deadline = repository.readUnresumedDeadline()
             ?: if (outage) deadlineOutsideDuringOutage() else return null
         if (deadline <= 0L) return false
         val recordedLive = repository.lockedBootCountdownOf(deadline)?.live
-        val live = recordedLive ?: (decisionConfig(outage) ?: return null).let { !it.dryRunMode }
+        val live = repository.countdownLiveOutside()
+            ?: recordedLive
+            ?: (decisionConfig(outage) ?: return null).let { !it.dryRunMode }
         takeUpCountdown(deadline, live)
         return true
     }
@@ -502,11 +539,34 @@ class ThreatEngine(
     /** Dropped when the watchdog was paused or the streak cleared (both need the PIN) since the breach. */
     private fun decideWaitingWipe() {
         synchronized(wipeTransitionLock) {
+            // Stores again every point that could not be stored; waiting points are only
+            // stored here, never start a fresh response without a waiting breach.
+            repository.storeWaitingPoints()
             val breach = repository.waitingBreach ?: return
+            // A radio whose exemption record could not be read is scored only once it is
+            // known not to be exempt; an exempt one is dropped without a point.
+            when (repository.isExemptAfterUpdate(breach)) {
+                true -> {
+                    repository.waitingBreach = null
+                    return
+                }
+                null -> return
+                false -> Unit
+            }
             val config = repository.readConfig() ?: return
-            // Counts the point when it was not stored; a stored one is not counted twice in its window.
-            val due = config.isEnabled && (countPoint(breach) ?: return) >= config.wipeThreshold
-            if (!due || executeWipeState()) repository.waitingBreach = null
+            // Counts the point of a waiting breach when it was not stored; a stored one is not
+            // counted twice in its window. Its repeats do not count toward the Keystore outage.
+            val counted = ProtectedPrefsStore.withoutOutageCount { countPoint(breach) }
+            if (counted != null) repository.forgetWaitingPoint(breach.scoringGroup)
+            val stored = repository.readNow { repository.getStreak() }
+            val score = if (stored != null) stored + repository.waitingPointCount()
+                else counted?.plus(repository.waitingPointCount()) ?: return
+            val due = config.isEnabled && score >= config.wipeThreshold
+            if (due) {
+                if (executeWipeState()) repository.waitingBreach = null
+            } else {
+                repository.waitingBreach = null
+            }
         }
     }
 
@@ -563,7 +623,10 @@ class ThreatEngine(
                 // One the file cannot be shown to hold is taken up before its mode is read: the
                 // device-protected record of this deadline is its mode, or without one it has none.
                 if (elapsed && state == null && repository.isCountdownOnlyOutside() != false) {
-                    takeUpCountdown(deadline, repository.lockedBootCountdownOf(deadline)?.live)
+                    takeUpCountdown(
+                        deadline,
+                        repository.countdownLiveOutside() ?: repository.lockedBootCountdownOf(deadline)?.live
+                    )
                 }
                 state = if (elapsed) SecurityState.COUNTDOWN_WIPE else state ?: SecurityState.ALARM_ACTIVE
             }
@@ -645,11 +708,26 @@ class ThreatEngine(
     }
 
     /**
-     * Whether the running countdown started as a real one: the stored mode, or without one that of its
-     * device-protected record. Null when neither holds it.
+     * Whether the running countdown started as a real one: the mode kept in the Keystore with the
+     * deadline outside the file, else the stored mode. Without either, the mode of its
+     * device-protected record counts when the Keystore failed on the stored mode or the file recorded
+     * none for this countdown; a stored mode that was written and is now damaged or deleted counts as
+     * no mode and is not replaced by the record. Null when none holds it.
      */
-    private fun startedLive(): Boolean? = repository.getCountdownLive()
-        ?: repository.lockedBootCountdownOf(repository.readWipeDeadline() ?: repository.lastWipeDeadline())?.live
+    private fun startedLive(): Boolean? {
+        // The mode kept with the deadline outside the file is the one the countdown started in.
+        repository.countdownLiveOutside()?.let { return it }
+        var stored: Boolean? = null
+        // A failed read is no value: the record of this countdown decides.
+        repository.readNow { stored = repository.getCountdownLive() } ?: return recordedLive()
+        if (stored != null) return stored
+        if (repository.isCountdownLiveRecorded()) return null
+        return recordedLive()
+    }
+
+    /** The mode in the device-protected record of the running countdown, or null when it holds none. */
+    private fun recordedLive(): Boolean? =
+        repository.lockedBootCountdownOf(repository.readWipeDeadline() ?: repository.lastWipeDeadline())?.live
 
     /**
      * Whether a wipe decided as [live] runs as a real one: also while a refused wipe, always a real one,
@@ -671,7 +749,11 @@ class ThreatEngine(
      * record outside the file could not be removed; null when it cannot be read now.
      */
     private fun dropEarlierVersionPausedCountdown(): Boolean? {
-        val drop = repository.readNow { startedLive() == null && !repository.getConfig().isEnabled }
+        // A damaged or deleted stored mode was recorded and counts as a running countdown, not as one
+        // of an earlier version with no mode.
+        val drop = repository.readNow {
+            startedLive() == null && !repository.isCountdownLiveRecorded() && !repository.getConfig().isEnabled
+        }
         if (drop != true) return drop
         // That record goes first: alone it would be resumed at the next start.
         if (!repository.removeOutsideDeadline()) {
@@ -774,6 +856,7 @@ class ThreatEngine(
 
     companion object {
         private val wipeTransitionLock = SecurityStateRepository.wipeTransitionLock
+        private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
 
         /** A countdown could not be read when it was due or reconciled; the next audit tick tries again. */
         internal val countdownUnread = java.util.concurrent.atomic.AtomicBoolean(false)

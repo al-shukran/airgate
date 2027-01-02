@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- A wipe countdown keeps the mode it started in, real or simulated, in the Keystore with its deadline. Editing the device-protected countdown record or putting back an older settings file cannot turn a real wipe into a simulated one or the reverse: the countdown is taken up and ends in the mode kept there, before the first unlock too, and the Dry-Run setting in force counts only when no mode was recorded anywhere. A failed NFC start that ends in an off state, or a start that never reads on within about five minutes, no longer holds the update exemption: off readings count again and the next on adds a point.
+- A phone whose key was replaced under 0.1.3 or 0.1.4 keeps starting the tamper response after the update: those versions did not store the lost values again under the new key, so the values still fail their check and start the response again when they are read. They are not repaired silently, because that would hide a real edit.
+
 ## [0.1.7] - 2027-01-02
 
 ### Security
@@ -30,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The list of the stored values is kept per preferences file, in step with every write, so a value that was deleted before the loss of a replaced key counts as deleted, the strictest reading, whichever repository stores the loss.
 - The proof that the Keystore works and the read of the key run twice before a key is replaced or an Armed PIN counts as lost because of a damaged key. One failed read right after the proof no longer costs a healthy key.
 - A wipe that the system refused and that waits to run again stays a real one, whatever Dry-Run says by then. A wipe or countdown decided meanwhile is a real one too. A disarm with the Armed PIN still cancels it. With Dry-Run on, a wipe is decided only once the app can read whether a refused one waits.
-- A wipe countdown whose deadline passed while the Keystore kept failing ends in the mode it was started in, real or simulated, also when it could not be stored in the settings file. The Dry-Run setting in force by then counts only when no mode was recorded.
+- A wipe countdown whose deadline passed while the Keystore kept failing ends in its stored mode, else in the mode of its device-protected record when the Keystore failed on the stored mode or the stored mode was never recorded, else in the Dry-Run setting in force then, also when the countdown could not be stored in the settings file; a paused countdown of an earlier version with no mode is cancelled, and a refused wipe waiting to run again is a real one.
 - While the storage refuses writes, the clock of a running wipe countdown is kept in the Keystore, so the countdown keeps its time across a reboot then too. SECURITY.md lists what is not counted.
 - An Armed PIN that could not be saved is no longer in force while the app keeps running. After a failed change the old PIN still unlocks and the new one does not. When the first save of a new PIN fails, after a lost PIN or on a new install, saving it again starts no tamper response, so a disarm with the new PIN is not followed by a second response to the same loss in that case either.
 

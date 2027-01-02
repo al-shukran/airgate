@@ -30,6 +30,7 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.PendingAlarm
+import com.airgate.domain.model.ScoringGroup
 import com.airgate.domain.model.SecurityState
 import com.airgate.domain.model.ViolationType
 import com.airgate.engine.AlarmNotifier
@@ -42,6 +43,25 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+
+/** A threat point that could not be stored, kept in memory for its scoring group. */
+private class WaitingPoint(val type: ViolationType, val windowMs: Long)
+
+/**
+ * How a threat point counted toward the Threat Limit; see
+ * [SecurityStateRepository.countThreatPoint].
+ */
+internal class ThreatPointCount(
+    /**
+     * The threat score the limit is compared with: stored points plus one for every
+     * point that could not be stored, or null when the stored score cannot be read now.
+     */
+    val score: Int?,
+    /** The point is stored, or its scoring group's daily point was already claimed. */
+    val stored: Boolean,
+    /** The point could not be stored and is kept in memory for its scoring group. */
+    val waiting: Boolean
+)
 
 /**
  * Facade over the shared prefs-backed stores. Each responsibility lives in its own
@@ -85,6 +105,14 @@ class SecurityStateRepository(
         /** Serializes every PIN record write across repository instances. */
         private val pinWriteLock = Any()
         private const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
+
+        /**
+         * Threat points that could not be stored, one per scoring group, kept in memory
+         * for this process, by preferences file. Guarded by [waitingPointsLock].
+         */
+        private val waitingPointsLock = Any()
+        private val waitingPoints =
+            java.util.WeakHashMap<SharedPreferences, MutableMap<ScoringGroup, WaitingPoint>>()
 
         /**
          * The one thread that runs protected writes started on the main thread.
@@ -207,20 +235,26 @@ class SecurityStateRepository(
     private val configStore = AppConfigStore(prefs, store)
     private val violationTracker = ViolationTracker(prefs, store, clock) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
-    private val updateExemptionStore = UpdateExemptionStore(store)
+    private val updateExemptionStore = UpdateExemptionStore(prefs, store)
 
     init {
         // Read before the writes below. State without the exemption record is from
-        // an earlier version, whatever the install times say.
-        val freshInstall = store.isUnused() && !updatedInstallProvider()
+        // an earlier version, whatever the install times say. A state marker that
+        // cannot be read now is no used state: a known first install still counts
+        // as fresh, so its exemption records are written.
+        val unused = store.isUnused()
+        val freshInstall = !updatedInstallProvider() && unused != false
         store.ensureManifest()
-        // Plain records of earlier builds become protected ones, values unchanged,
-        // only after the integrity checks above: a write before them would seal
-        // a changed file.
-        pinStore.migrateLegacyLockout()
-        violationTracker.migrate()
-        enforcementStateStore.migrateLegacyWipeDeadline()
-        if (freshInstall) updateExemptionStore.endAll()
+        // On a fresh install the exemption records are the first protected write:
+        // when it is refused nothing else is stored, so the next start still counts
+        // as fresh and writes them again. Plain records of earlier builds become
+        // protected ones, values unchanged, only after the integrity checks above:
+        // a write before them would seal a changed file.
+        if (!freshInstall || updateExemptionStore.endAll()) {
+            pinStore.migrateLegacyLockout()
+            violationTracker.migrate()
+            enforcementStateStore.migrateLegacyWipeDeadline()
+        }
     }
 
     /**
@@ -231,21 +265,40 @@ class SecurityStateRepository(
      * so one save is never seen in part and answered twice. First, a loss that could not
      * be stored when the key was replaced is stored: what was read of it since is part of it.
      */
+    /**
+     * The raw PIN record a tamper response was decided for, captured under
+     * [pinWriteLock] when the tamper was consumed: a PIN saved later is a new
+     * state whose mark the answer must not remove.
+     */
+    private var decidedPinRaw: String? = null
+
+    /**
+     * The tamper epoch reported by the store when the response was decided: a
+     * later tamper has a newer epoch, so [answerTamperPending] cannot clear it.
+     */
+    private var decidedTamperEpoch: Long? = null
+
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
+        decidedPinRaw = null
+        decidedTamperEpoch = null
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
             // Storing the loss and the clock rewrite that follows are one step for
             // a clock reading: it sees the anchor before or after them, never between.
-            val stored = clock.underLock {
-                store.storeLostValues(::knownValues, mark).also { if (it) rewriteClockAnchor() }
+            val written = clock.underLock {
+                store.storeLostValues(::knownValues, mark).also { if (it.stored) rewriteClockAnchor() }
             }
-            if (stored) {
+            if (written.stored) {
                 keyLossStored()
-                ProtectedPrefsStore.consumeProcessTamperFlag()
+                // A change made since a refused write latched tamper of its own: keep it.
+                if (!written.changed) ProtectedPrefsStore.consumeProcessTamperFlag()
             }
         }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
-        store.consumeTamperFlag() || unanswered
+        decidedPinRaw = pinStore.rawRecordNow()
+        val tamperEpoch = store.consumeTamperFlagWithEpoch()
+        if (tamperEpoch != null) decidedTamperEpoch = tamperEpoch
+        tamperEpoch != null || unanswered
     }
 
     /**
@@ -258,22 +311,24 @@ class SecurityStateRepository(
     fun consumeKeystoreOutage(): Boolean {
         if (!ProtectedPrefsStore.consumeOperationalFailureStreak()) return false
         // In one step for [consumeStateTamperFlag]: a loss it stores in between would be kept as answered.
-        val lossStored = synchronized(pinWriteLock) {
+        val written = synchronized(pinWriteLock) {
             // The replacement, the loss store and the clock rewrite that follows
             // are one step for a clock reading: it sees the anchor before or after
             // them, never between.
-            val stored = clock.underLock {
-                store.replaceLostKeys(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also {
-                    if (it) rewriteClockAnchor()
+            val result = clock.underLock {
+                store.replaceLostKeysAndStore(::knownValues, EnforcementStateStore.KEY_LOSS_UNANSWERED).also {
+                    if (it.stored) rewriteClockAnchor()
                 }
             }
-            if (stored) keyLossStored()
+            if (result.stored) keyLossStored()
             else if (store.isLossUnstored()) enforcementStateStore.keepKeyLossUnanswered()
-            stored
+            result
         }
         markPinLoss(keyDamaged = runCatching { PinManager.isPinKeyDamaged() }.getOrDefault(false))
-        // What another thread read before the loss was stored is part of it.
-        if (lossStored) ProtectedPrefsStore.consumeProcessTamperFlag()
+        synchronized(pinWriteLock) { decidedPinRaw = pinStore.rawRecordNow() }
+        // What another thread read before the loss was stored is part of it; a change made
+        // since a refused write keeps its own tamper latch.
+        if (written.stored && !written.changed) ProtectedPrefsStore.consumeProcessTamperFlag()
         return true
     }
 
@@ -311,16 +366,19 @@ class SecurityStateRepository(
      */
     fun <T : Any> readNow(read: () -> T): T? = ProtectedPrefsStore.readNow(read)
 
-    /** Latches tamper again: its response could not be decided while the Keystore failed. */
-    fun keepStateTamper() = ProtectedPrefsStore.markTampered()
+    /** Latches tamper again in this process: its response could not be decided while the Keystore failed. */
+    fun keepStateTamper() = ProtectedPrefsStore.markProcessTampered()
 
     /**
      * Called on every audit tick: writes again the enforcement state, the PIN
-     * count and the PIN record mark whose write was refused. Until then every
-     * repository of this process reads them as they should be stored. The repeats
-     * of one refused write do not count toward the outage response.
+     * count, the PIN record mark and the pending tamper mark whose write was
+     * refused. Until then every repository of this process reads them as they
+     * should be stored. The repeats of one refused write do not count toward
+     * the outage response.
      */
     fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
+        store.storeUnstored()
+        updateExemptionStore.storeUnstored()
         synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
         // Under the PIN record lock, so a retried mark never overwrites a PIN saved meanwhile.
         synchronized(pinWriteLock) { pinStore.storeUnstored() }
@@ -356,7 +414,9 @@ class SecurityStateRepository(
         if (pin !is StoredPin.Usable || pin.data.algorithm != PinManager.KEYED_ALGORITHM) return pin
         return try {
             if (pinKeyAvailable()) return pin
-            if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered()
+            // Under the PIN write lock, so an answer or a new PIN saved meanwhile
+            // is never overtaken by a stale tamper latch.
+            synchronized(pinWriteLock) { if (!pinStore.isMarked()) store.markTampered() }
             StoredPin.Lost
         } catch (e: Exception) {
             // A momentary key error right after the key came back is no lost key: ask once more.
@@ -369,7 +429,7 @@ class SecurityStateRepository(
             if (keyBack == false) {
                 val marked = runCatching { pinStore.isMarked() }
                 if (marked.isSuccess) {
-                    if (!marked.getOrThrow()) ProtectedPrefsStore.markTampered()
+                    if (!marked.getOrThrow()) store.markTampered()
                     return StoredPin.Lost
                 }
             }
@@ -438,8 +498,17 @@ class SecurityStateRepository(
      * answered as a lost one.
      */
     fun answerTamper() {
+        val expectedTamperEpoch = synchronized(pinWriteLock) {
+            decidedTamperEpoch.also { decidedTamperEpoch = null }
+        }
         enforcementStateStore.answerKeyLoss()
+        store.answerTamperPending(expectedTamperEpoch)
         synchronized(pinWriteLock) {
+            val expected = decidedPinRaw
+            decidedPinRaw = null
+            // A PIN saved after the response was decided is a new state with its own
+            // mark: the answer to the earlier state must not remove it.
+            if (expected != null && pinStore.rawRecordNow() != expected) return
             when (ProtectedPrefsStore.withoutTamperLatch { readPin() }) {
                 is StoredPin.Lost -> pinStore.answerLoss()
                 is StoredPin.CouldNotCheck ->
@@ -475,7 +544,7 @@ class SecurityStateRepository(
         val unverifiedReplace = !currentPinVerified && pinStore.isPinStored() && !lost
         val unanswered = unverifiedReplace || lost && answered != true
         val saved = pinStore.savePin(pinHash, salt, iterations, algorithm, unanswered)
-        if (saved && unverifiedReplace) ProtectedPrefsStore.markTampered()
+        if (saved && unverifiedReplace) store.markTampered()
         saved
     }
 
@@ -624,7 +693,19 @@ class SecurityStateRepository(
      * True when the countdown of the current deadline is recorded only outside the file, null when that
      * cannot be read now. Unlike [readUnresumedDeadline] it does not need the state.
      */
-    fun isCountdownOnlyOutside(): Boolean? = readNow { enforcementStateStore.deadlineOnlyOutside() > 0L }
+    fun isCountdownOnlyOutside(): Boolean? = readNow { enforcementStateStore.isDeadlineOnlyOutside() }
+
+    /**
+     * The mode recorded in the Keystore with the deadline outside the file, or null when
+     * none is recorded for it. Editing the settings file or the device-protected countdown
+     * record cannot change it. Null when it cannot be read now.
+     */
+    fun countdownLiveOutside(): Boolean? {
+        var live: Boolean? = null
+        // Runs inside readNow, so a Keystore failure is not taken for a recorded mode's absence.
+        readNow { live = enforcementStateStore.countdownLiveOutside(); true } ?: return null
+        return live
+    }
 
     /**
      * Removes the deadline's record outside the file, before the file is changed: for a
@@ -685,7 +766,9 @@ class SecurityStateRepository(
             var live: Boolean? = null
             readNow { live = getCountdownLive() } ?: return
             val config = readConfig() ?: return
-            countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), live, config.includeFRPData)
+            // A mode the file lost (deleted or replaced) is the one kept outside it, else the one recorded.
+            val mode = live ?: countdownLiveOutside() ?: countdown.recordedLive(deadline)
+            countdown.record(deadline, minOf(getWipeRemainingMs(deadline), atMostMs), mode, config.includeFRPData)
         }
     }
 
@@ -699,7 +782,19 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             if (readNow { getSecurityState() } != SecurityState.COUNTDOWN_WIPE) return
             val deadline = readWipeDeadline() ?: return
-            if (deadline > 0L && countdown.remainingOf(deadline) == null) syncLockedBootCountdown()
+            if (deadline <= 0L) return
+            if (countdown.remainingOf(deadline) == null) {
+                syncLockedBootCountdown()
+                return
+            }
+            // A countdown started by an earlier version holds only its deadline outside the
+            // file: record the stored mode with it, so a later loss of the file mode or of
+            // the device-protected record still finds the mode it started in.
+            if (countdownLiveOutside() != null) return
+            var live: Boolean? = null
+            readNow { live = getCountdownLive() } ?: return
+            val mode = live ?: return
+            enforcementStateStore.recordCountdownLiveOutside(deadline, mode)
         }
     }
 
@@ -753,6 +848,7 @@ class SecurityStateRepository(
         synchronized(wipeTransitionLock) {
             enforcementStateStore.setStreak(0)
             waitingBreach = null
+            clearWaitingPoints()
             // A retry marker or a state that cannot be read now may be a waiting wipe: the state is kept.
             val wipeDecided = readNow {
                 isWipeRetryPending() || getSecurityState() == SecurityState.COUNTDOWN_WIPE
@@ -816,6 +912,9 @@ class SecurityStateRepository(
     fun setWipeRanLive(live: Boolean) = enforcementStateStore.setWipeRanLive(live)
 
     fun getCountdownLive(): Boolean? = enforcementStateStore.getCountdownLive()
+
+    /** True when a mode was written for the running countdown: one missing or damaged now was deleted or replaced. */
+    fun isCountdownLiveRecorded(): Boolean = enforcementStateStore.countdownLiveRecorded()
 
     fun setCountdownLive(live: Boolean) = enforcementStateStore.setCountdownLive(live)
 
@@ -919,9 +1018,25 @@ class SecurityStateRepository(
         // Under the wipe lock, so no wipe is decided or left waiting while the pause
         // is stored, and no decision reads a refused one.
         synchronized(wipeTransitionLock) {
-            if (configStore.saveConfig(effective)) {
-                if (!effective.isEnabled) waitingBreach = null
-                return effective
+            when (configStore.saveConfig(effective)) {
+                ConfigSave.STORED -> {
+                    if (!effective.isEnabled) {
+                        waitingBreach = null
+                        clearWaitingPoints()
+                    }
+                    return effective
+                }
+                ConfigSave.STORED_UNVERIFIED -> {
+                    // The write committed; only the read-back check failed, so the new
+                    // setting is what is stored. No put-back, which would be a second
+                    // write of the old settings and could fail too.
+                    if (!effective.isEnabled) {
+                        waitingBreach = null
+                        clearWaitingPoints()
+                    }
+                    return effective
+                }
+                ConfigSave.REFUSED -> Unit
             }
             // A failed commit leaves the refused values in memory, where every reader
             // of this process finds them: the stored config is put back.
@@ -954,11 +1069,81 @@ class SecurityStateRepository(
      */
     fun countScoringGroupPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): Int =
         enforcementStateStore.incrementStreak(1) { streak ->
-            violationTracker.claimScoringGroupPoint(violationType, windowMs, with = listOf(streak))
+            violationTracker.claimScoringGroupPointCommitted(violationType, windowMs, with = listOf(streak))
+                ?.get(streak.first)
         }
 
-    /** True while [violationType] raises its alarm without a point after an update (see [UpdateExemptionStore]). */
-    fun isExemptAfterUpdate(violationType: ViolationType): Boolean = updateExemptionStore.isExempt(violationType)
+    /**
+     * Counts one threat point for [violationType] and says how it counts toward the
+     * Threat Limit. A point that cannot be stored is kept in memory for its scoring
+     * group (one point per group) and stored again at each audit check
+     * ([storeWaitingPoints]); until then it counts toward the limit together with the
+     * stored score. A refused write that kept the new score in this process's store
+     * anyway is counted only once.
+     */
+    internal fun countThreatPoint(violationType: ViolationType, windowMs: Long = ONE_DAY_MS): ThreatPointCount {
+        val before = readNow { getStreak() }
+        val counted = readNow { countScoringGroupPoint(violationType, windowMs) }
+        if (counted != null) {
+            forgetWaitingPoint(violationType.scoringGroup)
+            return ThreatPointCount(counted + waitingPointCount(), stored = true, waiting = false)
+        }
+        val after = readNow { getStreak() }
+        if (before != null && after != null && after > before) {
+            // The refused write kept the new score in this process's store: its point is counted.
+            forgetWaitingPoint(violationType.scoringGroup)
+            return ThreatPointCount(after + waitingPointCount(), stored = false, waiting = false)
+        }
+        keepWaitingPoint(violationType, windowMs)
+        return ThreatPointCount(after?.plus(waitingPointCount()), stored = false, waiting = true)
+    }
+
+    /**
+     * Tries again to store every waiting point, one per scoring group. A point that is
+     * stored, or whose daily point was already claimed, leaves the waiting set; so does
+     * one whose refused write landed in this process's store. Returns how many are still
+     * waiting. Its repeats do not count toward the Keystore-outage response.
+     */
+    fun storeWaitingPoints(): Int = ProtectedPrefsStore.withoutOutageCount {
+        val waiting = synchronized(waitingPointsLock) { waitingPoints[prefs]?.toMap() ?: emptyMap() }
+        for ((group, point) in waiting) {
+            val before = readNow { getStreak() }
+            if (readNow { countScoringGroupPoint(point.type, point.windowMs) } != null) {
+                forgetWaitingPoint(group)
+                continue
+            }
+            val after = readNow { getStreak() }
+            if (before != null && after != null && after > before) forgetWaitingPoint(group)
+        }
+        waitingPointCount()
+    }
+
+    /** Drops the waiting point of [scoringGroup], once its point was stored or the score cleared. */
+    fun forgetWaitingPoint(scoringGroup: ScoringGroup) {
+        synchronized(waitingPointsLock) {
+            val waiting = waitingPoints[prefs] ?: return
+            if (waiting.remove(scoringGroup) != null && waiting.isEmpty()) waitingPoints.remove(prefs)
+        }
+    }
+
+    /** How many threat points are still waiting to be stored, one per scoring group. */
+    fun waitingPointCount(): Int = synchronized(waitingPointsLock) { waitingPoints[prefs]?.size ?: 0 }
+
+    /** Drops every waiting point, e.g. when the threat score is cleared. */
+    fun clearWaitingPoints() {
+        synchronized(waitingPointsLock) { waitingPoints.remove(prefs) }
+    }
+
+    /** Keeps the point of [violationType], which could not be stored, for a later try. */
+    private fun keepWaitingPoint(violationType: ViolationType, windowMs: Long) {
+        synchronized(waitingPointsLock) {
+            waitingPoints.getOrPut(prefs) { mutableMapOf() }
+                .putIfAbsent(violationType.scoringGroup, WaitingPoint(violationType, windowMs))
+        }
+    }
+
+    /** True while [violationType] raises its alarm without a point after an update; null while that cannot be read now (see [UpdateExemptionStore]). */
+    fun isExemptAfterUpdate(violationType: ViolationType): Boolean? = updateExemptionStore.isExempt(violationType)
 
     /** [violationType] was seen off: from now on it is scored normally. */
     fun endUpdateExemption(violationType: ViolationType) = updateExemptionStore.end(violationType)

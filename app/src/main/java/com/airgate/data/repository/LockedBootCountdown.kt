@@ -51,7 +51,9 @@ import androidx.core.content.edit
  * The record has no MAC: a missing record only leaves the countdown to the
  * first unlock (as before this record existed), and changing it needs write
  * access to Airgate's private files, which also lets an attacker stop Airgate
- * outright.
+ * outright. The mode kept in the Keystore decides a passed deadline before the
+ * first unlock whenever the Keystore holds one, so a changed flag or deadline
+ * in the record does not turn a real countdown simulated there or the reverse.
  */
 class LockedBootCountdown internal constructor(
     private val prefs: SharedPreferences,
@@ -102,6 +104,16 @@ class LockedBootCountdown internal constructor(
      */
     fun clear(): Boolean = synchronized(lock) {
         prefs.edit().remove(KEY_DEADLINE).remove(KEY_WIPE_DEADLINE).remove(KEY_LIVE).remove(KEY_FRP).commit()
+    }
+
+    /**
+     * The mode recorded for the countdown [wipeDeadline], or null when the record
+     * belongs to another countdown or holds no mode.
+     */
+    fun recordedLive(wipeDeadline: Long): Boolean? = synchronized(lock) {
+        val recorded = runCatching { prefs.getLong(KEY_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
+        if (recorded != wipeDeadline) return@synchronized null
+        runCatching { if (prefs.contains(KEY_LIVE)) prefs.getBoolean(KEY_LIVE, false) else null }.getOrNull()
     }
 
     /**

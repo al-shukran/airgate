@@ -261,7 +261,7 @@ internal class MonotonicClock(
         val floor = read ?: return null
         floorRaised = maxOf(floorRaised, floor)
         if (floor <= storedAnchor) return null
-        ProtectedPrefsStore.markTampered()
+        store.markTampered()
         return floor
     }
 
@@ -290,7 +290,7 @@ internal class MonotonicClock(
             // A check the Keystore could not run is no verdict: the next reading runs it again.
             val tampered = isTampered(store, values)
             if (tampered != null) checked = values
-            if (tampered == true) ProtectedPrefsStore.markTampered()
+            if (tampered == true) store.markTampered()
         }
         return values
     }

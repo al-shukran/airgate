@@ -58,7 +58,9 @@ class StateIntegrityAuditTest {
         private var gen: Long? = null
         private var live = false
         private var deadline: Long? = null
+        private var deadlineLive: Boolean? = null
         private var floor: Long? = null
+        private var tamperPending = false
         private fun boom(): Nothing = throw java.security.ProviderException("Keystore operation failed")
         override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> {
             if (String(aad, Charsets.UTF_8) in failEncryptFor) boom()
@@ -80,11 +82,16 @@ class StateIntegrityAuditTest {
         override fun isLiveArmed() = live
         override fun recordLiveArmed(live: Boolean) { this.live = live }
         override fun wipeDeadline() = deadline
-        override fun recordWipeDeadline(deadline: Long) {
+        override fun wipeDeadlineLive() = deadlineLive
+        override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
             this.deadline = if (deadline > 0L) deadline else null
+            this.deadlineLive = if (deadline > 0L) live else null
         }
         override fun clockFloor() = floor
         override fun recordClockFloor(floor: Long) { this.floor = maxOf(this.floor ?: 0L, floor) }
+        override fun isTamperPending() = tamperPending
+        override fun recordTamperPending() { tamperPending = true }
+        override fun answerTamperPending() { tamperPending = false }
     }
 
     private class Binder : DhizukuBinderWrapper {
@@ -270,6 +277,33 @@ class StateIntegrityAuditTest {
 
         assertNull(ProtectedPrefsStore(prefs, replaced).readProtectedValueOrNull("k"))
         assertTrue(ProtectedPrefsStore.consumeProcessTamperFlag())
+    }
+
+    @Test
+    fun aTamperFoundByAStoredValueRead_survivesARestartAndAWriteThatReplacesTheEvidence() {
+        provision(liveNoGrace)
+        val repo = open()
+        repo.setStreak(2)
+        val raw = prefs.getString("streak", null)!!
+        val parts = raw.removePrefix("enc:").split(":")
+        val mac = Base64.getDecoder().decode(parts.last()).apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
+        prefs.edit()
+            .putString("streak", (parts.dropLast(1) + Base64.getEncoder().encodeToString(mac)).joinToString(":"))
+            .commit()
+
+        assertEquals(AppConfig.MAX_WIPE_THRESHOLD, repo.getStreak())
+
+        // A later write replaces the damaged value, then the process ends before an audit check.
+        repo.setStreak(1)
+        assertEquals(1, repo.getStreak())
+        ProtectedPrefsStore.consumeProcessTamperFlag()
+        prefs = prefs.afterRestart()
+
+        val audit = auditFor(open())
+        assertTrue("the tamper response must still run", audit.checkTamperOnly())
+        assertEquals(1, binder.wipes)
+        assertFalse("one response for the tamper", audit.checkTamperOnly())
+        assertEquals(1, binder.wipes)
     }
 
     // --- A countdown a failed write could lose (AG-53-02) ---

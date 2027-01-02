@@ -76,6 +76,28 @@ interface PrefsCrypto {
     fun recordLiveArmed(live: Boolean) {}
 
     /**
+     * True when a tamper response found by a stored-value check is recorded as
+     * unanswered. The mark lives outside the preferences file, so clearing or
+     * editing any stored file cannot remove it. Throws when the mark cannot be
+     * read: a failed read is not "answered".
+     */
+    fun isTamperPending(): Boolean = false
+
+    /**
+     * Records that a tamper response is pending, durably when it returns. A
+     * stored-value read can find tamper on the main thread, so this must not
+     * generate a new Keystore key. Throws when the mark cannot be recorded,
+     * changing nothing.
+     */
+    fun recordTamperPending() {}
+
+    /**
+     * Records that the pending tamper response was answered. Throws when it
+     * cannot be recorded, leaving the mark pending.
+     */
+    fun answerTamperPending() {}
+
+    /**
      * The running wipe countdown's deadline recorded by [recordWipeDeadline],
      * or null when none is recorded. It lives outside the preferences file, so
      * editing, deleting or restoring that file cannot move the deadline.
@@ -83,10 +105,19 @@ interface PrefsCrypto {
     fun wipeDeadline(): Long? = null
 
     /**
-     * Records [deadline] for [wipeDeadline]; 0 removes the record, and the one already
-     * recorded changes nothing. A failure keeps the earlier record.
+     * The mode recorded with [wipeDeadline]: true when the countdown runs real,
+     * false when simulated, null when no mode is recorded for it (none yet, or an
+     * earlier version). It lives in the Keystore, so neither the settings file nor
+     * the device-protected countdown record can change it.
      */
-    fun recordWipeDeadline(deadline: Long) {}
+    fun wipeDeadlineLive(): Boolean? = null
+
+    /**
+     * Records [deadline] and, when known, its [live] mode for [wipeDeadline]; 0
+     * removes the record and its mode, and the one already recorded changes nothing.
+     * A failure keeps the earlier record.
+     */
+    fun recordWipeDeadline(deadline: Long, live: Boolean? = null) {}
 
     /**
      * The highest monotonic clock anchor recorded by [recordClockFloor], or
