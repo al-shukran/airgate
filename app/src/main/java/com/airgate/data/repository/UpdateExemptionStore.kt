@@ -16,6 +16,7 @@
 
 package com.airgate.data.repository
 
+import android.content.SharedPreferences
 import com.airgate.domain.model.ViolationType
 
 /**
@@ -25,27 +26,69 @@ import com.airgate.domain.model.ViolationType
  * until that radio was seen off once: the update itself never starts a wipe.
  *
  * One protected record per signal ends its exemption. A signal is exempt
- * unless the record is known to exist: a record that could not be written, or
- * a manifest that cannot be read, leaves the exemption open and costs a point,
- * never a wipe.
+ * unless the record is known to exist: a manifest that cannot be read leaves
+ * the point waiting, never lost. An end whose write is refused is kept in
+ * memory until it is stored, so the radio is scored from then on; [isExempt] is
+ * null while the record cannot be read now, so the caller leaves the point
+ * waiting.
  */
-internal class UpdateExemptionStore(private val store: ProtectedPrefsStore) {
-
-    fun isExempt(type: ViolationType): Boolean = type in SIGNALS && !store.isRecorded(keyOf(type))
-
-    fun end(type: ViolationType) {
-        if (isExempt(type)) store.protectedPutString(keyOf(type), ENDED)
-    }
-
-    /** A fresh install has no exemption, now or after a later update. */
-    fun endAll() {
-        store.protectedPutAll(SIGNALS.map { keyOf(it) to ENDED })
-    }
-
-    private fun keyOf(type: ViolationType) = "update_exemption_ended_${type.name}"
-
+internal class UpdateExemptionStore(
+    private val prefs: SharedPreferences,
+    private val store: ProtectedPrefsStore
+) {
     private companion object {
         const val ENDED = "1"
         val SIGNALS = setOf(ViolationType.WIFI_HOTSPOT_ENABLED, ViolationType.NFC_ENABLED)
+
+        /**
+         * Ends whose write was refused, by preferences file: every instance in the
+         * process reads them until they are stored. Guarded by itself, never held
+         * across keystore work.
+         */
+        private val unstored = java.util.WeakHashMap<SharedPreferences, MutableSet<String>>()
+
+        fun keyOf(type: ViolationType) = "update_exemption_ended_${type.name}"
+    }
+
+    /** True while [type] stays exempt; null while its record cannot be read now. */
+    fun isExempt(type: ViolationType): Boolean? {
+        if (type !in SIGNALS) return false
+        val key = keyOf(type)
+        if (synchronized(unstored) { unstored[prefs]?.contains(key) } == true) return false
+        return store.isRecordedOrUnknown(key)?.not()
+    }
+
+    /** [type] was seen off: its record ends the exemption, kept in memory until it is stored. */
+    fun end(type: ViolationType) {
+        if (type !in SIGNALS) return
+        val key = keyOf(type)
+        if (store.isRecordedOrUnknown(key) == true) {
+            synchronized(unstored) { unstored[prefs]?.remove(key) }
+            return
+        }
+        synchronized(unstored) { unstored.getOrPut(prefs) { mutableSetOf() }.add(key) }
+        storeUnstored()
+    }
+
+    /**
+     * A fresh install has no exemption, now or after a later update. True when
+     * the records are stored; a refused write stays kept and is tried again.
+     */
+    fun endAll(): Boolean {
+        synchronized(unstored) { unstored.getOrPut(prefs) { mutableSetOf() }.addAll(SIGNALS.map(::keyOf)) }
+        return storeUnstored()
+    }
+
+    /** Writes again the ends whose write was refused; true when all are stored. */
+    fun storeUnstored(): Boolean {
+        val keys = synchronized(unstored) { unstored[prefs]?.toSet().orEmpty() }
+        if (keys.isEmpty()) return true
+        val recorded = keys.filter { store.isRecordedOrUnknown(it) == true }.toSet()
+        val missing = keys - recorded
+        if (recorded.isNotEmpty()) synchronized(unstored) { unstored[prefs]?.removeAll(recorded) }
+        if (missing.isEmpty()) return true
+        val stored = store.protectedPutAll(missing.map { it to ENDED })
+        if (stored) synchronized(unstored) { unstored[prefs]?.removeAll(missing) }
+        return stored
     }
 }

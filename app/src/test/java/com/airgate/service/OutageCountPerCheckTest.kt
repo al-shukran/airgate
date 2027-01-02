@@ -254,13 +254,19 @@ class OutageCountPerCheckTest {
             val check = { watchdog.check(poll = detector::checkRadioState) }
             repeat(RadioStateDetector.OFF_POLLS_TO_SETTLE - 1) { check() }
             watchdog.assertNoNfcRecord()
+            assertEquals("still exempt", true, watchdog.open().isExemptAfterUpdate(ViolationType.NFC_ENABLED) == true)
             watchdog.test(check)
         }
     }
 
     private fun Watchdog.assertNoNfcRecord() {
         assertEquals("a stored record", false, prefs.contains(NFC_RECORD))
-        assertEquals("exempt", true, open().isExemptAfterUpdate(ViolationType.NFC_ENABLED))
+    }
+
+    /** After an off read whose record write was refused: nothing is stored, and the seen-off stays in memory. */
+    private fun Watchdog.assertNfcSeenOffNotStored() {
+        assertNoNfcRecord()
+        assertEquals("kept in memory", false, open().isExemptAfterUpdate(ViolationType.NFC_ENABLED) == true)
     }
 
     @Test
@@ -275,8 +281,8 @@ class OutageCountPerCheckTest {
             assertNotNull("reads work", open().readConfig())
             assertEquals("a response", false, responded())
         }
-        assertEquals("one refused write per check", 6, refused)
-        assertNoNfcRecord()
+        assertEquals("the seen-off and its audit retry each check", 12, refused)
+        assertNfcSeenOffNotStored()
     }
 
     @Test
@@ -287,7 +293,7 @@ class OutageCountPerCheckTest {
         crypto.onEncrypt = { throw ProviderException("Keystore operation failed") }
         check()
         assertEquals("a response after two failed checks", false, responded())
-        assertNoNfcRecord()
+        assertNfcSeenOffNotStored()
 
         crypto.failAll()
         repeat(2) { check() }

@@ -73,6 +73,9 @@ class RadioStateDetector(
     /** The last hotspot broadcast said on; kept while paused, because no later read tells. */
     private var hotspotAnnouncedOn = false
 
+    /** A local-only hotspot was announced on and has not ended; the hotspot read does not include it. */
+    private var localOnlyOn = false
+
     /**
      * NFC announced that it turns on and was not on since. A start that is slow or
      * tried again reads as off for minutes, so off readings do not count toward the
@@ -157,10 +160,19 @@ class RadioStateDetector(
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         val hotspotState = intent.getIntExtra(EXTRA_WIFI_AP_STATE, UNKNOWN_STATE)
+        val hotspotMode = intent.getIntExtra(
+            EXTRA_WIFI_AP_MODE, intent.getIntExtra(EXTRA_WIFI_AP_MODE_API30, UNKNOWN_STATE)
+        )
         val nfcState = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, UNKNOWN_STATE)
         synchronized(radioLatchLock) {
             if (action == Intent.ACTION_SHUTDOWN) shuttingDown = true
-            if (action == ACTION_WIFI_AP_STATE_CHANGED) hotspotAnnouncedOn = isHotspotOn(hotspotState) ?: hotspotAnnouncedOn
+            if (action == ACTION_WIFI_AP_STATE_CHANGED) {
+                if (hotspotMode == WIFI_AP_MODE_LOCAL_ONLY) {
+                    localOnlyOn = isHotspotOn(hotspotState) ?: localOnlyOn
+                } else {
+                    hotspotAnnouncedOn = isHotspotOn(hotspotState) ?: hotspotAnnouncedOn
+                }
+            }
             if (action == NfcAdapter.ACTION_ADAPTER_STATE_CHANGED) {
                 when (nfcState) {
                     NfcAdapter.STATE_TURNING_ON -> {
@@ -200,7 +212,20 @@ class RadioStateDetector(
                 }
                 BluetoothAdapter.ACTION_STATE_CHANGED ->
                     resolveBluetoothState(bluetoothReported, bluetoothState).also { bluetoothReported = it.nextReported }.shouldEmit
-                ACTION_WIFI_AP_STATE_CHANGED -> hotspot.onBroadcast(isHotspotOn(hotspotState))
+                ACTION_WIFI_AP_STATE_CHANGED -> {
+                    val on = isHotspotOn(hotspotState)
+                    // An off broadcast of the local-only hotspot says nothing about the
+                    // tethered hotspot, which only its own broadcast and the poll read: it
+                    // counts as off only when the tethered hotspot does not read as on. An
+                    // off broadcast of the tethered hotspot leaves the episode while a
+                    // local-only hotspot is still on.
+                    val otherHotspotOn = if (hotspotMode == WIFI_AP_MODE_LOCAL_ONLY) {
+                        readHotspotOn(context) == true
+                    } else {
+                        localOnlyOn
+                    }
+                    if (on == false && otherHotspotOn) false else hotspot.onBroadcast(on)
+                }
                 NfcAdapter.ACTION_ADAPTER_STATE_CHANGED ->
                     nfcState != NfcAdapter.STATE_TURNING_ON && nfc.onBroadcast(isNfcOn(nfcState))
                 else -> true
@@ -246,7 +271,7 @@ class RadioStateDetector(
         synchronized(radioLatchLock) {
             val state = readHotspotState(context)
             // A local-only hotspot reads as off here: only its broadcast says when it ends.
-            val on = isHotspotOn(state).takeUnless { it == false && hotspotAnnouncedOn }
+            val on = isHotspotOn(state).takeUnless { it == false && (hotspotAnnouncedOn || localOnlyOn) }
             if (hotspot.onPoll(on)) listener.onBreachDetected(hotspotPollBreach(state))
         }
         synchronized(radioLatchLock) {
@@ -311,6 +336,11 @@ class RadioStateDetector(
         // public SDK does not declare.
         private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val EXTRA_WIFI_AP_STATE = "wifi_state"
+        // The AP mode extra is "wifi_ap_mode" on Android 10 and below, and
+        // "android.net.wifi.extra.WIFI_AP_MODE" from Android 11.
+        private const val EXTRA_WIFI_AP_MODE = "wifi_ap_mode"
+        private const val EXTRA_WIFI_AP_MODE_API30 = "android.net.wifi.extra.WIFI_AP_MODE"
+        private const val WIFI_AP_MODE_LOCAL_ONLY = 2
         private const val WIFI_AP_STATE_DISABLED = 11
         private const val WIFI_AP_STATE_ENABLED = 13
         private const val WIFI_AP_STATE_FAILED = 14

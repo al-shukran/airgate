@@ -135,8 +135,15 @@ class ThreatEngine(
         }
 
         // Decided here, on the one path both the poll and the broadcast take.
-        val exemptAfterUpdate = event.tier == ResponseTier.ALARM_STREAK &&
+        // Null when the record cannot be read now: the alarm is raised and the point
+        // waits for a later check, like a point whose score cannot be read.
+        val exemption = if (event.tier == ResponseTier.ALARM_STREAK) {
             repository.isExemptAfterUpdate(event.violationType)
+        } else {
+            false
+        }
+        val exemptAfterUpdate = exemption == true
+        val exemptionUnknown = exemption == null
 
         // The alert budget is spent only when an alert could actually launch: a
         // log-only event (or a wipe) must never use up the per-type allowance.
@@ -166,7 +173,7 @@ class ThreatEngine(
                     // Drops stale waiting points before this breach counts them.
                     repository.storeWaitingPoints()
                     val point = when {
-                        decisionConfig == null -> null
+                        decisionConfig == null || exemptionUnknown -> null
                         origin == BreachOrigin.ORDINARY ->
                             repository.countThreatPoint(event.violationType, customWindowMs ?: ONE_DAY_MS)
                         else -> countPoint(event.violationType)?.let {
@@ -187,8 +194,12 @@ class ThreatEngine(
                         if (!decided && origin == BreachOrigin.ORDINARY) repository.waitingBreach = event.violationType
                         return decided
                     }
-                    if (newStreak == null && decisionConfig != null && origin == BreachOrigin.ORDINARY &&
-                        (point?.score == null || reachedLimit)
+                    // The point that reaches the limit was not stored, or the score could
+                    // not be read: the next audit check counts it again. A failed read is
+                    // kept waiting too, never taken as below the limit; so is a point whose
+                    // exemption record could not be read.
+                    if (newStreak == null && origin == BreachOrigin.ORDINARY &&
+                        (exemptionUnknown || (decisionConfig != null && (point?.score == null || reachedLimit)))
                     ) {
                         repository.waitingBreach = event.violationType
                     }
@@ -532,6 +543,16 @@ class ThreatEngine(
             // stored here, never start a fresh response without a waiting breach.
             repository.storeWaitingPoints()
             val breach = repository.waitingBreach ?: return
+            // A radio whose exemption record could not be read is scored only once it is
+            // known not to be exempt; an exempt one is dropped without a point.
+            when (repository.isExemptAfterUpdate(breach)) {
+                true -> {
+                    repository.waitingBreach = null
+                    return
+                }
+                null -> return
+                false -> Unit
+            }
             val config = repository.readConfig() ?: return
             // Counts the point of a waiting breach when it was not stored; a stored one is not
             // counted twice in its window. Its repeats do not count toward the Keystore outage.

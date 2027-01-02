@@ -1034,9 +1034,17 @@ internal class ProtectedPrefsStore(
     /**
      * True when the readable manifest lists [key]. Unlike [wasWritten], false
      * when the manifest cannot be read: for state whose presence alone starts an
-     * irreversible action.
+     * irreversible action. Use [isRecordedOrUnknown] to tell "not recorded" from
+     * "cannot be read now".
      */
-    fun isRecorded(key: String): Boolean = readManifest()?.contains(key) == true
+    fun isRecorded(key: String): Boolean = isRecordedOrUnknown(key) == true
+
+    /**
+     * True when the readable manifest lists [key], false when it is readable and
+     * does not list it, and null when it cannot be read now: the Keystore failed,
+     * or the manifest is missing or damaged.
+     */
+    fun isRecordedOrUnknown(key: String): Boolean? = readManifest()?.contains(key)
 
     /**
      * True when [key] was written through this store and not removed through it
@@ -1208,10 +1216,13 @@ internal class ProtectedPrefsStore(
 
     /**
      * True when no protected value was ever stored: none in the file, no manifest
-     * and no marker outside it. False while that marker cannot be read.
+     * and no marker outside it. False when one is stored, and null while that
+     * marker cannot be read now: the Keystore failed.
      */
-    fun isUnused(): Boolean =
-        readStoredString(KEY_MANIFEST) == null && presentProtectedKeys().isEmpty() && readNow { isAnchored() } == false
+    fun isUnused(): Boolean? {
+        if (readStoredString(KEY_MANIFEST) != null || presentProtectedKeys().isNotEmpty()) return false
+        return readNow { isAnchored() }?.not()
+    }
 
     private fun encodeManifest(keys: Set<String>): String = keys.sorted().joinToString(MANIFEST_SEPARATOR)
 
