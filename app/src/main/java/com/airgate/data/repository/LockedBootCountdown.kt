@@ -51,9 +51,9 @@ import androidx.core.content.edit
  * The record has no MAC: a missing record only leaves the countdown to the
  * first unlock (as before this record existed), and changing it needs write
  * access to Airgate's private files, which also lets an attacker stop Airgate
- * outright. Its mode is checked against the mode kept in the Keystore with the
- * deadline before a passed deadline runs, so a changed flag does not turn a real
- * countdown simulated there.
+ * outright. The mode kept in the Keystore decides a passed deadline before the
+ * first unlock whenever the Keystore holds one, so a changed flag or deadline
+ * in the record does not turn a real countdown simulated there or the reverse.
  */
 class LockedBootCountdown internal constructor(
     private val prefs: SharedPreferences,
@@ -114,17 +114,6 @@ class LockedBootCountdown internal constructor(
         val recorded = runCatching { prefs.getLong(KEY_WIPE_DEADLINE, 0L) }.getOrDefault(0L)
         if (recorded != wipeDeadline) return@synchronized null
         runCatching { if (prefs.contains(KEY_LIVE)) prefs.getBoolean(KEY_LIVE, false) else null }.getOrNull()
-    }
-
-    /**
-     * The deadline in the credential-encrypted state of the recorded countdown, or
-     * null when no countdown is recorded. Pairs the record with the mode kept in the
-     * Keystore with that deadline (`PrefsCrypto.wipeDeadlineLive`).
-     */
-    fun wipeDeadline(): Long? = synchronized(lock) {
-        val end = runCatching { prefs.getLong(KEY_DEADLINE, 0L) }.getOrDefault(0L)
-        if (end <= 0L) return@synchronized null
-        runCatching { prefs.getLong(KEY_WIPE_DEADLINE, 0L) }.getOrDefault(0L).takeIf { it > 0L }
     }
 
     /**

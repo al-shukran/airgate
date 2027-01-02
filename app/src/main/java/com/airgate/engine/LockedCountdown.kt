@@ -37,8 +37,9 @@ import com.airgate.service.LockedCountdownService
  *    [LockedCountdownService] then saves the countdown's clock until the
  *    watchdog takes over, so another restart loses only a few seconds of it.
  *  - Deadline passed, real countdown: the wipe runs. The record has no MAC, so
- *    the mode kept in the Keystore with the deadline decides when it is
- *    recorded, and the record's own flag only when none is. A refused wipe (the
+ *    the mode kept in the Keystore decides whenever the Keystore holds one,
+ *    whatever the record says, and the record's own flag only when the Keystore
+ *    holds no mode. A refused wipe (the
  *    Device Owner may not answer before the first unlock) is tried again every
  *    [RETRY_MS] while the phone stays locked, and the first unlock runs it again.
  *  - Deadline passed, simulated countdown: nothing runs now; the first unlock
@@ -69,7 +70,7 @@ internal object LockedCountdown {
     fun run(context: Context) {
         val appContext = context.applicationContext
         val countdown = countdownFactory(appContext)
-        run(countdown, GraceWipeScheduler(appContext), wipeFactory(appContext), ::outsideLive)
+        run(countdown, GraceWipeScheduler(appContext), wipeFactory(appContext), ::keystoreLive)
         // After the alarm is set: a service that cannot start never stops the countdown.
         if ((countdown.pending()?.remainingMs ?: 0L) > 0L) {
             runCatching { LockedCountdownService.start(appContext) }
@@ -81,26 +82,28 @@ internal object LockedCountdown {
         countdown: LockedBootCountdown,
         scheduler: GraceWipeScheduler,
         wipe: (AppConfig) -> WipeResult,
-        outsideLive: (Long) -> Boolean? = { null }
+        outsideLive: () -> Boolean? = ::keystoreLive
     ) {
         val pending = countdown.pending() ?: return
         if (pending.remainingMs > 0L) {
             scheduler.scheduleDelay(pending.remainingMs)
             return
         }
-        val live = countdown.wipeDeadline()?.let(outsideLive) ?: pending.live
+        // The record has no MAC: the mode kept in the Keystore decides whenever it holds
+        // one, whatever the record's deadline or flag says; the flag counts only without one.
+        val live = outsideLive() ?: pending.live
         if (live != true) return
         val result = wipe(AppConfig(dryRunMode = false, includeFRPData = pending.includeFrp))
         if (result != WipeResult.ACCEPTED) scheduler.scheduleDelay(RETRY_MS)
     }
 
     /**
-     * The mode kept in the Keystore with the countdown [wipeDeadline], or null when
-     * none is recorded or the Keystore cannot be read now. The Keystore answers
-     * before the first unlock; its keys are not bound to the lock-screen credential.
+     * The mode kept in the Keystore with the countdown deadline, or null when none is
+     * recorded or the Keystore cannot be read now. The Keystore answers before the first
+     * unlock; its keys are not bound to the lock-screen credential.
      */
-    private fun outsideLive(wipeDeadline: Long): Boolean? = runCatching {
+    private fun keystoreLive(): Boolean? = runCatching {
         val crypto = KeystoreManager(creation = KeyCreation.NEVER)
-        crypto.wipeDeadlineLive()?.takeIf { crypto.wipeDeadline() == wipeDeadline }
+        if (crypto.wipeDeadline() != null) crypto.wipeDeadlineLive() else null
     }.getOrNull()
 }

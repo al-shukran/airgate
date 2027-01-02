@@ -674,15 +674,20 @@ class UpdatedInstallRadioTest {
         val settled = RadioStateDetector.OFF_POLLS_TO_SETTLE
         for (polls in listOf(settled, 360)) put("$polls unreadable polls") { announceNfcStart(); unreadablePoll(polls) }
         put("off and unreadable polls") { announceNfcStart(); repeat(settled / 2) { poll(); unreadablePoll() } }
+        put("a start announced between off polls") { poll(settled - 1); announceNfcStart(); poll(settled - 1) }
+    }
+
+    /** NFC goes off without a broadcast while a hung start is announced again and again before it settles. */
+    private val offWithRepeatingStart: Map<String, () -> Unit> = buildMap {
+        val settled = RadioStateDetector.OFF_POLLS_TO_SETTLE
         for (polls in settled - 3 until settled) {
             put("a start announced before every $polls off polls") { repeat(33) { announceNfcStart(); poll(polls) } }
         }
-        put("a start announced between off polls") { poll(settled - 1); announceNfcStart(); poll(settled - 1) }
     }
 
     @Test
     fun `a scored NFC off without a broadcast adds a point however its start reads`() {
-        for ((name, polls) in offWithAnnouncedStart) {
+        for ((name, polls) in offWithAnnouncedStart + offWithRepeatingStart) {
             prefs = InMemorySharedPreferences()
             alarms.clear()
             start(updated = false)
@@ -694,7 +699,7 @@ class UpdatedInstallRadioTest {
     }
 
     @Test
-    fun `an exempt NFC off without a broadcast alarms again however its start reads, and stays exempt`() {
+    fun `an exempt NFC off without a broadcast during a slow or unreadable start alarms again, and stays exempt`() {
         for ((name, polls) in offWithAnnouncedStart) {
             prefs = InMemorySharedPreferences()
             alarms.clear()
@@ -706,6 +711,41 @@ class UpdatedInstallRadioTest {
             assertTrue(name, repository.isExemptAfterUpdate(NFC))
             assertNoPointAndNoWipe()
         }
+    }
+
+    @Test
+    fun `an exempt NFC with a start announced again and again begins to count off polls once the start settles`() {
+        for ((name, polls) in offWithRepeatingStart) {
+            prefs = InMemorySharedPreferences()
+            alarms.clear()
+            start(updated = true)
+            arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+
+            val points = pointsAcrossRestart { nfc.setEnabled(false); polls() }
+
+            assertEquals(name, listOf(0, 1), points)
+            assertEquals(name, listOf(NFC, NFC), alarms)
+            assertFalse(name, repository.isExemptAfterUpdate(NFC))
+            assertFalse(name, binder.wipeCalled)
+        }
+    }
+
+    @Test
+    fun `an exempt NFC whose start never reads on ends the exemption after 30 off polls`() {
+        start(updated = true)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+        nfcBroadcast(NfcAdapter.STATE_TURNING_ON)
+        nfc.setEnabled(false)
+        poll(times = RadioStateDetector.NFC_START_POLLS_TO_SETTLE - 1)
+        assertTrue("still starting", repository.isExemptAfterUpdate(NFC))
+        poll()
+        assertFalse("the exemption ended", repository.isExemptAfterUpdate(NFC))
+        nfc.setEnabled(true)
+        poll()
+
+        assertEquals(listOf(NFC), alarms)
+        assertEquals(1, repository.getStreak())
+        assertFalse("wiped", binder.wipeCalled)
     }
 
     @Test
