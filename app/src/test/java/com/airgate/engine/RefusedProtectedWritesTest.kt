@@ -42,10 +42,12 @@ import com.airgate.ui.components.decideAuthPinSubmit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.concurrent.thread
 
 /**
  * A protected write that is refused, run together with the audit loop and the
@@ -57,7 +59,7 @@ class RefusedProtectedWritesTest {
 
     private val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Context>()
     private var prefs = FailingCommits()
-    private val crypto = FailingReadsCrypto()
+    private var crypto = FailingReadsCrypto()
     private val wipes = mutableListOf<Long>()
     private val countdowns = mutableListOf<Long>()
     private var alarms = 0
@@ -112,10 +114,11 @@ class RefusedProtectedWritesTest {
         clearLatches()
     }
 
-    private fun open(from: SharedPreferences = prefs) =
+    private fun open(from: SharedPreferences = prefs, updated: Boolean = false) =
         SecurityStateRepository(
             from, crypto, bootCountProvider = { bootCount }, bootIdProvider = { bootId },
-            pinKeyAvailable = { true }, elapsedRealtimeProvider = { elapsed }
+            pinKeyAvailable = { true }, updatedInstallProvider = { updated },
+            elapsedRealtimeProvider = { elapsed }
         )
 
     private fun restarted() = open(prefs.afterRestart())
@@ -124,8 +127,8 @@ class RefusedProtectedWritesTest {
         ThreatEngine(context, repository, DhizukuManager(context, binder), alarmNotifier = notifier, graceWipeScheduler = scheduler)
 
     /** The watchdog's repository, with everything read once; time counts from here. */
-    private fun provision(config: AppConfig = live): SecurityStateRepository {
-        val first = open()
+    private fun provision(config: AppConfig = live, updated: Boolean = false): SecurityStateRepository {
+        val first = open(updated = updated)
         assertTrue(first.savePin(ByteArray(32) { 9 }, ByteArray(16) { 6 }, PinManager.CURRENT_ITERATIONS, PinManager.DEFAULT_ALGORITHM))
         assertEquals(config, first.saveConfig(config, armedPinVerified = true))
         first.setSecurityState(SecurityState.ARMED_COMPLIANT)
@@ -134,7 +137,7 @@ class RefusedProtectedWritesTest {
         drainProtectedWrites()
         assertFalse("provisioning latched tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
         start = elapsed
-        return open().also { it.getConfig(); it.getSecurityState(); it.getStreak() }
+        return open(updated = updated).also { it.getConfig(); it.getSecurityState(); it.getStreak() }
     }
 
     /** The countdown alarm and the audit loop (every 10 s) for [forSeconds]; [each] runs before each audit check. */
@@ -1023,18 +1026,18 @@ class RefusedProtectedWritesTest {
     // --- Threat points ---
 
     @Test
-    fun aPointAtTheLimitThatCannotBeEncrypted_isDecidedAtALaterAuditCheck() {
+    fun aPointAtTheLimitThatCannotBeEncrypted_startsTheResponse() {
         val watchdog = provision(live.copy(graceWindowSeconds = 0, wipeThreshold = 2))
         watchdog.setStreak(1)
         crypto.failEncryptFor += "streak"
         breach(watchdog)
+        assertEquals("decided at once, held in memory", listOf(0L), wipes)
         run(20, watchdog)
-        assertEquals("the alarm is raised, nothing is decided yet", 1, alarms)
-        assertEquals(emptyList<Long>(), wipes)
+        assertEquals("decided once", listOf(0L), wipes)
         crypto.failEncryptFor.clear()
-        run(60, watchdog)
+        run(10, watchdog)
 
-        assertEquals("decided at the next audit check", listOf(30L), wipes)
+        assertEquals("decided once", listOf(0L), wipes)
         assertEquals(2, restarted().getStreak())
     }
 
@@ -1052,28 +1055,128 @@ class RefusedProtectedWritesTest {
     }
 
     @Test
-    fun aPointBelowTheLimitThatCannotBeStored_isNotCountedLater() {
+    fun aPointBelowTheLimitThatCannotBeEncrypted_isStoredAtALaterAuditCheck() {
         val watchdog = provision(live.copy(graceWindowSeconds = 0, wipeThreshold = 3))
-        crypto.failEncryptFor += "streak"
-        breach(watchdog)
-        crypto.failEncryptFor.clear()
-        run(60, watchdog)
-        assertEquals(0, watchdog.getStreak())
-        assertEquals(emptyList<Long>(), wipes)
-    }
-
-    @Test
-    fun aPointThatCannotBeStored_doesNotUseUpTheDay() {
-        val watchdog = provision(live.copy(graceWindowSeconds = 0))
         crypto.failEncryptFor += "streak"
         breach(watchdog)
         assertEquals("the alarm is raised", 1, alarms)
         assertEquals(emptyList<Long>(), wipes)
         crypto.failEncryptFor.clear()
+        run(60, watchdog)
+        assertEquals(1, watchdog.getStreak())
+        assertEquals(emptyList<Long>(), wipes)
+    }
+
+    @Test
+    fun aPointThatCannotBeEncrypted_isCountedOnce() {
+        val watchdog = provision(live.copy(graceWindowSeconds = 0))
+        crypto.failEncryptFor += "streak"
+        breach(watchdog)
+        assertEquals("the kept point reaches the limit", listOf(0L), wipes)
+        crypto.failEncryptFor.clear()
         run(10, watchdog)
+        assertEquals("stored once at the audit check", 1, restarted().getStreak())
+        assertEquals(listOf(0L), wipes)
 
         breach(watchdog)
-        assertEquals("the next breach reaches the limit", 1, wipes.size)
+        assertEquals("the group's point is not counted twice", 1, restarted().getStreak())
+        assertEquals("the wipe stays final", 1, wipes.size)
+    }
+
+    /** Resets the fixture for another install in the same test. */
+    private fun resetForScenarios() {
+        crypto.onEncrypt = {}
+        clearLatches()
+        crypto = FailingReadsCrypto()
+        prefs = FailingCommits()
+        elapsed = 5_000L
+        start = 0L
+        alarmDue = null
+        exactAlarms = true
+        bootCount = 1
+        bootId = null
+        countdowns.clear()
+        wipes.clear()
+        alarms = 0
+        ThreatEngine.countdownUnread.set(false)
+    }
+
+    private fun breachOfType(type: ViolationType) {
+        engine(open()).processBreach(BreachEvent("id", 1L, type, ResponseTier.ALARM_STREAK, 1))
+        drainProtectedWrites()
+    }
+
+    private fun responseStarted() = countdowns.isNotEmpty() || wipes.isNotEmpty() ||
+        open().getSecurityState() == SecurityState.COUNTDOWN_WIPE ||
+        open().getSecurityState() == SecurityState.WIPING
+
+    @Test
+    fun refusedThreatPointsInThreeScoringGroups_startTheTamperResponseAtTheThird() {
+        val groups = listOf(
+            ViolationType.VALIDATED_NETWORK,
+            ViolationType.USB_HOST_LINK,
+            ViolationType.SYSTEM_CLOCK_CHANGED
+        )
+        val refuseEncryption = {
+            crypto.onEncrypt = { throw java.security.ProviderException("Keystore operation failed") }
+        }
+
+        // Three scoring groups in a row, encryption refused and reads working: no response
+        // below the Threat Limit, and the third point starts it.
+        resetForScenarios()
+        provision(live.copy(wipeThreshold = 3))
+        refuseEncryption()
+        groups.dropLast(1).forEach { type ->
+            breachOfType(type)
+            assertFalse("${type.scoringGroup} in a row: below the limit", responseStarted())
+        }
+        breachOfType(groups.last())
+        assertEquals("in a row: one countdown at the third", 1, countdowns.size)
+        assertTrue("in a row: the response held in memory", responseStarted())
+
+        // The same three groups apart, with audit checks between the breaches while the refusal lasts.
+        resetForScenarios()
+        val apart = provision(live.copy(wipeThreshold = 3))
+        refuseEncryption()
+        groups.dropLast(1).forEach { type ->
+            breachOfType(type)
+            run(20, apart)
+            assertFalse("${type.scoringGroup} apart: below the limit", responseStarted())
+        }
+        breachOfType(groups.last())
+        assertTrue("apart: the third starts the response", responseStarted())
+        assertEquals("apart: one countdown", 1, countdowns.size)
+        run(20, apart)
+        assertEquals("apart: one countdown", 1, countdowns.size)
+        assertEquals("apart: no wipe yet", emptyList<Long>(), wipes)
+
+        // A refused exemption record or clock marker written at every poll starts nothing.
+        for (refusedKey in listOf("update_exemption_ended_NFC_ENABLED", "monotonic_clock_anchor_mac_on")) {
+            resetForScenarios()
+            var refused = 0
+            crypto.onEncrypt = { key ->
+                if (key == refusedKey) {
+                    refused++
+                    throw java.security.ProviderException("Keystore operation failed")
+                }
+            }
+            val exemptionKey = refusedKey.startsWith("update_")
+            val watchdog = provision(live.copy(wipeThreshold = 3), updated = exemptionKey)
+            val each = if (exemptionKey) {
+                {
+                    thread { open(updated = true).endUpdateExemption(ViolationType.NFC_ENABLED) }.join(1_000)
+                    assertNotNull("$refusedKey: reads work", open(updated = true).readConfig())
+                }
+            } else {
+                { assertNotNull("$refusedKey: reads work", open().readConfig()) }
+            }
+            run(60, watchdog, each)
+            assertTrue("$refusedKey was refused at every poll: $refused", refused >= 6)
+            assertFalse("$refusedKey starts nothing", responseStarted())
+            assertEquals("$refusedKey: no countdown", 0, countdowns.size)
+            assertEquals("$refusedKey: no wipe", 0, wipes.size)
+        }
+        crypto.onEncrypt = {}
     }
 
     private fun breachWithAnUnreadableState(): SecurityStateRepository {
