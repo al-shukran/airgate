@@ -185,11 +185,12 @@ class UpdatedInstallRadioTest {
 
     private fun poll(times: Int = 1) = repeat(times) { detector.checkRadioState() }
 
-    private fun hotspotBroadcast(state: Int, mode: Int? = null) = detector.onReceive(
-        context, Intent("android.net.wifi.WIFI_AP_STATE_CHANGED").putExtra("wifi_state", state).apply {
-            if (mode != null) putExtra("wifi_ap_mode", mode)
-        }
-    )
+    private fun hotspotBroadcast(state: Int, mode: Int? = null, modeKey: String = "wifi_ap_mode") =
+        detector.onReceive(
+            context, Intent("android.net.wifi.WIFI_AP_STATE_CHANGED").putExtra("wifi_state", state).apply {
+                if (mode != null) putExtra(modeKey, mode)
+            }
+        )
 
     private fun nfcBroadcast(state: Int) = detector.onReceive(
         context, Intent(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED).putExtra(NfcAdapter.EXTRA_ADAPTER_STATE, state)
@@ -554,6 +555,58 @@ class UpdatedInstallRadioTest {
         hotspotBroadcast(AP_DISABLED)
         poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
         hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY)
+
+        assertEquals("the local-only hotspot stayed on", listOf(HOTSPOT), alarms)
+        assertNoPointAndNoWipe()
+    }
+
+    @Test
+    fun `a local-only hotspot ending with the Android 11 mode extra does not end the tethered hotspot episode`() {
+        // Android 11 and later name the AP mode extra android.net.wifi.extra.WIFI_AP_MODE.
+        start(updated = true)
+        arm(paranoid)
+        wifi.apState = AP_ENABLED
+        poll()
+        assertEquals("first alarm", listOf(HOTSPOT), alarms)
+
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY, AP_MODE_EXTRA_API30)
+        hotspotBroadcast(AP_DISABLED, AP_MODE_LOCAL_ONLY, AP_MODE_EXTRA_API30)
+        poll()
+
+        assertEquals(
+            "the tethered hotspot stayed on: alarms=$alarms streak=${repository.getStreak()} wipe=${binder.wipeCalled}",
+            listOf(HOTSPOT), alarms
+        )
+        assertNoPointAndNoWipe()
+
+        // On a radio already scored, the same broadcast reports the hotspot that stayed on again.
+        prefs = InMemorySharedPreferences()
+        crypto = RecordRefusingCrypto(JvmPrefsCrypto())
+        binder = Binder()
+        alarms.clear()
+        start(updated = false)
+        arm(live.copy(wipeThreshold = 5, notificationsPerBreach = 5))
+        wifi.apState = AP_ENABLED
+        poll()
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY, AP_MODE_EXTRA_API30)
+        hotspotBroadcast(AP_DISABLED, AP_MODE_LOCAL_ONLY, AP_MODE_EXTRA_API30)
+        poll()
+
+        assertEquals("the scored hotspot is reported once", listOf(HOTSPOT), alarms)
+        assertEquals(1, repository.getStreak())
+
+        // An off broadcast of the tethered hotspot leaves the episode while a local-only hotspot is on.
+        prefs = InMemorySharedPreferences()
+        crypto = RecordRefusingCrypto(JvmPrefsCrypto())
+        binder = Binder()
+        alarms.clear()
+        start(updated = true)
+        arm(paranoid)
+        wifi.apState = AP_DISABLED
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY, AP_MODE_EXTRA_API30)
+        hotspotBroadcast(AP_DISABLED)
+        poll(times = RadioStateDetector.OFF_POLLS_TO_SETTLE)
+        hotspotBroadcast(AP_ENABLED, AP_MODE_LOCAL_ONLY, AP_MODE_EXTRA_API30)
 
         assertEquals("the local-only hotspot stayed on", listOf(HOTSPOT), alarms)
         assertNoPointAndNoWipe()
@@ -986,6 +1039,7 @@ class UpdatedInstallRadioTest {
         const val AP_DISABLED = 11
         const val AP_ENABLED = 13
         const val AP_MODE_LOCAL_ONLY = 2
+        const val AP_MODE_EXTRA_API30 = "android.net.wifi.extra.WIFI_AP_MODE"
         const val MANIFEST_PREF_KEY = "protected_key_manifest"
         val HOTSPOT = ViolationType.WIFI_HOTSPOT_ENABLED
         val NFC = ViolationType.NFC_ENABLED

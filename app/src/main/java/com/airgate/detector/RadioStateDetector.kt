@@ -152,7 +152,9 @@ class RadioStateDetector(
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         val hotspotState = intent.getIntExtra(EXTRA_WIFI_AP_STATE, UNKNOWN_STATE)
-        val hotspotMode = intent.getIntExtra(EXTRA_WIFI_AP_MODE, UNKNOWN_STATE)
+        val hotspotMode = intent.getIntExtra(
+            EXTRA_WIFI_AP_MODE, intent.getIntExtra(EXTRA_WIFI_AP_MODE_API30, UNKNOWN_STATE)
+        )
         val nfcState = intent.getIntExtra(NfcAdapter.EXTRA_ADAPTER_STATE, UNKNOWN_STATE)
         synchronized(radioLatchLock) {
             if (action == Intent.ACTION_SHUTDOWN) shuttingDown = true
@@ -313,7 +315,10 @@ class RadioStateDetector(
         // public SDK does not declare.
         private const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
         private const val EXTRA_WIFI_AP_STATE = "wifi_state"
+        // The AP mode extra is "wifi_ap_mode" on Android 10 and below, and
+        // "android.net.wifi.extra.WIFI_AP_MODE" from Android 11.
         private const val EXTRA_WIFI_AP_MODE = "wifi_ap_mode"
+        private const val EXTRA_WIFI_AP_MODE_API30 = "android.net.wifi.extra.WIFI_AP_MODE"
         private const val WIFI_AP_MODE_LOCAL_ONLY = 2
         private const val WIFI_AP_STATE_DISABLED = 11
         private const val WIFI_AP_STATE_ENABLED = 13
