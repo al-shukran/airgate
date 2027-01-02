@@ -114,6 +114,18 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
 
     override fun refusedClockAnchor() = if (failMarkers) fail() else working.refusedClockAnchor()
 
+    override fun isTamperPending(): Boolean = if (failMarkers) fail() else working.isTamperPending()
+
+    override fun recordTamperPending() {
+        if (failMarkers) fail()
+        working.recordTamperPending()
+    }
+
+    override fun answerTamperPending() {
+        if (failMarkers) fail()
+        working.answerTamperPending()
+    }
+
     /** Every stored value and marker cannot be read. */
     fun failAll(failing: Boolean = true) {
         failMarkers = failing

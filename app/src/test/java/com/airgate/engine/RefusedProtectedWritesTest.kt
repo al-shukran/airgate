@@ -885,7 +885,7 @@ class RefusedProtectedWritesTest {
             val restarted = restart(reboot = false, disk = older.afterRestart())
             crypto.failWipeDeadline = false
             assertTrue("the older copy latches tamper", ProtectedPrefsStore.consumeProcessTamperFlag())
-            ProtectedPrefsStore.markTampered()
+            ProtectedPrefsStore.markProcessTampered()
             run(10, restarted)
             assertEquals(SecurityState.COUNTDOWN_WIPE, open().getSecurityState())
             assertEquals("the deadline does not move", deadline, open().getWipeDeadline())

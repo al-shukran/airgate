@@ -297,7 +297,7 @@ internal class EnforcementStateStore(
         if (raw == null) {
             if (!store.wasWritten(KEY_SECURITY_STATE)) return SecurityState.ARMED_COMPLIANT
             // Recorded and gone is deletion; an unreadable manifest latched already.
-            if (store.isRecorded(KEY_SECURITY_STATE)) ProtectedPrefsStore.markTampered()
+            if (store.isRecorded(KEY_SECURITY_STATE)) store.markTampered()
             return SecurityState.ALARM_ACTIVE
         }
         val stateName = store.readProtectedValue(KEY_SECURITY_STATE) ?: return SecurityState.ALARM_ACTIVE
