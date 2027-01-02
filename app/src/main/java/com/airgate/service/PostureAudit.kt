@@ -142,7 +142,9 @@ class PostureAudit(
         }
         val rebooted = identityChanged ?: (now < last.timestamp)
         if (rebooted) {
-            if (!repository.bootMarkerMatchesCurrentBoot() && config.isEnabled) {
+            // Without a boot marker store wired (a direct repository construction),
+            // a missing marker is unknown, not a force stop.
+            if (config.isEnabled && repository.hasBootMarker() && !repository.bootMarkerMatchesCurrentBoot()) {
                 // A refused heartbeat write leaves the old stored copy behind; do not
                 // take that for a force stop. Only a stored new heartbeat confirms it.
                 if (!recordOnly && !recordHeartbeat(last.generation, false)) return false

@@ -360,6 +360,21 @@ class RefusedWatchdogWritesTest {
     }
 
     @Test
+    fun `a reboot without a boot marker starts the self tamper response`() {
+        val disk = FailingCommits()
+        val markerFile = FailingCommits()
+        val first = arm(open(disk, markerFile))
+        assertFalse(audit(first).checkTamperOnly())
+
+        // Force stopped before the reboot: the boot receiver did not record a marker for boot-2.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5_000L))
+        val restarted = open(disk.afterRestart(), markerFile.afterRestart(), "boot-2", 2)
+
+        assertTrue("a boot with no marker for its own boot is a force stop", audit(restarted).checkTamperOnly())
+        assertEquals(SecurityState.WIPING, restarted.getSecurityState())
+    }
+
+    @Test
     fun `a leftover boot marker from an earlier boot does not explain a reboot or mask a force stop`() {
         val disk = FailingCommits()
         val markerFile = InMemorySharedPreferences()

@@ -167,13 +167,12 @@ internal class HeartbeatStore(
             bootCount = bootCountProvider(),
             fromAlarm = fromAlarm
         )
-        val hadPending = synchronized(pending) { pending.put(prefs, heartbeat) != null }
+        synchronized(pending) { pending[prefs] = heartbeat }
         val entries = listOf(KEY_HEARTBEAT to encode(heartbeat))
-        // A repeat of a refused write tried again at every check does not count
-        // toward the outage response, as with other refused writes retried there.
-        val stored = if (hadPending) {
-            ProtectedPrefsStore.withoutOutageCount { store.protectedPutAll(entries, undoRefused = true) }
-        } else {
+        // A write tried again at every check does not count toward the outage
+        // response, as with other refused writes retried there. An unreadable
+        // store is still caught by the read above, which counts.
+        val stored = ProtectedPrefsStore.withoutOutageCount {
             store.protectedPutAll(entries, undoRefused = true)
         }
         if (stored) synchronized(pending) { if (pending[prefs] == heartbeat) pending.remove(prefs) }

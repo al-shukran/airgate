@@ -1030,6 +1030,9 @@ class SecurityStateRepository(
     fun recordHeartbeat(previousGeneration: Long?, fromAlarm: Boolean): Heartbeat? =
         heartbeatStore.record(getUptimeMillis(), previousGeneration, fromAlarm)
 
+    /** True when this repository was given the boot marker store; the app context constructor always is. */
+    fun hasBootMarker(): Boolean = bootMarker != null
+
     /** True when the boot receiver recorded the current boot, without clearing the marker. */
     fun bootMarkerMatchesCurrentBoot(): Boolean = bootMarker?.matchesCurrentBoot() ?: false
 

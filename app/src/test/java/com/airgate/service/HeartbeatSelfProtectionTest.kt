@@ -55,11 +55,11 @@ import org.junit.runner.RunWith
 import org.robolectric.shadows.ShadowSystemClock
 
 /**
- * The watchdog heartbeat: an unexplained gap beyond the threshold while armed, a
- * start after a force stop across a reboot, and a changed or deleted heartbeat
- * start the normal self-tamper response. Normal restarts, a reboot with no
- * marker while armed and a paused gap do not; a fresh first setup stores a
- * heartbeat without a response.
+ * The watchdog heartbeat: an unexplained gap beyond the threshold while armed,
+ * a cleared or reinstalled protected install and a changed or deleted heartbeat
+ * start the normal self-tamper response. Normal restarts and a paused gap do
+ * not; a fresh first setup stores a heartbeat without a response. The boot
+ * marker tests run in RefusedWatchdogWritesTest, where the marker store is wired.
  */
 @RunWith(AndroidJUnit4::class)
 class HeartbeatSelfProtectionTest {
@@ -253,20 +253,6 @@ class HeartbeatSelfProtectionTest {
 
         assertFalse(audit(restarted).checkTamperOnly())
         assertEquals(SecurityState.ARMED_COMPLIANT, restarted.getSecurityState())
-    }
-
-    @Test
-    fun `a start after a reboot without a boot marker starts the self tamper response`() {
-        val repository = armedRepo()
-        assertFalse(audit(repository).checkTamperOnly())
-
-        // Force stopped before the reboot: no boot receiver marker for this boot.
-        bootId = "boot-2"
-        ShadowSystemClock.advanceBy(Duration.ofMillis(5_000L))
-
-        val restarted = repo()
-        assertTrue(audit(restarted).checkTamperOnly())
-        assertEquals(SecurityState.WIPING, restarted.getSecurityState())
     }
 
     @Test
