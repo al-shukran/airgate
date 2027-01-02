@@ -87,13 +87,16 @@ class KeystoreFailedLookupTest {
     fun `the wipe deadline`() {
         val keystore = KeystoreManager()
         assertNull(keystore.wipeDeadline())
-        keystore.recordWipeDeadline(60_000)
+        assertNull(keystore.wipeDeadlineLive())
+        keystore.recordWipeDeadline(60_000, live = true)
 
         assertUnread { keystore.wipeDeadline() }
+        assertUnread { keystore.wipeDeadlineLive() }
         assertUnread { keystore.recordWipeDeadline(0) }
         assertUnread { keystore.recordWipeDeadline(90_000) }
 
         assertEquals(60_000L, keystore.wipeDeadline())
+        assertEquals(true, keystore.wipeDeadlineLive())
     }
 
     @Test

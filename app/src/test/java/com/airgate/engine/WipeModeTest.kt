@@ -523,6 +523,31 @@ class WipeModeTest {
         }
     }
 
+    /** An older settings file (one without the countdown) and a record whose mode flag was flipped. */
+    @Test
+    fun anOlderSettingsFileWithAFlippedRecord_runsInTheModeItStartedIn() {
+        for (dryRun in listOf(true, false)) {
+            setUp()
+            val name = "simulated=$dryRun"
+            val older = prefs.afterRestart()
+            save(dryRun, graceSeconds = 60)
+            engine().executeWipeState()
+            val deadline = repository.getWipeDeadline()
+            assertEquals("$name: the mode it started in", !dryRun, countdown.pending()?.live)
+            // The device-protected record has no MAC: its mode flag is flipped.
+            countdown.record(deadline, 60_000L, live = dryRun, includeFrp = false)
+            // An older settings file is put back: it holds no countdown.
+            prefs = older.afterRestart()
+            repository = open()
+            elapsed += 60_000L
+
+            alarmFires(elapsed)
+
+            assertWiped(name, live = !dryRun)
+            assertEquals(name, emptyList<Long>(), alarmDelays)
+        }
+    }
+
     /** Replaces or deletes the stored mode of the running countdown, as an edit outside the app does. */
     private fun damageOrDeleteStoredMode(damage: Boolean) {
         drainProtectedWrites()
@@ -695,6 +720,9 @@ class WipeModeTest {
             setUp()
             val name = "simulated=$dryRun"
             overdueNotTakenUp(dryRun, earlier = false)
+            // No mode anywhere: neither the refused start, the device-protected record nor
+            // the record outside the file (as an earlier version left it) holds one.
+            crypto.recordWipeDeadline(repository.getWipeDeadline(), null)
             countdown.clear()
             crypto.failMacFor += "security_state"
             startAgain()

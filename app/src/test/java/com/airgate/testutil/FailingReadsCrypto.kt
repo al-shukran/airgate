@@ -99,12 +99,14 @@ class FailingReadsCrypto(private val working: PrefsCrypto = JvmPrefsCrypto()) : 
 
     override fun wipeDeadline(): Long? = if (failMarkers || failWipeDeadline) fail() else working.wipeDeadline()
 
+    override fun wipeDeadlineLive(): Boolean? = if (failMarkers || failWipeDeadline) fail() else working.wipeDeadlineLive()
+
     /** The wipe deadline can be read, not recorded or removed. */
     var failWipeDeadlineWrite = false
 
-    override fun recordWipeDeadline(deadline: Long) {
+    override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
         if (failWipeDeadlineWrite) fail()
-        working.recordWipeDeadline(deadline)
+        working.recordWipeDeadline(deadline, live)
     }
 
     /** Only the clock floor cannot be read. */

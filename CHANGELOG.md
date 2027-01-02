@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A wipe countdown keeps the mode it started in, real or simulated, in the Keystore with its deadline. Editing the device-protected countdown record or putting back an older settings file cannot turn a real wipe into a simulated one or the reverse: the countdown is taken up and ends in the mode kept there, before the first unlock too, and the Dry-Run setting in force counts only when no mode was recorded anywhere. A failed NFC start that ends in an off state, or a start that never reads on within about five minutes, no longer holds the update exemption: off readings count again and the next on adds a point.
 - A phone whose key was replaced under 0.1.3 or 0.1.4 keeps starting the tamper response after the update: those versions did not store the lost values again under the new key, so the values still fail their check and start the response again when they are read. They are not repaired silently, because that would hide a real edit.
 
 ## [0.1.7] - 2027-01-02

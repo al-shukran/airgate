@@ -220,22 +220,41 @@ class KeystoreManager(
     private val wipeDeadlinePrefix =
         if (hmacKeyAlias == HMAC_KEY_ALIAS) WIPE_DEADLINE_PREFIX else "$WIPE_DEADLINE_PREFIX$hmacKeyAlias."
 
-    /** The deadline is carried in an alias name, like the generation below. */
-    override fun wipeDeadline(): Long? = wipeDeadlineAliases()
-        .maxOfOrNull { it.removePrefix(wipeDeadlinePrefix).toLong() }
+    /** The deadline, with its mode when recorded, is carried in an alias name, like the generation below. */
+    override fun wipeDeadline(): Long? = wipeDeadlineRecord()?.first
 
-    override fun recordWipeDeadline(deadline: Long) {
+    override fun wipeDeadlineLive(): Boolean? = wipeDeadlineRecord()?.second
+
+    override fun recordWipeDeadline(deadline: Long, live: Boolean?) {
         val existing = wipeDeadlineAliases()
-        val alias = wipeDeadlinePrefix + deadline
+        val alias = wipeDeadlineAlias(deadline, live)
         // The new record exists before the old one goes; the highest one counts meanwhile.
-        if (deadline > 0L && alias !in existing) generateMasterKey(alias)
-        (existing - alias).forEach { keyStore.deleteEntry(it) }
+        if (deadline > 0L && existing.none { it.first == alias }) generateMasterKey(alias)
+        (existing.map { it.first } - alias).forEach { keyStore.deleteEntry(it) }
     }
 
-    private fun wipeDeadlineAliases(): List<String> =
+    private fun wipeDeadlineAlias(deadline: Long, live: Boolean?): String = wipeDeadlinePrefix + deadline + when (live) {
+        true -> ".live"
+        false -> ".sim"
+        null -> ""
+    }
+
+    /** The record of the highest deadline alias: its deadline and the mode recorded with it. */
+    private fun wipeDeadlineRecord(): Pair<Long, Boolean?>? =
+        wipeDeadlineAliases().maxByOrNull { it.second.first }?.second
+
+    private fun wipeDeadlineAliases(): List<Pair<String, Pair<Long, Boolean?>>> =
         // A numeric rest only: the default prefix also starts the other stores' names.
-        keyStore.listedAliases().filter {
-            it.startsWith(wipeDeadlinePrefix) && it.removePrefix(wipeDeadlinePrefix).toLongOrNull() != null
+        keyStore.listedAliases().filter { it.startsWith(wipeDeadlinePrefix) }.mapNotNull { alias ->
+            val parts = alias.removePrefix(wipeDeadlinePrefix).split('.', limit = 2)
+            val deadline = parts[0].toLongOrNull() ?: return@mapNotNull null
+            val live = when (parts.getOrNull(1)) {
+                null -> null
+                "live" -> true
+                "sim" -> false
+                else -> return@mapNotNull null
+            }
+            alias to (deadline to live)
         }
 
     /**
