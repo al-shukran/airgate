@@ -68,7 +68,7 @@ class RadioStateDetector(
     private var bluetoothReported = false
     private var airplaneReported = false
     private val hotspot = SwitchEpisode(ViolationType.WIFI_HOTSPOT_ENABLED)
-    private val nfc = SwitchEpisode(ViolationType.NFC_ENABLED)
+    private val nfc = SwitchEpisode(ViolationType.NFC_ENABLED, unreadableEndsEpisode = true)
 
     /** The last hotspot broadcast said on; kept while paused, because no later read tells. */
     private var hotspotAnnouncedOn = false
@@ -86,26 +86,38 @@ class RadioStateDetector(
      * The on episode of the hotspot or NFC, reported once. The radio counts as
      * seen off only when [OFF_POLLS_TO_SETTLE] polls in a row read it as off, which
      * also ends the episode. Fewer are no proof: NFC also reads as off while its
-     * service starts, restarts or does not answer. An off broadcast ends the episode
-     * alone, because a restart of NFC sends it too: the next on raises the alarm
-     * again. NFC announcing that it turns on says nothing about off or on, so it
-     * neither ends the episode nor starts the count again: a restart can send it
-     * without an off broadcast while NFC stays on, and a start that hangs sends it
-     * again and again. Every call holds [radioLatchLock].
+     * service starts, restarts or does not answer. For NFC, [OFF_POLLS_TO_SETTLE]
+     * polls in a row that do not read it on, unreadable ones included and whether
+     * or not a start was announced, end the episode too, so a long unreadable
+     * stretch cannot carry the old episode into a new start; they do not count as
+     * seen off. An off broadcast ends the episode alone, because a restart of NFC
+     * sends it too: the next on raises the alarm again. NFC announcing that it turns
+     * on says nothing about off or on, so it neither ends the episode nor starts
+     * the count again: a restart can send it without an off broadcast while NFC
+     * stays on, and a start that hangs sends it again and again. Every call holds
+     * [radioLatchLock].
      */
-    private inner class SwitchEpisode(private val type: ViolationType) {
+    private inner class SwitchEpisode(
+        private val type: ViolationType,
+        private val unreadableEndsEpisode: Boolean = false
+    ) {
         private var reported = false
         private var offPolls = 0
+        private var notOnPolls = 0
 
         /**
-         * One live reading, null when unreadable or in transition. While the radio is
-         * [starting], a reading that is not on counts, also an unreadable one, and settled
-         * ones end the episode only. True when a new episode starts.
+         * One live reading, null when unreadable or in transition. A reading that is
+         * not on ends the episode once [OFF_POLLS_TO_SETTLE] in a row are seen: off
+         * readings alone for the hotspot, and also unreadable ones for NFC or while
+         * the radio is [starting]. Only settled off readings outside a start end the
+         * update exemption. True when a new episode starts.
          */
         fun onPoll(on: Boolean?, starting: Boolean = false): Boolean {
-            offPolls = if (on == false || (on == null && starting)) minOf(offPolls + 1, OFF_POLLS_TO_SETTLE) else 0
+            offPolls = if (on == false) minOf(offPolls + 1, OFF_POLLS_TO_SETTLE) else 0
+            val notOn = on == false || (on == null && (starting || unreadableEndsEpisode))
+            notOnPolls = if (notOn) minOf(notOnPolls + 1, OFF_POLLS_TO_SETTLE) else 0
+            if (notOnPolls == OFF_POLLS_TO_SETTLE) reported = false
             if (offPolls == OFF_POLLS_TO_SETTLE) {
-                reported = false
                 // Android 8 turns NFC off while the phone shuts down, and it is on
                 // again after the restart: that says nothing about the owner's choice.
                 if (!shuttingDown && !starting) onSeenOff(type)
@@ -116,6 +128,7 @@ class RadioStateDetector(
         /** The same for one state broadcast. The polls that read off are counted again from here. */
         fun onBroadcast(on: Boolean?): Boolean {
             offPolls = 0
+            notOnPolls = 0
             if (on == false) reported = false
             return on == true && report()
         }
@@ -123,6 +136,7 @@ class RadioStateDetector(
         fun reset() {
             reported = false
             offPolls = 0
+            notOnPolls = 0
         }
 
         private fun report(): Boolean {
