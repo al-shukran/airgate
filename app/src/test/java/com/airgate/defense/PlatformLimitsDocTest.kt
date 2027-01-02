@@ -34,7 +34,12 @@ class PlatformLimitsDocTest {
     fun `SECURITY md states when stopping the app is not blocked`() {
         assertTrue(limits.contains("only on Android 11 or later"))
         assertTrue(limits.contains("while paused, while Dhizuku is unavailable"))
-        assertTrue(limits.contains("Airgate keeps no heartbeat"))
+        assertTrue(limits.contains("stores a protected heartbeat"))
+        assertTrue(limits.contains("a gap of more than two minutes of awake time"))
+        assertTrue(limits.contains("kept in memory for the running process"))
+        assertTrue(limits.contains("a gap or missing-marker verdict whose heartbeat write is refused is kept for the running process too"))
+        assertTrue(limits.contains("the response starts once the storage accepts the write"))
+        assertTrue(limits.contains("cannot be told apart from a stopped watchdog"))
     }
 
     @Test
@@ -43,13 +48,15 @@ class PlatformLimitsDocTest {
         assertTrue(limits.contains("A deleted or unreadable Armed value reads as armed"))
         assertTrue(limits.contains("an unreadable Armed or Dry-Run value reads as Dry-Run on"))
         assertTrue(limits.contains("an older clock record put back is detected only when it is older than one step"))
-        assertTrue(limits.contains("after Clear storage, where it is not blocked, Airgate starts as a fresh install"))
+        assertTrue(limits.contains("a cleared or reinstalled Airgate starts as a fresh install"))
     }
 
     @Test
     fun `SECURITY md states what runs before the first unlock after a restart`() {
-        assertTrue(limits.contains("Before the first unlock after a restart, only a running countdown runs"))
+        assertTrue(limits.contains("Before the first unlock after a restart, the watchdog service runs only a running countdown"))
+        assertTrue(limits.contains("the direct-boot-aware watchdog service starts at locked boot"))
         assertTrue(limits.contains("learns whether a countdown runs, its mode and when it ends"))
+        assertTrue(limits.contains("whether the boot receiver recorded the current boot"))
         assertTrue(limits.contains("A countdown can be cancelled only after unlocking"))
         assertTrue(limits.contains("each restart delays the wipe by about 10 seconds at most"))
         assertTrue(limits.contains("a start-up interrupted before that point is not counted"))
@@ -59,6 +66,7 @@ class PlatformLimitsDocTest {
     @Test
     fun `the user guide says how to cancel a countdown after a restart`() {
         assertTrue(doc("user-guide.md").contains("unlock the phone and disarm with your Armed PIN before the deadline"))
+        assertTrue(doc("user-guide.md").contains("the watchdog service starts at boot"))
     }
 
     @Test

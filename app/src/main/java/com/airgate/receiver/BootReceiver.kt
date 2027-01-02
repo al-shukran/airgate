@@ -19,14 +19,15 @@ package com.airgate.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.airgate.engine.LockedCountdown
+import com.airgate.data.repository.BootMarker
 import com.airgate.service.WatchdogService
 
 /**
- * Starts the watchdog at boot, at the first unlock and after an update. The
- * receiver is direct-boot aware: after a restart, before the first unlock,
- * only a running wipe countdown can be read (see [LockedCountdown]); the
- * watchdog itself starts at the first unlock.
+ * Starts the watchdog service at boot, at the first unlock and after an update.
+ * The receiver is direct-boot aware: after a restart, before the first unlock,
+ * the watchdog service runs only the wipe countdown path from device-protected
+ * storage (see `LockedCountdown`); the rest of the watchdog starts at the first
+ * unlock.
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -34,18 +35,10 @@ class BootReceiver : BroadcastReceiver() {
         // state from an earlier version is migrated without waiting for the app
         // to be opened.
         if (intent.action !in ACTIONS) return
-        if (LockedCountdown.isUserUnlocked(context)) {
-            WatchdogService.startService(context)
-            return
-        }
-        val pendingResult: PendingResult? = goAsync()
-        LockedCountdown.background(Runnable {
-            try {
-                LockedCountdown.run(context)
-            } finally {
-                pendingResult?.finish()
-            }
-        })
+        // A boot broadcast proves Airgate was not force stopped at this boot; a
+        // start without a marker for this boot is how a force stop across a reboot is found.
+        if (intent.action in BOOT_ACTIONS) BootMarker(context).record()
+        WatchdogService.startService(context)
     }
 
     private companion object {
@@ -54,6 +47,11 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_USER_UNLOCKED,
             Intent.ACTION_MY_PACKAGE_REPLACED
+        )
+
+        val BOOT_ACTIONS = setOf(
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_BOOT_COMPLETED
         )
     }
 }

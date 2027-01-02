@@ -32,6 +32,7 @@ import com.airgate.engine.LockedCountdown
 import com.airgate.receiver.BootReceiver
 import com.airgate.receiver.GraceWipeReceiver
 import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.destroyAndWait
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -61,6 +62,7 @@ class LockedCountdownServiceTest {
     private var boot = 1
     private var bootStart = 0L
     private var service: ServiceController<LockedCountdownService>? = null
+    private var watchdog: ServiceController<WatchdogService>? = null
 
     private fun countdown() =
         LockedBootCountdown(prefs, { boot }, { SystemClock.elapsedRealtime() - bootStart }) { "boot-$boot" }
@@ -79,6 +81,8 @@ class LockedCountdownServiceTest {
     @After
     fun tearDown() {
         service?.destroy()
+        watchdog?.destroyAndWait()
+        watchdog = null
         WatchdogService.isRunning = false
         shadowOf(context.getSystemService(UserManager::class.java)).setUserUnlocked(true)
         LockedCountdown.background = { Thread(it, LockedCountdown.THREAD_NAME).start() }
@@ -96,11 +100,15 @@ class LockedCountdownServiceTest {
     private fun restartLocked(bootMs: Long) {
         service?.destroy()
         service = null
+        watchdog?.destroyAndWait()
+        watchdog = null
         GraceWipeScheduler(context).cancel()
         boot++
         bootStart = SystemClock.elapsedRealtime()
         SystemClock.sleep(bootMs)
         BootReceiver().onReceive(context, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+        assertEquals(WatchdogService::class.java.name, shadowOf(context).nextStartedService?.component?.className)
+        watchdog = Robolectric.buildService(WatchdogService::class.java).create().startCommand(0, 1)
         if (shadowOf(context).nextStartedService?.component?.className == LockedCountdownService::class.java.name) {
             service = Robolectric.buildService(LockedCountdownService::class.java).create().startCommand(0, 1)
         }

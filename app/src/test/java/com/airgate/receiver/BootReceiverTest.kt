@@ -19,7 +19,9 @@ package com.airgate.receiver
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.UserManager
 import androidx.test.core.app.ApplicationProvider
+import com.airgate.engine.LockedCountdown
 import com.airgate.service.WatchdogService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -57,6 +59,21 @@ class BootReceiverTest {
         )
 
         assertTrue(receivers.any { it.activityInfo.name == BootReceiver::class.java.name })
+    }
+
+    @Test
+    fun lockedBoot_startsTheWatchdog() {
+        val background = LockedCountdown.background
+        LockedCountdown.background = Runnable::run
+        shadowOf(context.getSystemService(UserManager::class.java)).setUserUnlocked(false)
+        try {
+            BootReceiver().onReceive(context, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+
+            assertEquals(WatchdogService::class.java.name, shadowOf(context).nextStartedService?.component?.className)
+        } finally {
+            shadowOf(context.getSystemService(UserManager::class.java)).setUserUnlocked(true)
+            LockedCountdown.background = background
+        }
     }
 
     @Test
