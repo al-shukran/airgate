@@ -96,6 +96,16 @@ internal class ProtectedPrefsStore(
         private const val LOST = "lost with its key"
         private val processTamperLatch = java.util.concurrent.atomic.AtomicBoolean(false)
 
+        /** Latest tamper epoch assigned in this process; guarded by [manifestLock]. */
+        private var tamperEpoch = 0L
+
+        /** Latest tamper epoch reported by a consume in this process; guarded by [manifestLock]. */
+        private var reportedTamperEpoch = 0L
+
+        /** Pending-tamper writes refused in this process, by preferences file; guarded by [manifestLock]. */
+        private class TamperOwed(var markEpoch: Long = 0L, var answerEpoch: Long = 0L)
+        private val owedTamper = java.util.WeakHashMap<SharedPreferences, TamperOwed>()
+
         /**
          * Serializes every manifest read-modify-write together with the value
          * write it records, across all store instances in the process: a lost
@@ -135,15 +145,21 @@ internal class ProtectedPrefsStore(
          * across any store instance in the process. Consumed by the periodic audit;
          * consuming clears the flag atomically.
          */
-        fun consumeProcessTamperFlag(): Boolean = processTamperLatch.getAndSet(false)
+        fun consumeProcessTamperFlag(): Boolean = synchronized(manifestLock) {
+            processTamperLatch.getAndSet(false)
+        }
 
         /**
-         * Latches the process-wide tamper flag, except inside [withoutTamperLatch]
-         * on the same thread.
+         * Latches the process-wide tamper flag only, without a stored mark: used
+         * when a response could not be decided while the Keystore failed. A failed
+         * stored-value check calls the store's [ProtectedPrefsStore.markTampered].
          */
-        fun markTampered() {
+        internal fun markProcessTampered() {
             if (quietFailures.get() == true) return
-            processTamperLatch.set(true)
+            synchronized(manifestLock) {
+                tamperEpoch++
+                processTamperLatch.set(true)
+            }
         }
 
         private val quietFailures = ThreadLocal<Boolean>()
@@ -426,16 +442,142 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * Latches tamper in this process, except inside [withoutTamperLatch] on this
+     * thread, and records a pending response outside the preferences file before
+     * returning, so a process end right after the read keeps the response
+     * pending across a restart. The process latch, the current epoch and the
+     * stored mark are taken under [manifestLock], like consume and answer.
+     * Recording the mark deletes a Keystore alias and generates no key, so a
+     * stored-value read can call this on the main thread.
+     */
+    fun markTampered() {
+        if (quietFailures.get() == true) return
+        synchronized(manifestLock) {
+            val epoch = ++tamperEpoch
+            processTamperLatch.set(true)
+            val owed = owedLocked()
+            // A new tamper supersedes an answer still owed for an older one.
+            owed.answerEpoch = 0L
+            if (recordPendingLocked()) {
+                if (owed.markEpoch <= epoch) owed.markEpoch = 0L
+            } else {
+                owed.markEpoch = maxOf(owed.markEpoch, epoch)
+            }
+        }
+    }
+
+    private fun owedLocked(): TamperOwed = owedTamper.getOrPut(prefs) { TamperOwed() }
+
+    /** Records a pending tamper outside the file; false when that is refused, to be tried again. */
+    private fun recordPendingLocked(): Boolean {
+        val crypto = keystore ?: return false
+        return try {
+            if (!crypto.isTamperPending()) crypto.recordTamperPending()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** True while a tamper response is pending outside the file or owed in this process. */
+    private fun storedPendingLocked(): Boolean {
+        val owed = owedTamper[prefs]
+        if (owed != null && owed.markEpoch > 0L) return true
+        val crypto = keystore ?: return false
+        return try {
+            crypto.isTamperPending()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Records that the tamper response was answered and creates the clear alias
+     * again; false when that is refused, to be tried again.
+     */
+    private fun recordAnsweredLocked(): Boolean {
+        val crypto = keystore ?: return false
+        return try {
+            crypto.answerTamperPending()
+            !crypto.isTamperPending()
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * True when a previously integrity-protected value failed to verify/decrypt.
      * Consumed by the periodic audit; consuming clears the flag across all repository instances.
      */
-    fun consumeTamperFlag(): Boolean {
+    fun consumeTamperFlag(): Boolean = consumeTamperFlagWithEpoch() != null
+
+    /**
+     * Like [consumeTamperFlag], also returning the epoch of the tamper it
+     * reported, so [answerTamperPending] lowers only that one. The process
+     * latch and the stored pending mark are read under [manifestLock], as the
+     * mark is established there: a new tamper can neither slip between the
+     * check and its mark nor be cleared by an earlier answer. A stored mark is
+     * reported once in the process, or again after the process latch was
+     * consumed or a new tamper latched.
+     */
+    fun consumeTamperFlagWithEpoch(): Long? {
         // A generation check a Keystore failure interrupted, and a record outside the file
         // the file is ahead of, run again at each audit tick.
         if (generationUnchecked || generationBehind) synchronized(manifestLock) {
             if (generationUnchecked || generationBehind) checkGeneration()
         }
-        return consumeProcessTamperFlag()
+        return synchronized(manifestLock) {
+            if (processTamperLatch.get()) {
+                val epoch = tamperEpoch.coerceAtLeast(1L)
+                consumeProcessTamperFlag()
+                reportedTamperEpoch = epoch
+                return@synchronized epoch
+            }
+            if (reportedTamperEpoch > 0L && reportedTamperEpoch >= tamperEpoch) return@synchronized null
+            if (!storedPendingLocked()) return@synchronized null
+            if (tamperEpoch == 0L) tamperEpoch = 1L
+            if (reportedTamperEpoch >= tamperEpoch) return@synchronized null
+            reportedTamperEpoch = tamperEpoch
+            tamperEpoch
+        }
+    }
+
+    /**
+     * The tamper response for [expectedEpoch] was decided: answers that mark,
+     * and stores the answer again until it lands. A later tamper has a newer
+     * epoch and keeps its own mark; a mark that could not be stored when it was
+     * latched is not stored once this answer lands.
+     */
+    fun answerTamperPending(expectedEpoch: Long?) {
+        if (expectedEpoch == null) return
+        synchronized(manifestLock) {
+            if (tamperEpoch != expectedEpoch) return
+            val owed = owedLocked()
+            if (recordAnsweredLocked()) {
+                if (owed.markEpoch <= expectedEpoch) owed.markEpoch = 0L
+                owed.answerEpoch = 0L
+            } else {
+                // The mark stays owed until the answer lands, so the response
+                // stays pending across a restart.
+                owed.answerEpoch = maxOf(owed.answerEpoch, expectedEpoch)
+            }
+        }
+    }
+
+    /** Stores the pending-tamper mark or answer again if its write was refused. */
+    fun storeUnstored() {
+        synchronized(manifestLock) {
+            val owed = owedTamper[prefs] ?: return
+            if (owed.markEpoch > 0L && recordPendingLocked()) owed.markEpoch = 0L
+            if (owed.answerEpoch > 0L) {
+                if (tamperEpoch != owed.answerEpoch) {
+                    // A later tamper supersedes the earlier answer; its pending mark stays.
+                    owed.answerEpoch = 0L
+                } else if (owed.markEpoch == 0L && recordAnsweredLocked()) {
+                    owed.answerEpoch = 0L
+                }
+            }
+        }
     }
 
     /** Coerces a raw prefs value (string or legacy primitive) to its string form. */

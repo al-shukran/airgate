@@ -266,8 +266,15 @@ class SecurityStateRepository(
      */
     private var decidedPinRaw: String? = null
 
+    /**
+     * The tamper epoch reported by the store when the response was decided: a
+     * later tamper has a newer epoch, so [answerTamperPending] cannot clear it.
+     */
+    private var decidedTamperEpoch: Long? = null
+
     fun consumeStateTamperFlag(): Boolean = synchronized(pinWriteLock) {
         decidedPinRaw = null
+        decidedTamperEpoch = null
         if (store.isLossUnstored()) {
             val mark = EnforcementStateStore.KEY_LOSS_UNANSWERED to enforcementStateStore.isKeyLossUnanswered().toString()
             // Storing the loss and the clock rewrite that follows are one step for
@@ -283,7 +290,9 @@ class SecurityStateRepository(
         }
         val unanswered = pinStore.isUnanswered() || enforcementStateStore.isKeyLossUnanswered()
         decidedPinRaw = pinStore.rawRecordNow()
-        store.consumeTamperFlag() || unanswered
+        val tamperEpoch = store.consumeTamperFlagWithEpoch()
+        if (tamperEpoch != null) decidedTamperEpoch = tamperEpoch
+        tamperEpoch != null || unanswered
     }
 
     /**
@@ -351,16 +360,18 @@ class SecurityStateRepository(
      */
     fun <T : Any> readNow(read: () -> T): T? = ProtectedPrefsStore.readNow(read)
 
-    /** Latches tamper again: its response could not be decided while the Keystore failed. */
-    fun keepStateTamper() = ProtectedPrefsStore.markTampered()
+    /** Latches tamper again in this process: its response could not be decided while the Keystore failed. */
+    fun keepStateTamper() = ProtectedPrefsStore.markProcessTampered()
 
     /**
      * Called on every audit tick: writes again the enforcement state, the PIN
-     * count and the PIN record mark whose write was refused. Until then every
-     * repository of this process reads them as they should be stored. The repeats
-     * of one refused write do not count toward the outage response.
+     * count, the PIN record mark and the pending tamper mark whose write was
+     * refused. Until then every repository of this process reads them as they
+     * should be stored. The repeats of one refused write do not count toward
+     * the outage response.
      */
     fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
+        store.storeUnstored()
         synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
         // Under the PIN record lock, so a retried mark never overwrites a PIN saved meanwhile.
         synchronized(pinWriteLock) { pinStore.storeUnstored() }
@@ -398,7 +409,7 @@ class SecurityStateRepository(
             if (pinKeyAvailable()) return pin
             // Under the PIN write lock, so an answer or a new PIN saved meanwhile
             // is never overtaken by a stale tamper latch.
-            synchronized(pinWriteLock) { if (!pinStore.isMarked()) ProtectedPrefsStore.markTampered() }
+            synchronized(pinWriteLock) { if (!pinStore.isMarked()) store.markTampered() }
             StoredPin.Lost
         } catch (e: Exception) {
             // A momentary key error right after the key came back is no lost key: ask once more.
@@ -411,7 +422,7 @@ class SecurityStateRepository(
             if (keyBack == false) {
                 val marked = runCatching { pinStore.isMarked() }
                 if (marked.isSuccess) {
-                    if (!marked.getOrThrow()) ProtectedPrefsStore.markTampered()
+                    if (!marked.getOrThrow()) store.markTampered()
                     return StoredPin.Lost
                 }
             }
@@ -480,7 +491,11 @@ class SecurityStateRepository(
      * answered as a lost one.
      */
     fun answerTamper() {
+        val expectedTamperEpoch = synchronized(pinWriteLock) {
+            decidedTamperEpoch.also { decidedTamperEpoch = null }
+        }
         enforcementStateStore.answerKeyLoss()
+        store.answerTamperPending(expectedTamperEpoch)
         synchronized(pinWriteLock) {
             val expected = decidedPinRaw
             decidedPinRaw = null
@@ -522,7 +537,7 @@ class SecurityStateRepository(
         val unverifiedReplace = !currentPinVerified && pinStore.isPinStored() && !lost
         val unanswered = unverifiedReplace || lost && answered != true
         val saved = pinStore.savePin(pinHash, salt, iterations, algorithm, unanswered)
-        if (saved && unverifiedReplace) ProtectedPrefsStore.markTampered()
+        if (saved && unverifiedReplace) store.markTampered()
         saved
     }
 

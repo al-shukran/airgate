@@ -75,6 +75,16 @@ class JvmPrefsCrypto(seed: String = "jvm-prefs-crypto") : PrefsCrypto {
         liveArmed = live
     }
 
+    /** The pending-tamper marker; it lives in this object, not in the preferences. */
+    @Volatile
+    var tamperPending = false
+
+    override fun isTamperPending(): Boolean = tamperPending
+
+    override fun recordTamperPending() { tamperPending = true }
+
+    override fun answerTamperPending() { tamperPending = false }
+
     @Volatile
     var recordedWipeDeadline: Long? = null
 

@@ -17,6 +17,9 @@
 package com.airgate.data.repository
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.airgate.data.crypto.KeystoreManager
@@ -24,20 +27,24 @@ import com.airgate.data.crypto.PinManager
 import com.airgate.data.crypto.PrefsCrypto
 import com.airgate.domain.model.AppConfig
 import com.airgate.domain.model.SecurityState
+import com.airgate.testutil.InMemorySharedPreferences
+import com.airgate.testutil.afterRestart
+import com.airgate.testutil.crypto.AndroidKeyStoreRule
+import com.airgate.testutil.drainProtectedWrites
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.util.Base64
-import javax.crypto.AEADBadTagException
-import com.airgate.testutil.afterRestart
-import com.airgate.testutil.crypto.AndroidKeyStoreRule
-import org.junit.Rule
 
 /**
  * JVM verification (Robolectric) of the protected-prefs keyed-MAC and the fail-closed
@@ -531,6 +538,70 @@ class ProtectedPrefsStoreStorageTest {
 
         assertEquals(SecurityState.ALARM_ACTIVE, reader.getSecurityState())
         assertTrue("a foreign-key blob must latch the tamper flag", reader.consumeStateTamperFlag())
+    }
+
+    /**
+     * A tamper found by a stored-value read on the main thread is made durable
+     * before that read returns. Even if the process ends before the write thread
+     * stores anything and a later write replaces the damaged value, the restarted
+     * process still runs the tamper response once. Clearing device-protected
+     * storage does not clear it.
+     */
+    @Test
+    fun mainThreadTamperMark_survivesProcessEndBeforeWriteThreadRuns() {
+        assertTrue("this test runs on the main thread", Looper.getMainLooper().thread === Thread.currentThread())
+        val base = context
+        val prefs = InMemorySharedPreferences()
+        val devicePrefs = InMemorySharedPreferences()
+        val first = SecurityStateRepository(PrefsContext(base, prefs, devicePrefs))
+        first.setStreak(2)
+        // The consistent file a later write leaves when it replaces the damaged value.
+        val replacedPrefs = prefs.afterRestart()
+        val raw = prefs.getString("streak", null)!!
+        val parts = raw.removePrefix("enc:").split(":")
+        val mac = Base64.getDecoder().decode(parts.last()).apply { this[0] = (this[0].toInt() xor 0x01).toByte() }
+        prefs.edit()
+            .putString("streak", (parts.dropLast(1) + Base64.getEncoder().encodeToString(mac)).joinToString(":"))
+            .commit()
+
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        SecurityStateRepository.writeAsync {
+            started.countDown()
+            release.await(30, TimeUnit.SECONDS)
+        }
+        assertTrue("the write thread starts", started.await(5, TimeUnit.SECONDS))
+        try {
+            assertEquals("a damaged stored score reads as the limit", AppConfig.MAX_WIPE_THRESHOLD, first.getStreak())
+            // Clearing device-protected storage does not clear the pending mark.
+            devicePrefs.edit().clear().commit()
+            // The process ends now, before the write thread stores anything.
+            ProtectedPrefsStore.consumeProcessTamperFlag()
+
+            val restarted = SecurityStateRepository(PrefsContext(base, replacedPrefs, devicePrefs))
+            // A later write replaces the damaged evidence in the new process.
+            restarted.setStreak(1)
+            assertEquals(1, restarted.getStreak())
+            assertTrue("the main-thread tamper mark must survive the restart", restarted.consumeStateTamperFlag())
+            restarted.answerTamper()
+            assertFalse("the response is answered once", restarted.consumeStateTamperFlag())
+        } finally {
+            release.countDown()
+            drainProtectedWrites()
+        }
+    }
+
+    /** Main and device-protected storage kept in memory, so a test owns the whole file. */
+    private class PrefsContext(
+        private val base: Context,
+        private val prefs: SharedPreferences,
+        private val devicePrefs: SharedPreferences
+    ) : ContextWrapper(base) {
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+
+        override fun createDeviceProtectedStorageContext(): Context = object : ContextWrapper(base) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = devicePrefs
+        }
     }
 
     /**

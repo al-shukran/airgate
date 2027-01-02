@@ -81,6 +81,8 @@ class KeystoreManager(
         private const val HMAC_KEY_ALIAS = "AirgateHmacKey"
         private const val STATE_ANCHOR_ALIAS = "AirgateStateAnchor"
         private const val LIVE_ARMED_ALIAS = "AirgateLiveArmed"
+        private const val TAMPER_INIT_ALIAS = "AirgateTamperInit"
+        private const val TAMPER_CLEAR_ALIAS = "AirgateTamperClear"
         private const val STATE_GENERATION_PREFIX = "AirgateStateGen."
         private const val WIPE_DEADLINE_PREFIX = "AirgateWipeDeadline."
         private const val CLOCK_FLOOR_PREFIX = "AirgateClockFloor."
@@ -105,6 +107,25 @@ class KeystoreManager(
     }
     private val hmacKey: SecretKey = recoverKey(hmacKeyAlias, ::generateHmacKey) {
         Mac.getInstance("HmacSHA256").apply { init(it) }.doFinal(ByteArray(1))
+    }
+
+    // Stores using other keys (tests) keep their own markers.
+    private val tamperInitAlias =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) TAMPER_INIT_ALIAS else "$TAMPER_INIT_ALIAS.$hmacKeyAlias"
+    private val tamperClearAlias =
+        if (hmacKeyAlias == HMAC_KEY_ALIAS) TAMPER_CLEAR_ALIAS else "$TAMPER_CLEAR_ALIAS.$hmacKeyAlias"
+
+    init {
+        // Once initialized, the pending-tamper mark is the absence of the clear
+        // alias. The clear alias is created first, so an install interrupted
+        // between the two creations is never read as a pending mark. Initialize
+        // only once: a pending mark (init present, clear absent) must survive
+        // every later construction.
+        val aliases = keyStore.listedAliases()
+        if (tamperInitAlias !in aliases) {
+            if (tamperClearAlias !in aliases) generateMasterKey(tamperClearAlias)
+            generateMasterKey(tamperInitAlias)
+        }
     }
 
     /** The key of [alias], created only as [creation] allows ([KeystoreKeyRecovery]). */
@@ -236,6 +257,31 @@ class KeystoreManager(
     override fun clockFloor(): Long? = highest(clockFloorPrefix)
 
     override fun recordClockFloor(floor: Long) = raise(clockFloorPrefix, floor)
+
+    /** The mark is the absence of [tamperClearAlias] once [tamperInitAlias] exists. */
+    override fun isTamperPending(): Boolean {
+        val aliases = keyStore.listedAliases()
+        if (tamperInitAlias !in aliases) return false
+        return tamperClearAlias !in aliases
+    }
+
+    /**
+     * Removes [tamperClearAlias]: deleting an alias needs no new key, so a
+     * stored-value read on the main thread can record tamper at once. The
+     * lookup runs first, so a failed lookup throws and changes nothing.
+     */
+    override fun recordTamperPending() {
+        val aliases = keyStore.listedAliases()
+        if (tamperInitAlias !in aliases) throw KeyStoreException("the pending-tamper marker is not initialized")
+        if (tamperClearAlias in aliases) keyStore.deleteEntry(tamperClearAlias)
+    }
+
+    /** Creates [tamperClearAlias] again, unless it exists already. */
+    override fun answerTamperPending() {
+        val aliases = keyStore.listedAliases()
+        if (tamperClearAlias !in aliases) generateMasterKey(tamperClearAlias)
+        if (tamperInitAlias !in aliases) generateMasterKey(tamperInitAlias)
+    }
 
     /** The clock anchor is carried in an alias name too: reading, elapsed realtime and boot id. */
     private val clockAnchorPrefix =

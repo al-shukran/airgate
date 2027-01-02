@@ -56,6 +56,7 @@ class KeystoreOutageIntegrityTest {
         private var live = false
         private var deadline: Long? = null
         private var floor: Long? = null
+        private var tamperPending = false
         private fun boom(): Nothing = throw java.security.ProviderException("Keystore operation failed")
         private fun check() { if (down) boom() }
         override fun encrypt(data: ByteArray, aad: ByteArray): Pair<ByteArray, ByteArray> { check(); return d.encrypt(data, aad) }
@@ -76,6 +77,9 @@ class KeystoreOutageIntegrityTest {
         override fun recordWipeDeadline(deadline: Long) { check(); this.deadline = if (deadline > 0L) deadline else null }
         override fun clockFloor() = floor
         override fun recordClockFloor(floor: Long) { this.floor = maxOf(this.floor ?: 0L, floor) }
+        override fun isTamperPending(): Boolean { check(); return tamperPending }
+        override fun recordTamperPending() { check(); tamperPending = true }
+        override fun answerTamperPending() { check(); tamperPending = false }
     }
 
     private class Binder : DhizukuBinderWrapper {
