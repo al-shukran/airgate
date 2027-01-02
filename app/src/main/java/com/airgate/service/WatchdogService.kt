@@ -35,6 +35,7 @@ import com.airgate.detector.UsbDetector
 import com.airgate.dhizuku.DhizukuManager
 import com.airgate.domain.model.BreachEvent
 import com.airgate.domain.model.SecurityState
+import com.airgate.engine.LockedCountdown
 import com.airgate.engine.ThreatEngine
 import com.airgate.policy.DevicePolicyEnforcer
 import java.util.concurrent.ExecutorService
@@ -56,7 +57,7 @@ class WatchdogService : Service(), SignalListener {
         /** How often the running siren checks the stored alarm state for a stored disarm or acknowledgement. */
         private const val ALARM_STOP_CHECK_MS = 500L
 
-        /** True once the audit loop, which saves the countdown clock, runs in this process. */
+        /** True once the audit loop, which saves the countdown clock, runs in this process; false before the first unlock. */
         @Volatile
         internal var isRunning = false
 
@@ -99,6 +100,13 @@ class WatchdogService : Service(), SignalListener {
         Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "watchdog-enforcement").apply { isDaemon = true }
         }
+
+    /** True once the credential-encrypted state was opened; false while the phone is locked. */
+    @Volatile
+    private var initialized = false
+
+    /** True once the locked boot path ran in this service instance. */
+    private var lockedBootHandled = false
     private val auditRunnable = object : Runnable {
         override fun run() {
             AuditLoop.tick(
@@ -119,6 +127,18 @@ class WatchdogService : Service(), SignalListener {
 
     override fun onCreate() {
         super.onCreate()
+        // Before the first unlock after a restart, credential-encrypted storage and the
+        // Keystore cannot be read: show the foreground notification now and run only
+        // the device-protected countdown path in onStartCommand.
+        if (LockedCountdown.isUserUnlocked(applicationContext)) {
+            initializeUnlocked()
+        } else {
+            startForegroundWithWatchdogNotification()
+        }
+    }
+
+    /** Opens the credential-encrypted state and starts the full watchdog; only once the phone is unlocked. */
+    private fun initializeUnlocked() {
         repository = SecurityStateRepository(applicationContext)
         alarmSiren = AlarmSiren.obtain(applicationContext)
         AlarmSiren.install(alarmSiren)
@@ -143,6 +163,7 @@ class WatchdogService : Service(), SignalListener {
         )
         usbDetector = UsbDetector(applicationContext, this, isArmed)
         systemSettingsDetector = SystemSettingsDetector(applicationContext, this, repository)
+        initialized = true
 
         startForegroundWithWatchdogNotification()
 
@@ -171,6 +192,19 @@ class WatchdogService : Service(), SignalListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!LockedCountdown.isUserUnlocked(applicationContext)) {
+            // Started before the first unlock (at LOCKED_BOOT_COMPLETED): only the
+            // device-protected countdown record can be read. Its path sets the alarm
+            // again for the time left or runs a due wipe; the rest of the watchdog
+            // starts at the first unlock, when the boot receiver starts the service again.
+            if (!lockedBootHandled) {
+                lockedBootHandled = true
+                val appContext = applicationContext
+                LockedCountdown.background(Runnable { LockedCountdown.run(appContext) })
+            }
+            return START_STICKY
+        }
+        if (!initialized) initializeUnlocked()
         // Start the periodic background posture audit (AlarmManager-driven, survives
         // process death). The in-process 10s settings poll runs on a background thread.
         // Note: SafetyNetScheduler.schedule() and the poll both no-op when
@@ -234,8 +268,18 @@ class WatchdogService : Service(), SignalListener {
         super.onDestroy()
         isRunning = false
         alarmWatchScope.cancel()
-        alarmSiren.stop()
-        AlarmSiren.uninstall(alarmSiren)
+        if (initialized) {
+            alarmSiren.stop()
+            AlarmSiren.uninstall(alarmSiren)
+            try {
+                networkDetector.stopMonitoring()
+                unregisterReceiver(radioStateDetector)
+                unregisterReceiver(usbDetector)
+                unregisterReceiver(systemSettingsDetector)
+            } catch (e: Exception) {
+                // Ignore unregister errors
+            }
+        }
         // Safety-net alarm is intentionally NOT cancelled here: it must
         // survive service lifecycle events so the periodic posture audit
         // continues firing even if the service is destroyed and restarted.
@@ -244,14 +288,6 @@ class WatchdogService : Service(), SignalListener {
         auditThread?.quitSafely()
         auditThread = null
         breachExecutor.shutdown()
-        try {
-            networkDetector.stopMonitoring()
-            unregisterReceiver(radioStateDetector)
-            unregisterReceiver(usbDetector)
-            unregisterReceiver(systemSettingsDetector)
-        } catch (e: Exception) {
-            // Ignore unregister errors
-        }
         receiverThread?.quitSafely()
         receiverThread = null
     }
@@ -259,6 +295,7 @@ class WatchdogService : Service(), SignalListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onBreachDetected(event: BreachEvent) {
+        if (!initialized) return
         // Enforcement reaches the Dhizuku binder, so it must never run inline on
         // a detector's broadcast or poll thread. Enqueue and return immediately.
         enqueueEnforcement { threatEngine.processBreach(event) }

@@ -64,8 +64,12 @@
             android:theme="@android:style/Theme.Material.NoActionBar"
             tools:targetApi="27" />
 
+        <!-- Direct-boot aware: starts at LOCKED_BOOT_COMPLETED and runs only the wipe
+             countdown path from device-protected storage before the first unlock;
+             the rest of the watchdog starts at the first unlock. -->
         <service
             android:name=".service.WatchdogService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -85,7 +89,8 @@
                 android:value="keeps the progress of a running security countdown until the first unlock after a restart" />
         </service>
 
-        <!-- Direct-boot aware, with GraceWipeReceiver: they run a wipe countdown
+        <!-- Direct-boot aware, with WatchdogService, GraceWipeReceiver and
+             LockedCountdownService: they run the boot path and a wipe countdown
              before the first unlock after a restart, from device-protected storage. -->
         <receiver
             android:name=".receiver.BootReceiver"
