@@ -19,6 +19,7 @@ package com.airgate.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.airgate.data.repository.BootMarker
 import com.airgate.service.WatchdogService
 
 /**
@@ -34,6 +35,9 @@ class BootReceiver : BroadcastReceiver() {
         // state from an earlier version is migrated without waiting for the app
         // to be opened.
         if (intent.action !in ACTIONS) return
+        // A boot broadcast proves Airgate was not force stopped at this boot; a
+        // start without a marker for this boot is how a force stop across a reboot is found.
+        if (intent.action in BOOT_ACTIONS) BootMarker(context).record()
         WatchdogService.startService(context)
     }
 
@@ -43,6 +47,11 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_USER_UNLOCKED,
             Intent.ACTION_MY_PACKAGE_REPLACED
+        )
+
+        val BOOT_ACTIONS = setOf(
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_BOOT_COMPLETED
         )
     }
 }

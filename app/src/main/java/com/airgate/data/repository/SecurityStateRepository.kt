@@ -85,6 +85,10 @@ class SecurityStateRepository(
     private val pinKeyAvailable: () -> Boolean = PinManager::pinKeyExists,
     private val lockedBootCountdown: LockedBootCountdown? = null,
     updatedInstallProvider: () -> Boolean = { false },
+    private val uptimeMillisProvider: () -> Long = {
+        runCatching { android.os.SystemClock.uptimeMillis() }.getOrDefault(0L)
+    },
+    private val bootMarker: BootMarker? = null,
     elapsedRealtimeProvider: () -> Long = { android.os.SystemClock.elapsedRealtime() }
 ) {
     constructor(context: Context) : this(
@@ -96,7 +100,8 @@ class SecurityStateRepository(
         bootCountProvider = { bootCount(context) },
         bootIdProvider = { bootId },
         lockedBootCountdown = LockedBootCountdown(context),
-        updatedInstallProvider = { isUpdatedInstall(context) }
+        updatedInstallProvider = { isUpdatedInstall(context) },
+        bootMarker = BootMarker(context)
     )
 
     companion object {
@@ -236,6 +241,7 @@ class SecurityStateRepository(
     private val violationTracker = ViolationTracker(prefs, store, clock) { enforcementStateStore.getStreak() }
     private val selfDefenseStateStore = SelfDefenseStateStore(prefs, store)
     private val updateExemptionStore = UpdateExemptionStore(prefs, store)
+    private val heartbeatStore = HeartbeatStore(prefs, store, bootIdProvider, bootCountProvider)
 
     init {
         // Read before the writes below. State without the exemption record is from
@@ -379,9 +385,13 @@ class SecurityStateRepository(
     fun storeUnstored() = ProtectedPrefsStore.withoutOutageCount {
         store.storeUnstored()
         updateExemptionStore.storeUnstored()
-        synchronized(wipeTransitionLock) { enforcementStateStore.storeUnstored() }
+        synchronized(wipeTransitionLock) {
+            enforcementStateStore.storeUnstored()
+            heartbeatStore.storeUnstored()
+        }
         // Under the PIN record lock, so a retried mark never overwrites a PIN saved meanwhile.
         synchronized(pinWriteLock) { pinStore.storeUnstored() }
+        bootMarker?.storeUnstored()
     }
 
     // --- PIN credentials & lockout ---
@@ -1165,6 +1175,35 @@ class SecurityStateRepository(
     fun getVtReason(violationType: ViolationType): String? = violationTracker.getVtReason(violationType)
 
     // --- Self-defense transient state ---
+
+    /** The current awake-time reading, in milliseconds; it does not advance while the phone sleeps. */
+    fun getUptimeMillis(): Long = uptimeMillisProvider()
+
+    /** Reads and verifies the persisted watchdog heartbeat. */
+    fun readHeartbeat(): HeartbeatRead = heartbeatStore.read()
+
+    /**
+     * Stores a new heartbeat on the awake-time clock; null when it could not be
+     * stored now. [verdict] is set when this write confirms a gap or
+     * missing-marker verdict; a refused write keeps the verdict for a retry.
+     */
+    fun recordHeartbeat(
+        previousGeneration: Long?,
+        fromAlarm: Boolean,
+        verdict: HeartbeatVerdict? = null
+    ): Heartbeat? = heartbeatStore.record(getUptimeMillis(), previousGeneration, fromAlarm, verdict)
+
+    /** The gap or missing-marker verdict waiting for its refused heartbeat write to be stored, if any. */
+    fun refusedHeartbeatVerdict(): HeartbeatVerdict? = heartbeatStore.refusedVerdict()
+
+    /** True when this repository was given the boot marker store; the app context constructor always is. */
+    fun hasBootMarker(): Boolean = bootMarker != null
+
+    /** True when the boot receiver recorded the current boot, without clearing the marker. */
+    fun bootMarkerMatchesCurrentBoot(): Boolean = bootMarker?.matchesCurrentBoot() ?: false
+
+    /** True when the boot receiver recorded this boot; drops the marker so only the first check uses it. */
+    fun consumeBootMarker(): Boolean = bootMarker?.consumeCurrentBoot() ?: false
 
     fun getDhizukuConsecutiveFailures(): Int = selfDefenseStateStore.getDhizukuConsecutiveFailures()
 

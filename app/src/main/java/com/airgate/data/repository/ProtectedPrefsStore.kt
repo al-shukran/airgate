@@ -727,6 +727,16 @@ internal class ProtectedPrefsStore(
     }
 
     /**
+     * True when the stored value of [key] is the placeholder of a value lost with
+     * a replaced Keystore key. Throws [CryptoUnavailableException] when the
+     * Keystore failed, so a caller does not take a provider failure for a loss.
+     */
+    fun isLostValue(key: String): Boolean {
+        val stored = readStoredString(key) ?: return false
+        return tryUnprotect(key, stored) == LOST
+    }
+
+    /**
      * Like [readProtectedValueOrNull], but a crypto-provider failure throws
      * [CryptoUnavailableException] (after it is recorded as operational), so a
      * caller can tell "the Keystore failed" from "the value is missing or
